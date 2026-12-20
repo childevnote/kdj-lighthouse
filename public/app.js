@@ -119,8 +119,8 @@ const mobileGroupOf = (view) =>
 const mobileLastView = new Map();
 // 하단 바 표시 상태: "top"=상위 5그룹, 그룹 id=그 그룹 하위 탭,
 // "그룹id:묶음id"=묶음 안 탭 (하위 모드는 맨 앞 뒤로가기 포함)
-// 뒤로가기를 누르면 화면은 그대로 두고 한 단계 위만 보여준다 (pin 동안 유지,
-// 다른 화면으로 이동하면 그 화면 소속의 가장 깊은 단계로 다시 맞춘다)
+// 하위 탭 상태의 뒤로가기(하단 바 버튼·기기 뒤로가기)는 상위 탭 전환이
+// 아니라 무조건 홈으로 간다 (2026-12-21 사용자 지시)
 let mobileNavMode = "top";
 let mobileNavPin = null; // { view, mode }
 let mobileNavRenderedKey = null;
@@ -178,13 +178,12 @@ function renderMobileNav(group, sub) {
             ? `<button class="mobile-subtab" data-view="${it}">${esc(navLabelOf(it))}</button>`
             : `<button class="mobile-subtab" data-subgroup="${it.id}">${esc(it.label)}</button>`);
       main.innerHTML =
-        `<button class="mobile-back" aria-label="상위 메뉴로">${MOBILE_BACK_SVG}<span>뒤로</span></button>` +
+        `<button class="mobile-back" aria-label="홈으로">${MOBILE_BACK_SVG}<span>뒤로</span></button>` +
         tabs.join("");
       main.querySelector(".mobile-back").addEventListener("click", () => {
-        // 한 단계 위로: 묶음 -> 그룹 하위, 그룹 하위 -> 상위 5그룹 (화면은 그대로)
-        mobileNavMode = sg ? gid : "top";
-        mobileNavPin = { view: mobileSubView(currentView), mode: mobileNavMode };
-        renderMobileNav(mobileGroupOf(currentView), mobileSubView(currentView));
+        // 상위 탭으로 전환만 하지 않고 무조건 홈 화면으로 이동
+        mobileNavPin = null;
+        goToView("home");
       });
       main.querySelectorAll("button[data-view]").forEach((b) =>
         b.addEventListener("click", () => {
@@ -439,6 +438,13 @@ $("#theme-toggle-m")?.addEventListener("click", toggleTheme);
 
 let popSeq = 0;
 let popRestoring = false; // 가드 취소로 되돌리는 이동의 popstate는 무시
+// 모바일 하위 메뉴 탭(일정/자산/기록 그룹)에 들어간 상태인지.
+// 이 상태에서 기기 뒤로가기를 누르면 직전 화면이 아니라 홈으로 간다.
+// PC(768px 초과)와 홈·설정(하위 탭 없음)은 기존 히스토리 동작 유지.
+const inMobileSubTab = () =>
+  matchMedia("(max-width: 768px)").matches
+  && currentView !== "home"
+  && mobileGroupViews(mobileGroupOf(currentView)).length > 1;
 window.addEventListener("popstate", async (e) => {
   if (popRestoring) { popRestoring = false; return; }
   // 도착 지점을 이벤트 시점에 고정한다 (가드 대기 중 또 뒤로가면
@@ -446,6 +452,7 @@ window.addEventListener("popstate", async (e) => {
   const targetPath = location.pathname + location.search;
   const targetIdx = Number.isInteger(e.state?.idx) ? e.state.idx : null;
   const direction = targetIdx == null ? -1 : Math.sign(targetIdx - histIdx);
+  const backToHome = direction < 0 && inMobileSubTab();
   // 해시(#block=)만 바뀐 이동은 화면 전환이 아니다
   if (targetPath === lastPath) return;
   const seq = ++popSeq;
@@ -463,6 +470,15 @@ window.addEventListener("popstate", async (e) => {
   }
   if (seq !== popSeq) return;
   histIdx = targetIdx ?? histIdx + direction;
+  if (backToHome) {
+    // 도착한 히스토리 항목을 홈으로 replace — 새 항목 push 없이 홈 표시,
+    // 앞으로가기는 원래 다음 항목으로 그대로 간다
+    history.replaceState({ idx: histIdx }, "", "/");
+    lastPath = "/";
+    pendingScrollRestore = null;
+    await show("home", { skipGuard: true });
+    return;
+  }
   lastPath = targetPath;
   const r = parseRoute(location.pathname) || { view: "home", noteId: null };
   applyRouteState(r);

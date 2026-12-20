@@ -40,8 +40,9 @@ check("하위 모드는 같은 줄 교체 + 뒤로가기 고정",
   mobileBlock.includes(".mobile-mainnav.sub-mode")
   && mobileBlock.includes(".mobile-mainnav.sub-mode .mobile-back")
   && app.includes('class="mobile-back"'));
-check("뒤로가기는 한 단계 위로 (묶음->그룹->상위)",
-  app.includes('mobileNavMode = sg ? gid : "top"'));
+check("뒤로가기는 상위 전환이 아니라 무조건 홈 (2026-12-21)",
+  app.includes('aria-label="홈으로"') && app.includes('goToView("home")')
+  && !app.includes('mobileNavMode = sg ? gid : "top"'));
 check("safe-area 반영", mobileBlock.includes("env(safe-area-inset-bottom)"));
 check("활성 그룹 표시 스타일", mobileBlock.includes(".mobile-mainnav button.active"));
 check("활성 하위 탭 표시 스타일", mobileBlock.includes(".mobile-mainnav.sub-mode .mobile-subtab.active"));

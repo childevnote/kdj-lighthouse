@@ -52,4 +52,13 @@ check("노트 삭제/목록 복귀 replace",
 check("리포트 목록 복귀 replace", records.includes('navigateTo("/reports", { replace: true })'));
 check("navigateTo opts 전달", core.includes("routerBridge.navigate(path, opts)"));
 
+// 모바일 하위 탭 뒤로가기 = 무조건 홈 (2026-12-21), PC는 기존 동작
+check("하단 바 뒤로 버튼은 홈으로 이동",
+  app.includes('aria-label="홈으로"') && app.includes('goToView("home")'));
+check("기기 뒤로가기도 모바일 하위 탭이면 홈으로 replace",
+  app.includes("const backToHome = direction < 0 && inMobileSubTab();")
+  && app.includes('history.replaceState({ idx: histIdx }, "", "/");'));
+check("모바일 판정은 768px 이하만 (PC 무영향)",
+  app.includes('matchMedia("(max-width: 768px)").matches'));
+
 finish();
