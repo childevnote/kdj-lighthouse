@@ -2875,90 +2875,170 @@ function parseExpenseSms(text) {
 
 
 // 사진 OCR 지출 파싱: 신한카드 카드이용내역 / 토스 전체 내역 화면.
-// 반환: [{ name, amount, method, category, paid_at, taxi, dateOnly }] (없으면 [])
+// 실제 iOS OCR은 줄 순서가 화면 레이아웃과 다르고 여러 항목이 한 줄로
+// 합쳐져 오므로, 줄 단위가 아니라 일시/날짜 앵커 기준 토큰 스트림으로 나눈다.
+// 반환: { format: "shinhan"|"toss"|null, items: [...] }
 function parsePhotoExpenseOcr(text) {
-  const lines = String(text || "").split(/\r?\n/)
-    .map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const flat = String(text || "").replace(/\s+/g, " ").trim();
   const pad = (n) => String(n).padStart(2, "0");
   const items = [];
-  // --- 신한카드 카드이용내역: 가맹점 / 금액원 / YYYY.MM.DD HH:MM · 본인 · 일시불 · 신용
-  const dtRe = /^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(\d{1,2}):(\d{2})/;
-  const isShinhan = lines.some((l) => l.includes("카드이용내역")) ||
-    lines.filter((l) => dtRe.test(l) && /일시불|신용|체크/.test(l)).length >= 1;
-  if (isShinhan) {
-    for (let i = 0; i < lines.length; i++) {
-      const m = lines[i].match(dtRe);
-      if (!m || lines[i].includes("취소")) continue;
-      // 위쪽 최대 3줄에서 금액과 가맹점을 찾는다 (합계 금액은 일시 줄이 없어 제외됨)
-      let amount = null, name = "";
-      for (let j = i - 1; j >= Math.max(0, i - 3); j--) {
-        const am = lines[j].match(/([\d,]+)\s*원\s*$/);
-        if (am && amount == null) {
-          amount = Number(am[1].replace(/,/g, ""));
-          name = lines[j].slice(0, am.index).trim();
-          if (name) break;
-          continue;
+  if (!flat) return { format: null, items };
+  const AMT = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\s*원|\\d{1,3}(?:,\\d{3})+";
+  const amtVal = (s) => Number(s.replace(/[^\d]/g, ""));
+
+  // --- 신한카드 카드이용내역 ---
+  // 실제 OCR 순서: 가맹점 → 일시 → 본인/일시불/신용 라벨 → 금액 → 다음 가맹점 …
+  // (금액이 일시 앞에 오는 순서도 지원). 일시를 앵커로 건별 분리한다.
+  const dtRe = /(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(\d{1,2}):(\d{2})/g;
+  const dts = [...flat.matchAll(dtRe)];
+  const isShinhan = flat.includes("카드이용내역") || flat.includes("매출전표") ||
+    (dts.length >= 1 && /일시불|할부/.test(flat));
+  if (isShinhan && !dts.length) return { format: "shinhan", items };
+  if (isShinhan && dts.length) {
+    const stripLabels = (s) => s
+      .replace(/본인\s*\d+\*?/g, " ")
+      .replace(/일시불|할부|신용|체크/g, " ")
+      .replace(/[·•|]/g, " ").replace(/\s+/g, " ").trim();
+    const cleanHeader = (s) => stripLabels(s
+      .replace(/카드이용내역\s*\(?매출전표\)?/g, " ")
+      .replace(/\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}\s*[~\-]\s*\d{1,2}[.\-/]\d{1,2}/g, " ")
+      .replace(/분할납부|즉시결제|일부결제금액|이월약정\s*\(?리볼빙\)?/g, " ")
+      .replace(/총\s*\d+\s*건/g, " "));
+    // 일시 사이 구간들. 구간 i = 일시_i 뒤 ~ 일시_{i+1} 앞 (마지막은 끝까지)
+    const segs = dts.map((m, i) => flat.slice(
+      m.index + m[0].length,
+      i + 1 < dts.length ? dts[i + 1].index : flat.length));
+    // 순서 판정: 첫 구간에서 금액 뒤에 가맹점 텍스트가 이어지면 실제 OCR 순서(A),
+    // 금액이 구간 끝에 있으면 금액-선행 순서(B).
+    let orderA = true;
+    if (segs.length > 1) {
+      const s0 = stripLabels(segs[0]);
+      const am = s0.match(new RegExp(AMT));
+      if (am) orderA = s0.slice(am.index + am[0].length).trim().length > 0;
+    }
+    const pre = cleanHeader(flat.slice(0, dts[0].index));
+    const parsed = dts.map((m, i) => ({
+      y: +m[1], mo: +m[2], d: +m[3], h: +m[4], mi: +m[5],
+      check: /체크/.test(segs[i]), cancel: /취소/.test(segs[i]),
+      name: "", amount: null,
+    }));
+    if (orderA) {
+      // 첫 가맹점: 헤더/합계 금액을 걷어낸 나머지
+      parsed[0].name = pre.replace(new RegExp(AMT, "g"), " ")
+        .replace(/\s+/g, " ").trim();
+      segs.forEach((seg, i) => {
+        const s = stripLabels(seg);
+        const am = s.match(new RegExp(AMT));
+        if (!am) return;
+        parsed[i].amount = amtVal(am[0]);
+        if (i + 1 < parsed.length) {
+          parsed[i + 1].name = s.slice(am.index + am[0].length)
+            .replace(/\s+/g, " ").trim();
         }
-        if (!name && !/총\s*\d+건|분할납부|즉시결제|리볼빙/.test(lines[j])) { name = lines[j]; break; }
+      });
+    } else {
+      // 금액 선행: 헤더 구간 마지막 금액이 첫 건 금액, 그 앞 텍스트가 가맹점
+      const preAmts = [...pre.matchAll(new RegExp(AMT, "g"))];
+      if (preAmts.length) {
+        const last = preAmts[preAmts.length - 1];
+        parsed[0].amount = amtVal(last[0]);
+        const before = preAmts.length > 1
+          ? pre.slice(preAmts[0].index + preAmts[0][0].length, last.index)
+          : pre.slice(0, last.index);
+        parsed[0].name = before.replace(/\s+/g, " ").trim();
       }
-      if (!name || !amount) continue;
-      const [, y, mo, d, h, mi] = m.map(Number);
-      const method = /체크/.test(lines[i]) ? "계좌이체"
+      segs.forEach((seg, i) => {
+        if (i + 1 >= parsed.length) return;
+        const s = stripLabels(seg);
+        const amts = [...s.matchAll(new RegExp(AMT, "g"))];
+        if (!amts.length) return;
+        const last = amts[amts.length - 1];
+        parsed[i + 1].amount = amtVal(last[0]);
+        parsed[i + 1].name = s.slice(0, last.index).replace(/\s+/g, " ").trim();
+      });
+    }
+    for (const p of parsed) {
+      const name = (p.name || "").replace(/^[\s·•|]+|[\s·•|]+$/g, "").trim();
+      if (!name || !p.amount || p.cancel) continue;
+      if (p.mo < 1 || p.mo > 12 || p.d < 1 || p.d > 31 || p.h > 23 || p.mi > 59) continue;
+      const method = p.check ? "계좌이체"
         : name.includes("비바리퍼블리카") ? "토스페이" : "신용카드";
       items.push({
-        name, amount, method, category: classifyExpense(name),
-        paid_at: `${y}-${pad(mo)}-${pad(d)}T${pad(h)}:${pad(mi)}`,
+        name, amount: p.amount, method, category: classifyExpense(name),
+        paid_at: `${p.y}-${pad(p.mo)}-${pad(p.d)}T${pad(p.h)}:${pad(p.mi)}`,
         taxi: /택시|카카오\s*T/i.test(name), dateOnly: false,
       });
     }
-    if (items.length) return items;
+    return { format: "shinhan", items };
   }
-  // --- 토스 전체 내역: N일 X요일 구분 / 가맹점 / 결제수단 라벨 / -금액원
-  const hasTossShape = lines.some((l) => /^\d{1,2}일\s*[월화수목금토일]요일$/.test(l)) ||
-    (lines.some((l) => l === "전체") && lines.some((l) => /^-\s*[\d,]+\s*원$/.test(l)));
-  if (!hasTossShape) return [];
+
+  // --- 토스 전체 내역 ---
+  // 날짜 구분(N일 X요일)을 앵커로, 음수 금액 토큰마다 한 건. 금액 앞 텍스트
+  // 덩어리에서 가맹점과 결제수단 라벨을 뽑는다. 줄 합침/마이너스 변형 허용.
+  const dayRe = /(\d{1,2})\s*일\s*[월화수목금토일]요일/g;
+  const days = [...flat.matchAll(dayRe)];
+  const negAmtRe = /[-−–—]\s*(?:\d{1,3}(?:,\d{3})+|\d+)\s*원/;
+  const isToss = days.length > 0 ||
+    (/전체/.test(flat) && /카드/.test(flat) && negAmtRe.test(flat));
+  if (!isToss) return { format: null, items };
   const now = kstNow();
   let month = now.getUTCMonth() + 1, year = now.getUTCFullYear();
-  const monthHeader = lines.slice(0, 12).map((l) => l.match(/^(\d{1,2})월$/)).find(Boolean);
+  const monthHeader = flat.slice(0, 200).match(/(\d{1,2})\s*월(?!\s*요일)/);
   if (monthHeader) {
     month = Number(monthHeader[1]);
     if (month === 12 && now.getUTCMonth() === 0) year -= 1;
     if (month === 1 && now.getUTCMonth() === 11) year += 1;
   }
-  const STOP = new Set(["전체", "카드", "입·출금", "입출금", "투자", "페이·기타", "페이기타",
-    "일", "월", "화", "수", "목", "금", "토"]);
-  let day = null, candidate = "", pendingMethod = null;
-  for (const line of lines) {
-    const dm = line.match(/^(\d{1,2})일\s*[월화수목금토일]요일$/);
-    if (dm) { day = Number(dm[1]); candidate = ""; pendingMethod = null; continue; }
-    if (/^\d{1,2}$/.test(line) || STOP.has(line) || /^\d{1,2}월$/.test(line)) continue;
-    const am = line.match(/^(-)?\s*([\d,]+)\s*원$/);
-    if (am) {
-      // 음수만 지출. 양수는 입금 또는 취소선 원금액이라 제외.
-      if (am[1] === "-" && day && candidate && !/내\s*계좌|계좌\s*이체/.test(candidate)) {
-        const name = candidate.split("|")[0].trim();
-        // 결제수단 라벨 우선: 카드 라벨=신용카드, 은행명 라벨=계좌결제, "내 … 계좌" 라벨=계좌이체.
-        // 라벨 없이 포인트 사용 표기만 있으면 포인트.
-        const method = pendingMethod
-          || (/포인트\s*사용/.test(candidate) ? "포인트" : "신용카드");
-        items.push({
-          name, amount: Number(am[2].replace(/,/g, "")),
-          method: name.includes("비바리퍼블리카") ? "토스페이" : method,
-          category: classifyExpense(name),
-          paid_at: `${year}-${pad(month)}-${pad(day)}T00:00`,
-          taxi: /택시|카카오\s*T/i.test(name), dateOnly: true,
-        });
-      }
-      candidate = ""; pendingMethod = null;
-      continue;
-    }
-    if (/Toss\s*One|토스원/i.test(line)) { pendingMethod = "신용카드"; continue; }
-    if (/^내\s*.*계좌$/.test(line)) { pendingMethod = "계좌이체"; continue; }
-    if (/은행/.test(line) && line.length <= 20) { pendingMethod = "계좌결제"; continue; }
-    if (/^\d{1,2}:\d{2}/.test(line)) continue;
-    candidate = line;
+  // 구간: 첫 날짜 구분 앞(선택된 날짜 = 첫 구분일+1로 추정) + 구분일별
+  const sections = [];
+  if (days.length) {
+    sections.push({ day: Number(days[0][1]) + 1, text: flat.slice(0, days[0].index) });
+    days.forEach((m, i) => sections.push({
+      day: Number(m[1]),
+      text: flat.slice(m.index + m[0].length,
+        i + 1 < days.length ? days[i + 1].index : flat.length),
+    }));
+  } else {
+    sections.push({ day: now.getUTCDate(), text: flat });
   }
-  return items;
+  const cleanChunk = (s) => s
+    .split("|")[0]
+    .replace(/Toss\s*One|토스원/gi, " ")
+    .replace(/내\s*\S*\s*계좌/g, " ")
+    .replace(/\S*은행/g, " ")
+    .replace(/전체|입[·\s]?출금|투자|페이[·\s]?기타/g, " ")
+    .replace(/(?<![가-힣])카드(?![가-힣])/g, " ")
+    .replace(/\d{1,2}\s*월/g, " ")
+    .replace(/(?<![가-힣])[일월화수목금토](?![가-힣])/g, " ")
+    .replace(/(?<![\d,])\d{1,2}(?![\d,:])/g, " ")
+    .replace(/[·•]/g, " ")
+    .replace(/\s+/g, " ").trim();
+  for (const sec of sections) {
+    if (sec.day < 1 || sec.day > 31) continue;
+    // 모든 금액 토큰(양/음)을 경계로 순회. 음수만 지출, 양수는 입금/취소선 원금액.
+    const amtRe = /([-−–—])?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/g;
+    let prevEnd = 0;
+    for (const am of sec.text.matchAll(amtRe)) {
+      const chunk = sec.text.slice(prevEnd, am.index);
+      prevEnd = am.index + am[0].length;
+      if (!am[1]) continue; // 양수: 입금 또는 취소선 원금액
+      if (/내\s*계좌\s*이체/.test(chunk)) continue; // 자기 계좌 간 이체
+      const name = cleanChunk(chunk);
+      if (!name) continue;
+      const method = /Toss\s*One|토스원/i.test(chunk) ? "신용카드"
+        : /내\s*\S*\s*계좌/.test(chunk) ? "계좌이체"
+        : /은행/.test(chunk) ? "계좌결제"
+        : /포인트\s*사용/.test(chunk) ? "포인트" : "신용카드";
+      items.push({
+        name, amount: amtVal(am[2]),
+        method: name.includes("비바리퍼블리카") ? "토스페이" : method,
+        category: classifyExpense(name),
+        paid_at: `${year}-${pad(month)}-${pad(sec.day)}T00:00`,
+        taxi: /택시|카카오\s*T/i.test(name), dateOnly: true,
+      });
+    }
+  }
+  return { format: "toss", items };
 }
 
 // 단축어 토큰 검증. 실패하면 응답 객체, 성공하면 null.
@@ -3001,7 +3081,7 @@ async function touchShortcutToken(db) {
 // - 일시까지 있는 건(신한): 같은 분+금액+가맹점(정규화 부분일치)이면 중복.
 // - 날짜만 있는 건(토스): 같은 날+금액+가맹점 기존 행 수와 화면 내 등장 순서를
 //   비교해, 이미 있는 만큼은 건너뛰고 초과분만 기록 (승인 문자 기록과 겹쳐도 중복 없음).
-async function handlePhotoExpenses(db, items) {
+async function handlePhotoExpenses(db, items, format) {
   let created = 0, duplicate = 0;
   const occurrence = new Map();
   for (const item of items) {
@@ -3050,7 +3130,7 @@ async function handlePhotoExpenses(db, items) {
     summary: `사진 지출 기록 ${created}건 · 중복 스킵 ${duplicate}건`,
     before: null, after: null,
   }).catch(() => {});
-  return json({ ok: true, created, duplicate, total: items.length });
+  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, total: items.length });
 }
 
 async function handleShortcutExpense(request, env, db) {
@@ -3086,10 +3166,16 @@ async function handleShortcutExpense(request, env, db) {
         : v && typeof v === "object" ? Object.values(v).flatMap(collect) : [];
       text = collect(parsed).join("\n");
     }
-    // 사진 OCR(카드이용내역/토스 내역 화면)이면 여러 건을 한 번에 기록한다.
-    const photoItems = parsePhotoExpenseOcr(text.slice(0, 20000));
-    if (photoItems.length) {
-      return handlePhotoExpenses(db, photoItems);
+    // 사진 OCR(카드이용내역/토스 내역 화면)이면 건별로 나눠 기록한다.
+    const photo = parsePhotoExpenseOcr(text.slice(0, 20000));
+    if (photo.items.length) {
+      return handlePhotoExpenses(db, photo.items, photo.format);
+    }
+    if (photo.format) {
+      // 사진 화면으로 인식됐지만 한 건도 못 나눈 경우: 문자 파서로 떨어져
+      // 전체가 한 행으로 합쳐지는 사고를 막고 진단 정보를 돌려준다.
+      return json({ ok: false, format: photo.format, parsed: 0,
+        error: "사진에서 지출 건을 나누지 못했습니다." }, 422);
     }
     const r = parseExpenseSms(text.slice(0, 2000));
     if (r.skip) return json({ ok: true, skipped: r.skip });

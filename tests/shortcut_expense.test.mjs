@@ -196,4 +196,45 @@ check("토스 사진 재전송 전부 중복", r.data.created === 0 && r.data.du
   JSON.stringify(r.data));
 check("총 행 수", sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === before + 5);
 
+
+// 실제 iOS OCR 순서: 가맹점→일시→라벨→금액, 한 줄로 합쳐지고 원 누락/분리 포함
+const shinhanReal = "카드이용내역(매출전표) 2026.12.01 ~ 12.21 888,888원 분할납부 즉시결제 " +
+  "일부결제금액 이월약정(리볼빙) 총 3건 " +
+  "가짜베이커리 2026.12.20 10:05 · 본인 123* · 일시불 · 신용 3,300원 " +
+  "가짜서점 2026.12.20 11:20 본인 123*· 일시불· 신용 · 자동납부 12,000 " +
+  "가짜약국 2026.12.19 08:15 · 본인 123* · 일시불 · 체크 5,500 원 000000";
+r = await call("POST", "/api/shortcut/expense", { body: { text: shinhanReal }, headers: auth3 });
+check("신한 실제 OCR 순서 3건 건별 기록", r.status === 200 && r.data.format === "shinhan" &&
+  r.data.parsed === 3 && r.data.created === 3 && r.data.duplicate === 0, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name LIKE '가짜베이커리' OR name LIKE '가짜서점' OR name LIKE '가짜약국' ORDER BY paid_at").all();
+check("신한 실제 OCR 행 내용(합계 제외·체크 계좌이체)", rows.length === 3 &&
+  rows[0].name === "가짜약국" && rows[0].method === "계좌이체" && rows[0].amount === 5500 &&
+  rows[2].name === "가짜서점" && rows[2].amount === 12000, JSON.stringify(rows));
+r = await call("POST", "/api/shortcut/expense", { body: { text: shinhanReal }, headers: auth3 });
+check("신한 실제 OCR 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
+  JSON.stringify(r.data));
+
+// 토스 실제 OCR: 줄 합침 + 유니코드 마이너스 + 달력 합계 + 첫 구분 앞 항목
+const tossReal = "12월 전체 카드 입·출금 투자 페이·기타 일 월 화 수 목 금 토 " +
+  "20 21 22 23 24 25 26 -11,000원 " +
+  "가짜분식 Toss One −11,000원 19일 토요일 가짜문구 가짜은행 -2,500원 4,000원 " +
+  "가짜송금상대 내 가짜 계좌 -7,000원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossReal }, headers: auth3 });
+check("토스 실제 OCR 3건 기록", r.status === 200 && r.data.format === "toss" &&
+  r.data.parsed === 3 && r.data.created === 3, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name IN ('가짜분식','가짜문구','가짜송금상대') ORDER BY paid_at DESC, name").all();
+check("토스 실제 OCR 행 내용(날짜 추정·종류)", rows.length === 3 &&
+  rows.find((x) => x.name === "가짜분식").paid_at.startsWith("2026-12-20") &&
+  rows.find((x) => x.name === "가짜문구").method === "계좌결제" &&
+  rows.find((x) => x.name === "가짜송금상대").method === "계좌이체", JSON.stringify(rows));
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossReal }, headers: auth3 });
+check("토스 실제 OCR 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
+  JSON.stringify(r.data));
+
+// 사진 화면인데 못 나누면 합쳐진 한 행으로 들어가지 않고 진단 응답
+r = await call("POST", "/api/shortcut/expense", {
+  body: { text: "카드이용내역(매출전표) 888,888원 총 0건" }, headers: auth3 });
+check("사진 파싱 0건 진단 응답", r.status === 422 && r.data.format === "shinhan" &&
+  r.data.parsed === 0, JSON.stringify(r.data));
+
 finish();
