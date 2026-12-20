@@ -2821,7 +2821,7 @@ const EXPENSE_TYPE_RULES = [
   [["식당", "국수", "치킨", "피자", "햄버거", "분식", "한식", "중식", "일식", "식비",
     "쉐프", "가이오", "우아한형제들", "배민", "요기요", "쿠팡이츠", "용산들"], "식비"],
 ];
-const EXPENSE_METHODS = new Set(["페이코", "카카오페이", "신용카드", "현금", "포인트", "계좌이체", "계좌거래", "페이스페이", "토스페이"]);
+const EXPENSE_METHODS = new Set(["페이코", "카카오페이", "신용카드", "현금", "포인트", "계좌이체", "계좌결제", "페이스페이", "토스페이"]);
 
 function classifyExpense(name) {
   for (const [kws, type] of EXPENSE_TYPE_RULES) {
@@ -2937,7 +2937,7 @@ function parsePhotoExpenseOcr(text) {
       // 음수만 지출. 양수는 입금 또는 취소선 원금액이라 제외.
       if (am[1] === "-" && day && candidate && !/내\s*계좌|계좌\s*이체/.test(candidate)) {
         const name = candidate.split("|")[0].trim();
-        // 결제수단 라벨 우선: 카드 라벨=신용카드, 은행 라벨=계좌거래(이체/결제 구분 불가).
+        // 결제수단 라벨 우선: 카드 라벨=신용카드, 은행명 라벨=계좌결제, "내 … 계좌" 라벨=계좌이체.
         // 라벨 없이 포인트 사용 표기만 있으면 포인트.
         const method = pendingMethod
           || (/포인트\s*사용/.test(candidate) ? "포인트" : "신용카드");
@@ -2953,7 +2953,8 @@ function parsePhotoExpenseOcr(text) {
       continue;
     }
     if (/Toss\s*One|토스원/i.test(line)) { pendingMethod = "신용카드"; continue; }
-    if (/은행|계좌/.test(line) && line.length <= 20) { pendingMethod = "계좌거래"; continue; }
+    if (/^내\s*.*계좌$/.test(line)) { pendingMethod = "계좌이체"; continue; }
+    if (/은행/.test(line) && line.length <= 20) { pendingMethod = "계좌결제"; continue; }
     if (/^\d{1,2}:\d{2}/.test(line)) continue;
     candidate = line;
   }
