@@ -190,7 +190,7 @@ check("토스 사진 기록(가짜카페는 기존 행과 중복)", r.status ===
 rows = sqlite.prepare("SELECT * FROM expenses WHERE name IN ('가짜식당','가짜마트') ORDER BY name").all();
 check("토스 행 내용", rows.length === 2 &&
   rows.find((x) => x.name === "가짜식당").paid_at.startsWith("2026-12-20") &&
-  rows.find((x) => x.name === "가짜마트").method === "계좌이체", JSON.stringify(rows));
+  rows.find((x) => x.name === "가짜마트").method === "계좌거래", JSON.stringify(rows));
 r = await call("POST", "/api/shortcut/expense", { body: { text: toss }, headers: auth3 });
 check("토스 사진 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
   JSON.stringify(r.data));
