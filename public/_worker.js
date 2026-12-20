@@ -2873,6 +2873,91 @@ function parseExpenseSms(text) {
   };
 }
 
+
+// 사진 OCR 지출 파싱: 신한카드 카드이용내역 / 토스 전체 내역 화면.
+// 반환: [{ name, amount, method, category, paid_at, taxi, dateOnly }] (없으면 [])
+function parsePhotoExpenseOcr(text) {
+  const lines = String(text || "").split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const pad = (n) => String(n).padStart(2, "0");
+  const items = [];
+  // --- 신한카드 카드이용내역: 가맹점 / 금액원 / YYYY.MM.DD HH:MM · 본인 · 일시불 · 신용
+  const dtRe = /^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(\d{1,2}):(\d{2})/;
+  const isShinhan = lines.some((l) => l.includes("카드이용내역")) ||
+    lines.filter((l) => dtRe.test(l) && /일시불|신용|체크/.test(l)).length >= 1;
+  if (isShinhan) {
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(dtRe);
+      if (!m || lines[i].includes("취소")) continue;
+      // 위쪽 최대 3줄에서 금액과 가맹점을 찾는다 (합계 금액은 일시 줄이 없어 제외됨)
+      let amount = null, name = "";
+      for (let j = i - 1; j >= Math.max(0, i - 3); j--) {
+        const am = lines[j].match(/([\d,]+)\s*원\s*$/);
+        if (am && amount == null) {
+          amount = Number(am[1].replace(/,/g, ""));
+          name = lines[j].slice(0, am.index).trim();
+          if (name) break;
+          continue;
+        }
+        if (!name && !/총\s*\d+건|분할납부|즉시결제|리볼빙/.test(lines[j])) { name = lines[j]; break; }
+      }
+      if (!name || !amount) continue;
+      const [, y, mo, d, h, mi] = m.map(Number);
+      const method = /체크/.test(lines[i]) ? "계좌이체"
+        : name.includes("비바리퍼블리카") ? "토스페이" : "신용카드";
+      items.push({
+        name, amount, method, category: classifyExpense(name),
+        paid_at: `${y}-${pad(mo)}-${pad(d)}T${pad(h)}:${pad(mi)}`,
+        taxi: /택시|카카오\s*T/i.test(name), dateOnly: false,
+      });
+    }
+    if (items.length) return items;
+  }
+  // --- 토스 전체 내역: N일 X요일 구분 / 가맹점 / 결제수단 라벨 / -금액원
+  const hasTossShape = lines.some((l) => /^\d{1,2}일\s*[월화수목금토일]요일$/.test(l)) ||
+    (lines.some((l) => l === "전체") && lines.some((l) => /^-\s*[\d,]+\s*원$/.test(l)));
+  if (!hasTossShape) return [];
+  const now = kstNow();
+  let month = now.getUTCMonth() + 1, year = now.getUTCFullYear();
+  const monthHeader = lines.slice(0, 12).map((l) => l.match(/^(\d{1,2})월$/)).find(Boolean);
+  if (monthHeader) {
+    month = Number(monthHeader[1]);
+    if (month === 12 && now.getUTCMonth() === 0) year -= 1;
+    if (month === 1 && now.getUTCMonth() === 11) year += 1;
+  }
+  const STOP = new Set(["전체", "카드", "입·출금", "입출금", "투자", "페이·기타", "페이기타",
+    "일", "월", "화", "수", "목", "금", "토"]);
+  let day = null, candidate = "", pendingMethod = null;
+  for (const line of lines) {
+    const dm = line.match(/^(\d{1,2})일\s*[월화수목금토일]요일$/);
+    if (dm) { day = Number(dm[1]); candidate = ""; pendingMethod = null; continue; }
+    if (/^\d{1,2}$/.test(line) || STOP.has(line) || /^\d{1,2}월$/.test(line)) continue;
+    const am = line.match(/^(-)?\s*([\d,]+)\s*원$/);
+    if (am) {
+      // 음수만 지출. 양수는 입금 또는 취소선 원금액이라 제외.
+      if (am[1] === "-" && day && candidate && !/내\s*계좌|계좌\s*이체/.test(candidate)) {
+        const name = candidate.split("|")[0].trim();
+        const method = /포인트\s*사용/.test(candidate) ? "포인트"
+          : pendingMethod || "신용카드";
+        items.push({
+          name, amount: Number(am[2].replace(/,/g, "")),
+          method: name.includes("비바리퍼블리카") ? "토스페이" : method,
+          category: classifyExpense(name),
+          paid_at: `${year}-${pad(month)}-${pad(day)}T00:00`,
+          taxi: /택시|카카오\s*T/i.test(name), dateOnly: true,
+        });
+      }
+      candidate = ""; pendingMethod = null;
+      continue;
+    }
+    if (/Toss\s*One|토스원/i.test(line)) { pendingMethod = "신용카드"; continue; }
+    if (/은행|계좌/.test(line) && line.length <= 20) { pendingMethod = "계좌이체"; continue; }
+    if (/^\d{1,2}:\d{2}/.test(line)) continue;
+    candidate = line;
+  }
+  return items;
+}
+
 // 단축어 토큰 검증. 실패하면 응답 객체, 성공하면 null.
 async function verifyShortcutToken(request, db) {
   const retryAfter = await authRateRetryAfter(db, "shortcut", request);
@@ -2908,6 +2993,63 @@ async function touchShortcutToken(db) {
     .bind(new Date().toISOString(), USER_ID).run().catch(() => {});
 }
 
+
+// 사진 OCR 지출 일괄 기록. 중복 규칙:
+// - 일시까지 있는 건(신한): 같은 분+금액+가맹점(정규화 부분일치)이면 중복.
+// - 날짜만 있는 건(토스): 같은 날+금액+가맹점 기존 행 수와 화면 내 등장 순서를
+//   비교해, 이미 있는 만큼은 건너뛰고 초과분만 기록 (승인 문자 기록과 겹쳐도 중복 없음).
+async function handlePhotoExpenses(db, items) {
+  let created = 0, duplicate = 0;
+  const occurrence = new Map();
+  for (const item of items) {
+    const target = normalizeMerchant(item.name);
+    let isDup = false;
+    if (item.dateOnly) {
+      const key = [item.paid_at.slice(0, 10), item.amount, target].join("|");
+      const idx = occurrence.get(key) || 0;
+      occurrence.set(key, idx + 1);
+      const rows = (await db.prepare(
+        "SELECT name FROM expenses WHERE user_id = ? AND amount = ? AND substr(paid_at, 1, 10) = ?"
+      ).bind(USER_ID, item.amount, item.paid_at.slice(0, 10)).all()).results;
+      const existing = rows.filter((r) => {
+        const rn = normalizeMerchant(r.name);
+        return rn && target && (rn.includes(target) || target.includes(rn));
+      }).length;
+      isDup = existing > idx;
+    } else {
+      const rows = (await db.prepare(
+        "SELECT name FROM expenses WHERE user_id = ? AND amount = ? AND substr(paid_at, 1, 16) = ?"
+      ).bind(USER_ID, item.amount, item.paid_at.slice(0, 16)).all()).results;
+      isDup = rows.some((r) => {
+        const rn = normalizeMerchant(r.name);
+        return rn && target && (rn.includes(target) || target.includes(rn));
+      });
+    }
+    if (isDup) { duplicate++; continue; }
+    const res = await db.prepare(
+      `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
+        category, method, io, month, notion_url)
+       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL)`
+    ).bind(
+      USER_ID, item.name, item.paid_at, item.amount,
+      item.taxi ? 0 : item.amount, item.category, item.method,
+      item.paid_at.slice(0, 7)
+    ).run();
+    const row = res.meta?.last_row_id
+      ? await fetchRowById(db, "expenses", res.meta.last_row_id) : null;
+    if (row) await recordRowChange(db, "단축어", "expenses", null, row).catch(() => {});
+    created++;
+  }
+  await touchShortcutToken(db);
+  await recordHistory(db, {
+    actor: "단축어", entity: "shortcut-expense", entityId: null,
+    menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
+    summary: `사진 지출 기록 ${created}건 · 중복 스킵 ${duplicate}건`,
+    before: null, after: null,
+  }).catch(() => {});
+  return json({ ok: true, created, duplicate, total: items.length });
+}
+
 async function handleShortcutExpense(request, env, db) {
   const denied = await verifyShortcutToken(request, db);
   if (denied) return denied;
@@ -2934,7 +3076,18 @@ async function handleShortcutExpense(request, env, db) {
       taxi: /택시|카카오\s*T/i.test(name),
     };
   } else {
-    const text = parsed && typeof parsed === "object" ? String(parsed.text || "") : raw;
+    let text = parsed && typeof parsed === "object" ? String(parsed.text || "") : raw;
+    if (parsed && typeof parsed === "object" && !text.trim()) {
+      const collect = (v) => typeof v === "string" ? [v]
+        : Array.isArray(v) ? v.flatMap(collect)
+        : v && typeof v === "object" ? Object.values(v).flatMap(collect) : [];
+      text = collect(parsed).join("\n");
+    }
+    // 사진 OCR(카드이용내역/토스 내역 화면)이면 여러 건을 한 번에 기록한다.
+    const photoItems = parsePhotoExpenseOcr(text.slice(0, 20000));
+    if (photoItems.length) {
+      return handlePhotoExpenses(db, photoItems);
+    }
     const r = parseExpenseSms(text.slice(0, 2000));
     if (r.skip) return json({ ok: true, skipped: r.skip });
     if (r.fail) return json({ error: `문자 파싱 실패: ${r.fail}` }, 422);

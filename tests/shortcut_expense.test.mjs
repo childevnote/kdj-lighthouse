@@ -150,4 +150,50 @@ const admin = readFileSync(new URL("../public/js/views/admin.js", import.meta.ur
 check("관리 카드·복사 버튼", admin.includes("단축어 토큰") &&
   admin.includes("shortcut-copy") && admin.includes("한 번만 표시"));
 
+
+// ---- 사진 OCR 지출 (합성 텍스트) ----
+// 토큰 재발급 후 진행
+r = await call("POST", "/api/admin/shortcut-token", { body: {}, headers: session });
+const auth3 = { authorization: `Bearer ${r.data.token}` };
+const before = sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c;
+
+// 신한카드 카드이용내역 형식: 합계 금액은 제외, 일시까지 기록
+const shinhan = [
+  "카드이용내역(매출전표)", "999,999원", "총 2건",
+  "가짜카페", "4,500원", "2026.12.19 09:10 · 본인 123* · 일시불 · 신용",
+  "가짜편의점", "2,000원", "2026.12.19 21:00 · 본인 123* · 일시불 · 신용",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense", { body: { text: shinhan }, headers: auth3 });
+check("신한 사진 2건 기록", r.status === 200 && r.data.created === 2 && r.data.duplicate === 0,
+  JSON.stringify(r.data));
+let rows = sqlite.prepare("SELECT * FROM expenses WHERE name LIKE '가짜%' ORDER BY paid_at").all();
+check("신한 행 내용", rows.length === 2 && rows[0].paid_at === "2026-12-19T09:10" &&
+  rows[0].method === "신용카드" && rows[1].amount === 2000, JSON.stringify(rows));
+r = await call("POST", "/api/shortcut/expense", { body: { text: shinhan }, headers: auth3 });
+check("신한 사진 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 2,
+  JSON.stringify(r.data));
+
+// 토스 전체 내역 형식: 음수만 지출, 입금·취소선 원금액·자기계좌 이체 제외
+const toss = [
+  "12월", "전체", "카드", "입·출금", "투자", "페이·기타",
+  "20일 일요일",
+  "가짜식당", "Toss One", "-9,000원",
+  "가짜입금", "내 계좌", "50,000원",
+  "19일 토요일",
+  "가짜카페", "Toss One", "-4,500원",
+  "가짜마트 | 내 포인트 사용", "가짜은행", "-7,000원", "10,000원",
+  "내 계좌 이체", "가짜은행", "-100,000원",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense", { body: { text: toss }, headers: auth3 });
+check("토스 사진 기록(가짜카페는 기존 행과 중복)", r.status === 200 &&
+  r.data.created === 2 && r.data.duplicate === 1, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name IN ('가짜식당','가짜마트') ORDER BY name").all();
+check("토스 행 내용", rows.length === 2 &&
+  rows.find((x) => x.name === "가짜식당").paid_at.startsWith("2026-12-20") &&
+  rows.find((x) => x.name === "가짜마트").method === "포인트", JSON.stringify(rows));
+r = await call("POST", "/api/shortcut/expense", { body: { text: toss }, headers: auth3 });
+check("토스 사진 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
+  JSON.stringify(r.data));
+check("총 행 수", sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === before + 4);
+
 finish();
