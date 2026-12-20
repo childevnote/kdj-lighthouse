@@ -1,0 +1,16 @@
+{
+  "name": "kdj-lighthouse",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev public",
+    "deploy": "wrangler pages deploy public --project-name=kdj-lighthouse",
+    "test": "node tests/run_all.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

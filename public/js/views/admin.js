@@ -1,0 +1,967 @@
+// 관리 (사이트 상태 · 헬스체크 · 요청 통계 · 데이터 현황 대시보드)
+import { $, $$, api, apiWrite, esc, num, colorOf, bindSearchInput, pagerHtml, bindPager, clampPage, listCountHtml, friendlyErrorMessage, navigateTo } from "../core.js";
+import { card, statCard, barChart, bindTips, skeletonHtml, openGenericModal, mountLineCharts, showAlert, showConfirm } from "../ui.js";
+import { pageHead, fileName, segTabs } from "../components.js";
+
+function parseDbTime(v) {
+  if (!v) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return new Date(v + "T00:00:00+09:00");
+  if (/^\d{4}-\d{2}-\d{2}T/.test(v)) return new Date(v + ":00+09:00".slice(v.length > 16 ? 3 : 0));
+  return new Date(String(v).replace(" ", "T") + "Z");
+}
+
+function relTime(v) {
+  const d = parseDbTime(v);
+  if (!d || Number.isNaN(d.getTime())) return "-";
+  const diff = Date.now() - d.getTime();
+  const abs = d.toLocaleString("ko-KR", {
+    timeZone: "Asia/Seoul", month: "numeric", day: "numeric",
+    hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+  if (diff < 0) return abs + " (예정)";
+  const m = Math.floor(diff / 60000);
+  const rel = m < 1 ? "방금"
+    : m < 60 ? m + "분 전"
+    : m < 1440 ? Math.floor(m / 60) + "시간 전"
+    : Math.floor(m / 1440) + "일 전";
+  return `${rel} · ${abs}`;
+}
+
+const fmtBytes = (b) =>
+  b == null ? "-"
+  : b >= 1048576 ? (b / 1048576).toFixed(1) + "MB"
+  : b >= 1024 ? (b / 1024).toFixed(1) + "KB" : b + "B";
+
+const healthBadge = (ok, label) =>
+  `<span class="badge ${ok ? "tag-green" : "tag-red"}">${ok ? "정상" : "이상"} · ${esc(label)}</span>`;
+
+const adminBarOpts = (unit = "건") => ({
+  height: 180,
+  colorFn: (i) => colorOf(i + 1),
+  tipFn: (d) => [d.tip || d.label, `${num(d.value, 0)}${unit}`],
+});
+
+const KIND_LABELS = {
+  qt: "매일묵상", sermon: "설교노트", resume: "이력서", project: "프로젝트",
+  worklog: "업무", briefing: "보고", mail: "메일",
+};
+
+// ---------- 섹션 탭 (기존 seg 탭 패턴, ?tab= 쿼리로 상태 유지) ----------
+const ADMIN_TABS = [
+  { id: "status", label: "현황" },
+  { id: "data", label: "데이터" },
+  { id: "security", label: "보안" },
+  { id: "history", label: "변경기록" },
+  { id: "registry", label: "레지스트리" },
+];
+const adminTabFromUrl = () => {
+  const t = new URLSearchParams(location.search).get("tab");
+  return ADMIN_TABS.some((x) => x.id === t) ? t : "status";
+};
+
+function bindAdminTabs(el) {
+  const wrap = $(".admin-tabs-wrap", el);
+  if (!wrap) return;
+  // 탭 줄이 넘칠 때만 끝 페이드 힌트 (모바일 가로 스크롤)
+  const fade = () => {
+    const max = wrap.scrollWidth - wrap.clientWidth;
+    wrap.classList.toggle("fade-r", max > 4 && wrap.scrollLeft < max - 4);
+    wrap.classList.toggle("fade-l", wrap.scrollLeft > 4);
+  };
+  wrap.addEventListener("scroll", fade, { passive: true });
+  requestAnimationFrame(() => {
+    $(".admin-tabs button.active", el)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    fade();
+  });
+  $$(".admin-tabs button", el).forEach((b) =>
+    b.addEventListener("click", () => {
+      const id = b.dataset.adminTab;
+      $$(".admin-tabs button", el).forEach((x) => {
+        x.classList.toggle("active", x === b);
+        x.setAttribute("aria-selected", String(x === b));
+      });
+      $$("[data-admin-panel]", el).forEach((p) =>
+        p.classList.toggle("hidden", p.dataset.adminPanel !== id));
+      navigateTo(id === "status" ? "/admin" : `/admin?tab=${id}`);
+      window.scrollTo({ top: 0 });
+      fade();
+    }));
+}
+
+// ---------- 긴 목록 접기 (기본 5건만, 펼치기 버튼) ----------
+const FOLD_SHOWN = 5;
+const foldState = { hist: false, registry: false, files: false };
+const foldCls = (key) => `fold-list${foldState[key] ? "" : " folded"}`;
+const foldBtnHtml = (key, total, label) => total > FOLD_SHOWN
+  ? `<button type="button" class="btn fold-toggle" data-fold="${key}" aria-expanded="${foldState[key]}">${
+      foldState[key] ? "접기" : `펼치기 · ${label}`}</button>`
+  : "";
+function bindFold(scope, key, rerender) {
+  scope?.querySelector(`[data-fold="${key}"]`)?.addEventListener("click", () => {
+    foldState[key] = !foldState[key];
+    rerender();
+  });
+}
+
+
+// ---------- 변경 기록 · 시점 복원 ----------
+const histState = { menu: "", actor: "", q: "", from: "", to: "", page: 1, total: 0, items: [], menus: [] };
+const HIST_PAGE = 30;
+
+const ACTION_TAG = { "생성": "tag-green", "수정": "tag-blue", "삭제": "tag-red", "복원": "tag-purple", "배치": "tag-yellow", "배치 초기화": "tag-yellow" };
+const ACTOR_TAG = { "사용자": "tag-default", "스킬": "tag-orange", "복원": "tag-purple", "단축어": "tag-blue" };
+
+function histTime(v) {
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return esc(v || "-");
+  return d.toLocaleString("ko-KR", {
+    timeZone: "Asia/Seoul", month: "numeric", day: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+}
+
+function historyCardHtml() {
+  return card(
+    "변경 기록 · 시점 복원",
+    "수정·저장·삭제·배치 등 모든 변경이 기록됩니다. 단건 되돌리기와 그 시점 전으로 돌아가기를 지원합니다 (복원 자체도 기록됨). 복원은 최근 1년 기록만 유지되며, 1년 지난 기록은 자동 정리됩니다",
+    `<div class="filters hist-filters">
+      <select id="hist-menu"><option value="">전체 메뉴</option></select>
+      <select id="hist-actor">
+        <option value="">전체 주체</option><option>사용자</option><option>스킬</option><option>단축어</option><option>복원</option>
+      </select>
+      <input type="search" id="hist-q" class="search-input" placeholder="제목·요약 검색" style="flex:1;min-width:140px">
+      <input type="date" id="hist-from" title="시작일">
+      <span class="muted">~</span>
+      <input type="date" id="hist-to" title="종료일">
+    </div>
+    <div id="hist-list"><p class="empty">불러오는 중…</p></div>
+    <div id="hist-pager"></div>`
+  );
+}
+
+function histQuery() {
+  const p = new URLSearchParams({ per_page: HIST_PAGE, page: histState.page });
+  if (histState.menu) p.set("menu", histState.menu);
+  if (histState.actor) p.set("actor", histState.actor);
+  if (histState.q) p.set("q", histState.q);
+  if (histState.from) p.set("from", new Date(histState.from + "T00:00:00+09:00").toISOString());
+  if (histState.to) p.set("to", new Date(histState.to + "T23:59:59+09:00").toISOString());
+  return "/api/admin/history?" + p;
+}
+
+function renderHistList() {
+  const list = $("#hist-list");
+  if (!list) return;
+  const histFiltered = !!(histState.menu || histState.actor || histState.q || histState.from || histState.to);
+  const histCount = listCountHtml(histState.total, { label: histFiltered ? "필터 결과" : "" });
+  if (!histState.items.length) {
+    list.innerHTML = histCount + '<p class="empty">기록이 없습니다. 이 기능 배포 이후의 변경부터 기록됩니다.</p>';
+  } else {
+    list.innerHTML = histCount + `<div class="event-list ${foldCls("hist")}">${histState.items.map((h) => `
+      <div class="event-item hist-item"><div class="event-main">
+        <div class="event-title">${esc(h.summary || h.title || "-")}
+          <span class="badge ${ACTION_TAG[h.action] || "tag-default"}">${esc(h.action)}</span>
+          <span class="badge ${ACTOR_TAG[h.actor] || "tag-default"}">${esc(h.actor)}</span>
+        </div>
+        <div class="event-meta">#${h.id} · ${histTime(h.created_at)} · ${esc(h.menu)}${h.restored_from ? ` · 기록 #${h.restored_from} 복원` : ""}</div>
+      </div>
+      <div class="hist-actions">
+        <button class="btn hist-restore" data-id="${h.id}" data-mode="single">되돌리기</button>
+        <button class="btn hist-restore" data-id="${h.id}" data-mode="point">이 시점 전으로</button>
+      </div></div>`).join("")}</div>`
+      + foldBtnHtml("hist", histState.items.length, `${num(histState.items.length, 0)}건 보기`);
+    bindFold(list, "hist", renderHistList);
+    list.querySelectorAll(".hist-restore").forEach((b) =>
+      b.addEventListener("click", () => confirmRestore(Number(b.dataset.id), b.dataset.mode)));
+  }
+  const pager = $("#hist-pager");
+  if (pager && !foldState.hist && histState.items.length > FOLD_SHOWN) {
+    pager.innerHTML = "";
+  } else if (pager) {
+    pager.innerHTML = pagerHtml(histState.page, histState.total, HIST_PAGE);
+    bindPager(pager, (p) => {
+      histState.page = clampPage(p, histState.total, HIST_PAGE);
+      loadHistory(false).then(() =>
+        $("#hist-list")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    });
+  }
+}
+
+async function loadHistory(reset = true) {
+  if (reset) histState.page = 1;
+  try {
+    const d = await api(histQuery());
+    histState.total = d.total;
+    histState.items = d.history;
+    if (d.menus?.length) {
+      histState.menus = d.menus;
+      const sel = $("#hist-menu");
+      if (sel) {
+        const cur = histState.menu;
+        sel.innerHTML = '<option value="">전체 메뉴</option>' +
+          d.menus.map((m) => `<option${m === cur ? " selected" : ""}>${esc(m)}</option>`).join("");
+      }
+    }
+  } catch (e) {
+    const list = $("#hist-list");
+    if (list) list.innerHTML = `<p class="empty">기록 불러오기 실패: ${esc(friendlyErrorMessage(e))}</p>`;
+    return;
+  }
+  renderHistList();
+}
+
+async function confirmRestore(id, mode) {
+  let pv;
+  try {
+    pv = await api(`/api/admin/history/${id}/preview?mode=${mode}`);
+  } catch (e) {
+    showAlert(friendlyErrorMessage(e));
+    return;
+  }
+  const title = mode === "point" ? "이 시점 전으로 돌아가기" : "이 변경 되돌리기";
+  const warn = pv.over_limit
+    ? `<p class="modal-msg">한 번에 1,000건까지만 복원할 수 있습니다. 더 최근 시점을 선택해주세요.</p>` : "";
+  const later = pv.later_same_entity > 0
+    ? `<p class="muted">주의: 이 대상은 이후 ${pv.later_same_entity}건 더 변경됐습니다. 되돌리면 그 변경들도 함께 덮어써집니다.</p>` : "";
+  openGenericModal({
+    title,
+    saveLabel: "복원 실행",
+    bodyHtml: `
+      <p>${mode === "point"
+        ? `기록 #${id}를 포함해 그 이후 변경 <b>${num(pv.count, 0)}건</b>을 역순으로 되돌립니다.`
+        : `아래 변경 <b>1건</b>만 되돌립니다.`}
+      복원 자체도 기록에 남아 다시 되돌릴 수 있습니다.</p>
+      ${later}${warn}
+      <div class="event-list" style="max-height:300px;overflow:auto;margin-top:12px">
+        ${pv.items.map((h) => `<div class="event-item"><div class="event-main">
+          <div class="event-title">${esc(h.summary || h.title || "-")}</div>
+          <div class="event-meta">#${h.id} · ${histTime(h.created_at)} · ${esc(h.menu)} · ${esc(h.action)} · ${esc(h.actor)}</div>
+        </div></div>`).join("")}
+        ${pv.count > pv.items.length ? `<p class="muted">…외 ${num(pv.count - pv.items.length, 0)}건</p>` : ""}
+      </div>`,
+    onSave: async () => {
+      if (pv.over_limit) throw new Error("복원 건수가 너무 많습니다.");
+      const r = await apiWrite(`/api/admin/history/${id}/restore`, "POST", { mode });
+      await showAlert(`${r.restored}건을 복원했습니다. 화면을 새로고침합니다.`);
+      location.reload();
+    },
+  });
+}
+
+function bindHistory() {
+  const menu = $("#hist-menu"), actor = $("#hist-actor"), q = $("#hist-q");
+  const from = $("#hist-from"), to = $("#hist-to");
+  if (!menu) return;
+  menu.value = histState.menu; actor.value = histState.actor;
+  q.value = histState.q; from.value = histState.from; to.value = histState.to;
+  menu.addEventListener("change", () => { histState.menu = menu.value; loadHistory(); });
+  actor.addEventListener("change", () => { histState.actor = actor.value; loadHistory(); });
+  bindSearchInput(q, (v) => { histState.q = v; loadHistory(); });
+  from.addEventListener("change", () => { histState.from = from.value; loadHistory(); });
+  to.addEventListener("change", () => { histState.to = to.value; loadHistory(); });
+  loadHistory(false);
+}
+
+
+// ---------- 메뉴·스킬 레지스트리 ----------
+const REG_STATUS = {
+  applied: ["적용됨", "tag-green"],
+  pending: ["반영 대기", "tag-yellow"],
+};
+let registryItems = [];
+
+function registryCardHtml() {
+  return card(
+    "메뉴·스킬 레지스트리",
+    "사이트 DB가 설정 정본입니다. 여기서 수정하면 반영 대기 상태로 저장되고, 동기화 에이전트가 실제 스킬 파일·크론에 반영한 뒤 적용됨으로 표시합니다",
+    `<div class="filters" style="margin-bottom:12px;justify-content:flex-end;align-items:center">
+       <span class="muted" id="reg-pending"></span>
+       <button class="btn btn-primary" id="reg-add">+ 스킬 추가</button>
+     </div>
+     <div id="reg-list"><p class="empty">불러오는 중…</p></div>`
+  );
+}
+
+function renderRegistry() {
+  const list = $("#reg-list");
+  if (!list) return;
+  const pending = registryItems.filter((x) => x.status === "pending").length;
+  const pendEl = $("#reg-pending");
+  if (pendEl) pendEl.textContent = pending ? `반영 대기 ${pending}건 — 동기화 필요` : "전부 적용됨";
+  if (!registryItems.length) {
+    list.innerHTML = '<p class="empty">등록된 항목이 없습니다</p>';
+    return;
+  }
+  list.innerHTML = `<div class="event-list ${foldCls("registry")}">${registryItems.map((x) => {
+    const [stLabel, stCls] = REG_STATUS[x.status] || [x.status, "tag-default"];
+    return `<div class="event-item"><div class="event-main">
+      <div class="event-title">${esc(x.menu)} · ${esc(x.name)}
+        <span class="badge ${stCls}">${esc(stLabel)}</span>
+        ${x.skill ? `<span class="badge tag-blue">${esc(x.skill)}</span>` : ""}
+      </div>
+      <div class="event-meta">${esc(x.data_desc || "-")}</div>
+      <div class="event-meta">추가: ${esc(x.add_method || "-")}${x.schedule ? " · 주기: " + esc(x.schedule) : ""}${x.cron_id ? " · 크론: " + esc(x.cron_id) : ""} · 수정 ${histTime(x.updated_at)}</div>
+    </div>
+    <div class="hist-actions">
+      <button class="btn reg-edit" data-id="${x.id}">수정</button>
+    </div></div>`;
+  }).join("")}</div>`
+    + foldBtnHtml("registry", registryItems.length, `전체 ${num(registryItems.length, 0)}건 보기`);
+  bindFold(list, "registry", renderRegistry);
+  list.querySelectorAll(".reg-edit").forEach((b) =>
+    b.addEventListener("click", () => {
+      const item = registryItems.find((x) => x.id === Number(b.dataset.id));
+      if (item) openRegistryEditor(item);
+    }));
+}
+
+async function loadRegistry() {
+  try {
+    const d = await api("/api/registry");
+    registryItems = d.registry || [];
+  } catch (e) {
+    const list = $("#reg-list");
+    if (list) list.innerHTML = `<p class="empty">레지스트리 불러오기 실패: ${esc(friendlyErrorMessage(e))}</p>`;
+    return;
+  }
+  renderRegistry();
+}
+
+function openRegistryEditor(item) {
+  const isNew = !item;
+  const v = (k) => esc(item?.[k] || "");
+  openGenericModal({
+    title: isNew ? "스킬 추가" : `레지스트리 수정 · ${item.menu}`,
+    saveLabel: isNew ? "등록 (반영 대기)" : "저장 (반영 대기)",
+    bodyHtml: `
+      <div class="field-row">
+        <label class="field"><span>메뉴</span><input id="reg-menu" type="text" value="${v("menu")}" placeholder="예: 주식"></label>
+        <label class="field"><span>이름</span><input id="reg-name" type="text" value="${v("name")}" placeholder="예: ts (트레이딩 비서)"></label>
+      </div>
+      <label class="field"><span>데이터 구성</span><input id="reg-desc" type="text" value="${v("data_desc")}" placeholder="테이블·필드 요약"></label>
+      <label class="field"><span>추가 방식</span><input id="reg-method" type="text" value="${v("add_method")}" placeholder="수동 / 스킬 자동 / 복사 등"></label>
+      <div class="field-row">
+        <label class="field"><span>담당 스킬</span><input id="reg-skill" type="text" value="${v("skill")}" placeholder="예: ts"></label>
+        <label class="field"><span>주기</span><input id="reg-schedule" type="text" value="${v("schedule")}" placeholder="예: 평일 16:00"></label>
+        <label class="field"><span>크론 ID</span><input id="reg-cron" type="text" value="${v("cron_id")}" placeholder="예: skill-ts"></label>
+      </div>
+      <label class="field"><span>스킬 파일 경로</span><input id="reg-path" type="text" value="${v("skill_path")}" placeholder="~/workspace/custom-skills/.../SKILL.md"></label>
+      <label class="field"><span>스킬 내용 (SKILL.md)</span>
+        <textarea id="reg-content" class="md-editor" style="min-height:260px" spellcheck="false">${esc(item?.content || "")}</textarea></label>
+      <p class="muted" style="font-size:13px">저장하면 반영 대기 상태가 됩니다. 실제 스킬 파일·크론 반영은 동기화 에이전트가 수행한 뒤 적용됨으로 표시합니다.</p>`,
+    onSave: async () => {
+      const body = {
+        menu: $("#reg-menu").value.trim(),
+        name: $("#reg-name").value.trim(),
+        data_desc: $("#reg-desc").value.trim() || null,
+        add_method: $("#reg-method").value.trim() || null,
+        skill: $("#reg-skill").value.trim() || null,
+        schedule: $("#reg-schedule").value.trim() || null,
+        cron_id: $("#reg-cron").value.trim() || null,
+        skill_path: $("#reg-path").value.trim() || null,
+        content: $("#reg-content").value || null,
+      };
+      if (!body.menu || !body.name) throw new Error("메뉴와 이름은 필수입니다.");
+      if (isNew) await apiWrite("/api/registry", "POST", body);
+      else await apiWrite(`/api/registry/${item.id}`, "PUT", body);
+      loadRegistry();
+      loadHistory(false);
+    },
+    onDelete: isNew ? null : async () => {
+      await apiWrite(`/api/registry/${item.id}`, "DELETE");
+      loadRegistry();
+      loadHistory(false);
+    },
+    deleteLabel: item ? `${item.menu} · ${item.name}` : null,
+  });
+}
+
+function bindRegistry() {
+  $("#reg-add")?.addEventListener("click", () => openRegistryEditor(null));
+  loadRegistry();
+}
+
+// ---------- 백업 · 세션 보안 ----------
+function securityCardHtml() {
+  return card(
+    "백업 · 세션 보안",
+    "전체 데이터 JSON 내보내기(패스키·인증 기록 제외)와 전 기기 로그아웃",
+    `<div class="filters" style="gap:10px">
+      <button class="btn" id="backup-download" type="button">백업 다운로드 (JSON)</button>
+      <button class="btn" id="logout-this" type="button">이 기기 로그아웃</button>
+      <button class="btn" id="logout-all" type="button">전 기기 로그아웃</button>
+    </div>
+    <p class="muted" style="margin-top:12px">전 기기 로그아웃을 실행하면 이 기기를 포함해 모든 로그인 세션이 즉시 무효화됩니다. 패스키는 그대로라 다시 로그인하면 됩니다.</p>
+    <div id="passkey-body" style="margin-top:12px"><p class="empty">패스키 불러오는 중…</p></div>`
+  );
+}
+
+async function loadPasskeys() {
+  const box = $("#passkey-body");
+  if (!box) return;
+  let d;
+  try {
+    d = await api("/api/admin/passkeys");
+  } catch (err) {
+    box.innerHTML = `<p class="empty">${esc(friendlyErrorMessage(err))}</p>`;
+    return;
+  }
+  const rows = d.passkeys || [];
+  box.innerHTML = `<p class="muted">등록된 패스키 ${rows.length}개 · 모르는 패스키가 있으면 삭제하세요 (마지막 1개는 삭제 불가)</p>`
+    + rows.map((r) => `<div class="filters" style="gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <span class="badge tag-default">…${esc(r.tail)}</span>
+        <span class="muted">등록 ${relTime(r.created_at)}${r.transports ? " · " + esc(r.transports) : ""}</span>
+        ${rows.length > 1 ? `<button class="btn" type="button" data-passkey-del="${r.id}">삭제</button>` : ""}
+      </div>`).join("");
+  box.querySelectorAll("[data-passkey-del]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!await showConfirm("이 패스키를 삭제하면 그 기기로는 더 이상 로그인할 수 없습니다.",
+        { title: "패스키 삭제", okLabel: "삭제", danger: true })) return;
+      try {
+        await apiWrite(`/api/admin/passkeys/${btn.dataset.passkeyDel}`, "DELETE");
+        await loadPasskeys();
+        loadHistory(false);
+      } catch (err) {
+        showAlert(friendlyErrorMessage(err));
+      }
+    });
+  });
+}
+
+function bindSecurity() {
+  loadPasskeys();
+  $("#backup-download")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const r = await fetch("/api/admin/backup");
+      if (!r.ok) throw new Error("백업 실패 (" + r.status + ")");
+      const blob = await r.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      const cd = r.headers.get("content-disposition") || "";
+      a.download = (cd.match(/filename="([^"]+)"/) || [])[1] || "kdj-backup.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (err) {
+      showAlert(friendlyErrorMessage(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $("#logout-this")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const r = await fetch("/auth/logout", { method: "POST", redirect: "manual" });
+      if (r.status >= 400) throw new Error("로그아웃 실패 (" + r.status + ")");
+      location.href = "/login";
+    } catch (err) {
+      btn.disabled = false;
+      showAlert(friendlyErrorMessage(err));
+    }
+  });
+  $("#logout-all")?.addEventListener("click", () => {
+    openGenericModal({
+      title: "전 기기 로그아웃",
+      saveLabel: "로그아웃 실행",
+      bodyHtml: `<p>이 기기를 포함해 <b>모든 기기의 로그인 세션</b>이 즉시 무효화됩니다.
+        복사된 세션 쿠키가 있어도 더 이상 쓸 수 없습니다. 패스키는 유지되므로 다시 로그인하면 됩니다.</p>`,
+      onSave: async () => {
+        await apiWrite("/api/admin/logout-all", "POST", {});
+        location.href = "/login";
+      },
+    });
+  });
+}
+
+
+// ---------- 단축어 지출 토큰 ----------
+function shortcutCardHtml() {
+  return card(
+    "단축어 토큰",
+    "아이폰 단축어가 승인 문자와 혜택 화면 OCR 텍스트를 사이트로 직접 보낼 때 쓰는 전용 토큰 · 지출 추가와 혜택 반영만 가능하고 다른 데이터는 열 수 없음",
+    `<div id="shortcut-body"><p class="empty">불러오는 중…</p></div>`
+  );
+}
+
+async function loadShortcut() {
+  const box = $("#shortcut-body");
+  if (!box) return;
+  let d;
+  try {
+    d = await api("/api/admin/shortcut-token");
+  } catch (err) {
+    box.innerHTML = `<p class="empty">${esc(friendlyErrorMessage(err))}</p>`;
+    return;
+  }
+  const status = d.exists
+    ? `<span class="badge tag-green">발급됨</span>
+       <span class="muted">발급 ${relTime(d.created_at)} · 마지막 사용 ${d.last_used_at ? relTime(d.last_used_at) : "없음"}</span>`
+    : `<span class="badge tag-default">미발급</span>
+       <span class="muted">토큰을 발급하면 단축어 자동화를 연결할 수 있습니다</span>`;
+  box.innerHTML = `
+    <div class="filters" style="gap:10px;align-items:center;flex-wrap:wrap">${status}</div>
+    <div class="filters" style="gap:10px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn" id="shortcut-issue" type="button">${d.exists ? "재발급" : "토큰 발급"}</button>
+      ${d.exists ? '<button class="btn" id="shortcut-revoke" type="button">폐기</button>' : ""}
+    </div>
+    <div id="shortcut-token-out"></div>
+    <p class="muted" style="margin-top:12px">토큰은 발급할 때 한 번만 표시됩니다. 재발급하면 이전 토큰은 바로 무효가 됩니다.</p>`;
+  $("#shortcut-issue")?.addEventListener("click", async (e) => {
+    if (d.exists && !await showConfirm(
+      "재발급하면 이전 토큰은 바로 무효가 되고, 단축어에 새 토큰을 다시 넣어야 합니다.",
+      { title: "토큰 재발급", okLabel: "재발급" })) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const r = await apiWrite("/api/admin/shortcut-token", "POST", {});
+      const out = $("#shortcut-token-out");
+      if (out) {
+        out.innerHTML = `
+          <div class="filters" style="gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center">
+            <code class="mono" id="shortcut-token-val" style="min-width:0;overflow-wrap:anywhere">${esc(r.token)}</code>
+            <button class="btn" id="shortcut-copy" type="button">복사</button>
+          </div>
+          <p class="muted" style="margin-top:8px">지금 복사해서 단축어 헤더에 넣으세요. 이 화면을 벗어나면 다시 볼 수 없습니다.</p>`;
+        $("#shortcut-copy")?.addEventListener("click", async (ev) => {
+          try {
+            await navigator.clipboard.writeText(r.token);
+            ev.currentTarget.textContent = "복사됨";
+          } catch {
+            showAlert("복사에 실패했습니다. 토큰을 길게 눌러 직접 복사해주세요.");
+          }
+        });
+      }
+      loadHistory(false);
+    } catch (err) {
+      showAlert(friendlyErrorMessage(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $("#shortcut-revoke")?.addEventListener("click", async () => {
+    if (!await showConfirm(
+      "토큰을 폐기하면 단축어 자동 기록이 바로 멈춥니다.",
+      { title: "토큰 폐기", okLabel: "폐기", danger: true })) return;
+    try {
+      await apiWrite("/api/admin/shortcut-token", "DELETE");
+      await loadShortcut();
+      loadHistory(false);
+    } catch (err) {
+      showAlert(friendlyErrorMessage(err));
+    }
+  });
+}
+
+function bindShortcut() {
+  loadShortcut();
+}
+
+// ---------- DB 용량 관리 ----------
+const NOTE_KIND_ROUTE = {
+  qt: "/qt", sermon: "/sermon", resume: "/resume", project: "/projects",
+  worklog: "/worklog", briefing: "/briefing", mail: "/mail",
+};
+let storageData = null;
+
+function storageCardHtml() {
+  return card(
+    "DB 용량 관리",
+    "데이터 자동 삭제는 하지 않습니다. 변경 기록 1년 보관 정리와 큰 파일 개별 삭제만 제공합니다",
+    `<div id="storage-body"><p class="empty">불러오는 중…</p></div>`
+  );
+}
+
+function renderStorage() {
+  const box = $("#storage-body");
+  if (!box || !storageData) return;
+  const s = storageData;
+  const pct = s.used_pct ?? 0;
+  const barCls = pct >= 90 ? "danger" : pct >= (s.warn_pct ?? 50) ? "warn" : "";
+  const h = s.history || {};
+  const f = s.files || {};
+  const topTables = (s.tables || []).slice(0, 8);
+  const pruneRange = h.prunable > 0
+    ? `${histTime(h.prunable_oldest)} ~ ${histTime(h.prunable_newest)}`
+    : "";
+  box.innerHTML = `
+    ${s.warn ? `<p class="storage-warn">DB 용량이 한도의 ${pct.toFixed(1)}%를 사용 중입니다 (${s.warn_pct}% 초과). 큰 파일과 오래된 변경 기록을 정리해주세요.</p>` : ""}
+    <div class="quota-row" style="padding-top:0">
+      <div class="quota-head"><span class="quota-name">DB 저장공간</span>
+        <span class="quota-vals"><b>${fmtBytes(s.used_bytes)}</b> / ${fmtBytes(s.limit_bytes)} · ${pct < 0.01 && s.used_bytes > 0 ? "<0.01" : pct.toFixed(2)}%</span></div>
+      <div class="quota-bar"><div class="quota-fill ${barCls}" style="transform:scaleX(${(Math.max(Math.min(pct, 100), s.used_bytes > 0 ? 0.4 : 0) / 100).toFixed(4)})"></div></div>
+      <div class="quota-sub">${s.db_size_bytes != null
+        ? "D1 실측 크기 기준"
+        : `테이블별 바이트 합산 추정 ${fmtBytes(s.est_bytes)} 기준 (실측 불가)`}
+        · 남은 양 ${fmtBytes(Math.max(0, s.limit_bytes - s.used_bytes))} · ${s.warn_pct}% 초과 시 경고</div>
+    </div>
+    <div class="legend" style="gap:8px;margin-top:12px">
+      ${topTables.map((t) => `
+        <div class="legend-row"><span class="name mono">${esc(t.name)}</span>
+          <span class="amt">${t.rows == null ? "" : num(t.rows, 0) + "행 · "}${fmtBytes(t.bytes)}</span></div>`).join("")}
+    </div>
+    <p class="muted" style="margin-top:8px">테이블별 용량 ${s.tables_source === "dbstat" ? "페이지 실측" : "텍스트 바이트 합산 추정"} · 상위 ${topTables.length}개</p>
+
+    <h4 class="storage-subhead">변경 기록 보관 (최근 ${h.retention_days ?? 365}일)</h4>
+    <p class="muted">전체 ${num(h.total, 0)}건 · 추정 ${fmtBytes(h.total_bytes)}${h.oldest ? " · 가장 오래된 기록 " + histTime(h.oldest) : ""}
+      · 복원은 최근 1년 기록만 가능합니다. 1년 지난 기록은 쓰기 시점에 자동 정리됩니다.</p>
+    <div class="filters" style="gap:10px;align-items:center;margin-top:8px">
+      <button class="btn" id="hist-prune" type="button" ${h.prunable > 0 ? "" : "disabled"}>오래된 변경 기록 정리</button>
+      <span class="muted">${h.prunable > 0
+        ? `정리 대상 ${num(h.prunable, 0)}건 (${pruneRange}) · 추정 ${fmtBytes(h.prunable_bytes)} 확보`
+        : "정리 대상 없음 (1년 지난 기록이 없습니다)"}</span>
+    </div>
+
+    <h4 class="storage-subhead">파일 큰 순 (DB 점유 기준 상위 ${(f.largest || []).length}개)</h4>
+    <p class="muted">전체 ${num(f.total, 0)}개 · DB 점유 ${fmtBytes(f.total_stored_bytes)}
+      · 참조 없음 ${num(f.orphan_count, 0)}개 (${fmtBytes(f.orphan_stored_bytes)}) — 노트·리포트 본문에서 링크되지 않은 파일</p>
+    <div class="event-list ${foldCls("files")}" style="margin-top:8px">
+      ${(f.largest || []).map((file) => `
+        <div class="event-item hist-item file-item"><div class="event-main">
+          <div class="event-title file-title">${fileName(file.name)}</div>
+          <div class="file-badges">
+            <span class="badge tag-blue">DB ${fmtBytes(file.stored_bytes)}</span>
+            ${file.size != null ? `<span class="badge">원본 ${fmtBytes(file.size)}</span>` : ""}
+            <span class="badge tag-gray">${esc(file.mime || "-")}</span>
+            ${file.orphan ? '<span class="badge tag-yellow">참조 없음</span>' : ""}
+          </div>
+          <div class="event-meta">${relTime(file.created_at)}
+            ${file.refs?.length
+              ? " · 연결: " + file.refs.map((r) => r.type === "note" && NOTE_KIND_ROUTE[r.kind]
+                  ? `<a href="${NOTE_KIND_ROUTE[r.kind]}/${r.id}">${esc(KIND_LABELS[r.kind] || r.kind)} · ${esc(r.title || "-")}</a>`
+                  : esc((r.type === "report" ? "리포트" : KIND_LABELS[r.kind] || r.kind) + " · " + (r.title || "-"))
+                ).join(", ")
+              : ""}</div>
+        </div>
+        <div class="hist-actions">
+          <button class="btn btn-danger file-delete" data-id="${file.id}" type="button">삭제</button>
+        </div></div>`).join("") || '<p class="empty">파일이 없습니다</p>'}
+    </div>
+    ${foldBtnHtml("files", (f.largest || []).length, `상위 ${num((f.largest || []).length, 0)}개 보기`)}`;
+  bindFold(box, "files", renderStorage);
+  $("#hist-prune")?.addEventListener("click", confirmPruneHistory);
+  box.querySelectorAll(".file-delete").forEach((b) =>
+    b.addEventListener("click", () => {
+      const file = (storageData.files.largest || [])
+        .find((x) => x.id === Number(b.dataset.id));
+      if (file) confirmDeleteFile(file);
+    }));
+}
+
+async function loadStorage() {
+  try {
+    storageData = await api("/api/admin/storage");
+  } catch (e) {
+    const box = $("#storage-body");
+    if (box) box.innerHTML = `<p class="empty">용량 정보 불러오기 실패: ${esc(friendlyErrorMessage(e))}</p>`;
+    return;
+  }
+  renderStorage();
+}
+
+function confirmPruneHistory() {
+  const h = storageData?.history || {};
+  if (!h.prunable) return;
+  openGenericModal({
+    title: "오래된 변경 기록 정리",
+    saveLabel: "정리 실행",
+    bodyHtml: `
+      <p><b>${num(h.prunable, 0)}건</b>의 변경 기록을 삭제합니다
+        (${histTime(h.prunable_oldest)} ~ ${histTime(h.prunable_newest)},
+        추정 ${fmtBytes(h.prunable_bytes)} 확보).</p>
+      <p class="muted">최근 ${h.retention_days ?? 365}일 기록은 그대로 유지됩니다.
+        삭제된 기록으로는 복원할 수 없으며, 이 정리 자체도 기록에 남습니다.</p>`,
+    onSave: async () => {
+      const r = await apiWrite("/api/admin/history/prune", "POST", {});
+      showAlert(`${num(r.deleted, 0)}건을 정리했습니다.`);
+      await loadStorage();
+      loadHistory(false);
+    },
+  });
+}
+
+function confirmDeleteFile(file) {
+  const refText = file.refs?.length
+    ? `<p class="muted">주의: ${file.refs.length}개 문서에서 연결된 파일입니다. 삭제하면 해당 문서의 이미지·링크가 깨집니다.</p>`
+    : `<p class="muted">노트·리포트 본문에서 참조되지 않은 파일입니다.</p>`;
+  openGenericModal({
+    title: "파일 삭제",
+    saveLabel: "삭제 실행",
+    bodyHtml: `
+      <p><b class="file-title">${fileName(file.name)}</b></p>
+      <p class="muted">DB 점유 ${fmtBytes(file.stored_bytes)}${file.size != null ? " · 원본 " + fmtBytes(file.size) : ""} · ${esc(file.mime || "-")}</p>
+      ${refText}
+      <p class="muted">삭제 기록은 남지만 파일 데이터는 보관하지 않아 복원할 수 없습니다.</p>`,
+    onSave: async () => {
+      await apiWrite(`/api/admin/files/${file.id}`, "DELETE");
+      await loadStorage();
+      loadHistory(false);
+    },
+  });
+}
+
+function bindStorage() {
+  loadStorage();
+}
+
+export async function renderAdmin() {
+  const el = $("#view-admin");
+  if (!el.querySelector(".stat-card")) el.innerHTML = skeletonHtml("admin");
+  const t0 = performance.now();
+  const [d, ping] = await Promise.all([
+    api("/api/admin/stats"),
+    api("/api/ping").catch(() => null),
+  ]);
+  const pingMs = Math.round(performance.now() - t0);
+  const r = d.requests;
+  const h = d.health;
+
+  const noteRows = d.note_kinds.map((n) => ({
+    label: KIND_LABELS[n.kind] || n.kind,
+    count: n.c,
+    fresh: n.fresh,
+    extra: `본문 ${num(n.chars, 0)}자`,
+  }));
+  const menuRows = [
+    ...d.menus.map((m) => ({
+      label: m.label,
+      count: m.count,
+      fresh: m.fresh,
+      extra: m.bytes != null ? fmtBytes(m.bytes) : m.updated ? "수정 " + relTime(m.updated) : "",
+    })),
+    ...noteRows,
+  ];
+
+  const totalNotes = d.note_kinds.reduce((s, n) => s + n.c, 0);
+  const totalChars = d.note_kinds.reduce((s, n) => s + (n.chars || 0), 0);
+  const fileMenu = d.menus.find((m) => m.label === "파일");
+  const sessionLeft = h.session_exp
+    ? Math.max(0, Math.round((h.session_exp - Date.now()) / 86400000)) + "일 남음" : "-";
+
+  const hourlyMap = new Map(r.hourly_today.map((x) => [x.hour, x.c]));
+  const hourly = Array.from({ length: 24 }, (_, i) => ({
+    label: i + "시", value: hourlyMap.get(i) || 0, tip: "오늘 " + i + "시",
+  }));
+  const daily = r.daily_14d.map((x) => ({
+    label: x.day.slice(5), value: x.c, tip: x.day,
+  }));
+  const daily30 = (r.daily_30d || r.daily_14d).map((x) => ({
+    label: x.day.slice(5), value: x.c, tip: x.day,
+  }));
+  const reqRanges = {
+    day: { label: "하루", items: hourly, desc: "오늘 시간대별 · KST 기준" },
+    "14d": { label: "14일", items: daily, desc: "최근 14일 일별" },
+    "30d": { label: "1달", items: daily30, desc: "최근 30일 일별" },
+  };
+  let reqRange = "14d";
+  const errDetail = r.errors_detail || [];
+  const errMap = new Map(r.errors_14d.map((x) => [x.day, x.c]));
+  const errDaily = r.daily_14d.map((x) => ({
+    label: x.day.slice(5), value: errMap.get(x.day) || 0, tip: x.day + " 에러",
+  }));
+  const statusTotal = r.by_status_7d.reduce((s, x) => s + x.c, 0) || 1;
+  const barsCfg = adminBarOpts("건");
+
+  // Cloudflare 무료 한도 (자체 집계 근사값, UTC 자정 = KST 오전 9시 리셋)
+  const q = d.quota || {};
+  const lim = q.limits || {};
+  const resetLeftMs = q.reset_at ? new Date(q.reset_at) - Date.now() : null;
+  const resetLeft = resetLeftMs == null ? ""
+    : resetLeftMs >= 3600000
+      ? Math.floor(resetLeftMs / 3600000) + "시간 " + Math.floor((resetLeftMs % 3600000) / 60000) + "분 후"
+      : Math.max(1, Math.round(resetLeftMs / 60000)) + "분 후";
+  const quotaRow = (name, used, limit, fmt, sub) => {
+    const pctUsed = limit ? Math.min(100, (used / limit) * 100) : 0;
+    const barCls = pctUsed >= 90 ? "danger" : pctUsed >= 70 ? "warn" : "";
+    return `<div class="quota-row">
+      <div class="quota-head"><span class="quota-name">${esc(name)}</span>
+        <span class="quota-vals"><b>${fmt(used)}</b> / ${fmt(limit)} · ${pctUsed < 0.01 && used > 0 ? "<0.01" : pctUsed.toFixed(2)}%</span></div>
+      <div class="quota-bar"><div class="quota-fill ${barCls}" style="transform:scaleX(${(Math.max(pctUsed, used > 0 ? 0.4 : 0) / 100).toFixed(4)})"></div></div>
+      <div class="quota-sub">남은 양 ${fmt(Math.max(0, limit - used))}${sub ? " · " + esc(sub) : ""}</div>
+    </div>`;
+  };
+  const fmtCount = (n) => num(n, 0);
+  const quotaHtml = card(
+    "Cloudflare 무료 한도",
+    `Workers Free 플랜 · 일일 한도는 UTC 자정(KST 오전 9시) 리셋${resetLeft ? " · 다음 리셋 " + resetLeft : ""} · 자체 집계 근사값${q.d1_counting_since ? " (D1 카운팅 " + esc(q.d1_counting_since) + "부터)" : ""}`,
+    `<div>
+      ${quotaRow("Workers 요청 (오늘, UTC)", q.workers_requests_today_utc || 0, lim.workers_requests_day || 100000, fmtCount, "정적 파일 포함 자체 카운팅이라 실제보다 많을 수 있음")}
+      ${quotaRow("D1 행 읽기 (오늘, UTC)", q.d1_rows_read_today_utc || 0, lim.d1_rows_read_day || 5000000, fmtCount, `쿼리 ${num(q.d1_queries_today_utc || 0, 0)}회`)}
+      ${quotaRow("D1 행 쓰기 (오늘, UTC)", q.d1_rows_written_today_utc || 0, lim.d1_rows_written_day || 100000, fmtCount, "카운팅 기록 자체 포함")}
+      ${q.d1_storage_warn ? `<p class="storage-warn">DB 용량이 한도의 ${q.d1_storage_warn_pct ?? 50}%를 초과했습니다. 아래 DB 용량 관리에서 정리해주세요.</p>` : ""}
+      ${quotaRow("D1 저장공간 (이 DB)", q.d1_storage_bytes ?? q.d1_storage_est_bytes ?? 0, lim.d1_storage_per_db_bytes || 500 * 1024 ** 2, fmtBytes,
+        q.d1_storage_bytes != null
+          ? "DB당 500MB · 계정 총 5GB · D1 실측 크기"
+          : "DB당 500MB · 계정 총 5GB · 본문/파일/변경 기록 바이트 합산 추정")}
+      <p class="muted" style="margin-top:12px">Pages 빌드 월 ${num(lim.pages_builds_month || 500, 0)}회 · 프로젝트당 파일 ${num(lim.pages_files_per_site || 20000, 0)}개 · 파일당 최대 25MiB · 대역폭 무제한 (자체 집계 불가 항목은 한도만 표기). Workers CPU 시간 요청당 ${lim.workers_cpu_ms_per_request || 10}ms.</p>
+    </div>`
+  );
+
+  // 에러 원인 정리: api_errors를 종류별로 묶은 그룹 + 해석 (서버가 분류해 내려줌)
+  const errSummary = d.error_summary || { total_30d: 0, total_7d: 0, groups: [] };
+  const errGroups = errSummary.groups || [];
+  const errTop = errGroups[0];
+  const errSummaryLine = !errSummary.total_30d
+    ? "최근 30일 기록된 에러가 없습니다"
+    : `최근 30일 ${num(errSummary.total_30d, 0)}건 (7일 ${num(errSummary.total_7d, 0)}건)`
+      + (errTop ? ` · 가장 많은 원인은 ${errTop.kind} ${num(errTop.count, 0)}건`
+        + ` (${((errTop.count / errSummary.total_30d) * 100).toFixed(0)}%)` : "");
+  const errorSummaryHtml = card(
+    "에러 원인 정리 (최근 30일)",
+    errSummaryLine + " · 같은 원인끼리 묶어 해석한 결과 · 같은 에러 반복 기록은 10분에 1건으로 제한",
+    errGroups.length ? `<div class="event-list">
+      ${errGroups.map((g) => `
+        <div class="event-item"><div class="event-main">
+          <div class="event-title">${esc(g.kind)}
+            <span class="badge ${g.status >= 500 ? "tag-red" : "tag-yellow"}">${esc(g.root)}${g.status ? " · " + g.status : ""}</span>
+            <span class="muted">${num(g.count, 0)}건 · ${((g.count / (errSummary.total_30d || 1)) * 100).toFixed(0)}%</span></div>
+          <div class="event-meta">${esc(g.cause)}</div>
+          <div class="event-meta">최근 ${relTime(g.last_at)} · 예시: ${esc(g.sample)}</div>
+        </div></div>`).join("")}
+    </div>` : '<p class="empty">기록된 에러가 없습니다</p>'
+  );
+
+  const tab = adminTabFromUrl();
+  const panel = (id, inner) =>
+    `<div class="admin-panel${id === tab ? "" : " hidden"}" data-admin-panel="${id}">${inner}</div>`;
+  el.innerHTML = `
+    ${pageHead("설정", "사이트 상태·데이터와 보안 관리",
+      `<div class="admin-tabs-wrap">${segTabs(ADMIN_TABS, tab,
+        { dataAttr: "admin-tab", label: "관리 섹션", mini: false, cls: "admin-tabs" })}</div>`)}
+    ${panel("status", `
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+        <div>
+          <h3 class="card-title">테마</h3>
+          <p class="card-desc">기본은 시스템 설정을 따라갑니다</p>
+        </div>
+        <div class="seg" id="theme-mode" role="tablist" aria-label="테마 선택">
+          ${[["system", "시스템"], ["light", "라이트"], ["dark", "다크"]].map(([id, label]) =>
+            `<button type="button" data-theme-mode="${id}" class="${(window.__kdjTheme?.get() || "system") === id ? "active" : ""}">${label}</button>`).join("")}
+        </div>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:20px">
+      <div class="card-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+        <div>
+          <h3 class="card-title">요청 추이</h3>
+          <p class="card-desc" id="req-range-desc"></p>
+        </div>
+        <div class="seg" id="req-range" role="tablist" aria-label="요청 추이 범위">
+          <button type="button" data-range="day">하루</button>
+          <button type="button" data-range="14d" class="active">14일</button>
+          <button type="button" data-range="30d">1달</button>
+        </div>
+      </div>
+      <div id="req-chart"></div>
+    </div>
+    <div class="grid grid-4">
+      ${statCard("오늘 요청", num(r.today, 0) + "건", r.counting_since ? "카운팅 시작 " + esc(r.counting_since) : "카운팅 시작 전")}
+      ${statCard("최근 7일 요청", num(r.d7, 0) + "건", "최근 30일 " + num(r.d30, 0) + "건")}
+      ${statCard("전체 데이터", num(menuRows.reduce((s, m) => s + (m.count || 0), 0), 0) + "건",
+        `노트 ${num(totalNotes, 0)}건 · 본문 ${num(totalChars, 0)}자 · 파일 ${fmtBytes(fileMenu?.bytes)}`)}
+      ${statCard("응답 지연", pingMs + "ms", "관리 통계+핑 왕복 기준")}
+    </div>
+    <div class="stack">${quotaHtml}</div>
+    <div class="grid grid-2 stack">
+      ${card("헬스체크", "서버 " + new Date(d.server_time).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }) + " KST", `
+        <div class="legend" style="gap:12px">
+          <div class="legend-row"><span class="name">데이터베이스 (D1)</span>${healthBadge(h.db_ok, h.db_ms + "ms")}</div>
+          <div class="legend-row"><span class="name">API 핑</span>${healthBadge(!!ping?.ok, pingMs + "ms")}</div>
+          <div class="legend-row"><span class="name">로그인 세션</span>${healthBadge(!!h.session_exp, sessionLeft)}</div>
+          <div class="legend-row"><span class="name">패스키</span><span class="amt">${num(d.passkeys, 0)}개 등록 · 최근 ${relTime(d.passkey_fresh)}</span></div>
+          <div class="legend-row"><span class="name">사용자</span><span class="amt">${num(d.users, 0)}명</span></div>
+        </div>`)}
+      ${card("상태코드 (최근 7일)", "2xx 정상 · 3xx 리다이렉트 · 4xx/5xx 에러", `
+        <div class="legend" style="gap:12px">
+          ${r.by_status_7d.map((x, i) => `
+            <div class="legend-row"><span class="dot" style="background:${colorOf(i + 1)}"></span>
+              <span class="name">${esc(x.status_class)}</span>
+              <span class="amt">${num(x.c, 0)}건</span>
+              <span class="pct">${((x.c / statusTotal) * 100).toFixed(1)}%</span></div>`).join("")
+            || '<p class="empty">아직 데이터가 없습니다</p>'}
+        </div>`)}
+    </div>
+    <div class="stack">${errorSummaryHtml}</div>
+    <div class="grid grid-2 stack">
+      ${card("경로별 요청 (최근 7일)", "많이 본 메뉴·API 순", `
+        <div class="legend" style="gap:10px">
+          ${r.by_group_7d.map((x, i) => `
+            <div class="legend-row"><span class="dot" style="background:${colorOf(i + 1)}"></span>
+              <span class="name">${esc(x.path_group)}</span>
+              <span class="pct">${num(x.c, 0)}건</span></div>`).join("")
+            || '<p class="empty">아직 데이터가 없습니다</p>'}
+        </div>`)}
+      ${card("에러 추이 (최근 14일)", "4xx + 5xx · 시간·경로·상태코드별 상세", barChart(errDaily, barsCfg) + (errDetail.length ? `
+        <div class="table-wrap resp-table" style="margin-top:12px"><table>
+          <thead><tr><th>시각</th><th>경로</th><th>메서드</th><th>상태</th><th>건수</th></tr></thead>
+          <tbody>${errDetail.map((x) => `<tr>
+            <td class="mono" data-label="시각">${esc(x.day.slice(5))} ${String(x.hour).padStart(2, "0")}시</td>
+            <td style="text-align:left" class="mono" data-label="경로">${esc(x.path_group)}</td>
+            <td data-label="메서드">${esc(x.method)}</td>
+            <td data-label="상태"><span class="badge ${x.status_class === "5xx" ? "tag-red" : "tag-yellow"}">${esc(x.status_class)}</span></td>
+            <td data-label="건수">${num(x.c, 0)}건</td></tr>`).join("")}</tbody>
+        </table></div>` : '<p class="empty" style="margin-top:12px">최근 14일 에러가 없습니다</p>'))}
+    </div>
+    `)}
+    ${panel("data", `
+    <div class="grid grid-2">
+      ${card("메뉴별 데이터 현황", "건수와 최신 데이터 시각", `
+        <div class="event-list">
+          ${menuRows.map((m) => `
+            <div class="event-item"><div class="event-main">
+              <div class="event-title">${esc(m.label)} <span class="muted">${num(m.count, 0)}건</span></div>
+              <div class="event-meta">최신 ${relTime(m.fresh)}${m.extra ? " · " + esc(m.extra) : ""}</div>
+            </div></div>`).join("")}
+        </div>`)}
+      ${card("테이블별 행수", "D1 전체", `
+        <div class="legend" style="gap:10px">
+          ${d.tables.map((t) => `
+            <div class="legend-row"><span class="name mono">${esc(t.name)}</span>
+              <span class="pct">${t.rows == null ? "-" : num(t.rows, 0) + "행"}</span></div>`).join("")}
+        </div>
+        <p class="muted" style="margin-top:12px">요청 카운팅은 배포 시점부터 집계되며, 과거 요청 기록은 포함되지 않습니다.</p>`)}
+    </div>
+    <div class="stack">${storageCardHtml()}</div>
+    `)}
+    ${panel("security", `
+    <div>${securityCardHtml()}</div>
+    <div class="stack">${shortcutCardHtml()}</div>
+    `)}
+    ${panel("history", `
+    <div>${historyCardHtml()}</div>
+    `)}
+    ${panel("registry", `
+    <div>${registryCardHtml()}</div>
+    `)}`;
+  const paintReqChart = () => {
+    const box = $("#req-chart", el);
+    if (!box) return;
+    box.innerHTML = barChart(reqRanges[reqRange].items, barsCfg);
+    $("#req-range-desc", el).textContent = reqRanges[reqRange].desc +
+      (r.counting_since ? " · 카운팅 시작 " + r.counting_since + "부터" : "");
+    mountLineCharts(box);
+    bindTips(box);
+  };
+  $$("#req-range button", el).forEach((b) =>
+    b.addEventListener("click", () => {
+      reqRange = b.dataset.range;
+      $$("#req-range button", el).forEach((x) => x.classList.toggle("active", x === b));
+      paintReqChart();
+    }));
+  paintReqChart();
+  $$("#theme-mode button", el).forEach((b) =>
+    b.addEventListener("click", () => {
+      window.__kdjTheme?.set(b.dataset.themeMode);
+      $$("#theme-mode button", el).forEach((x) => x.classList.toggle("active", x === b));
+    }));
+  bindAdminTabs(el);
+  bindTips(el);
+  bindStorage();
+  bindRegistry();
+  bindHistory();
+  bindSecurity();
+  bindShortcut();
+}

@@ -1,0 +1,813 @@
+// 노트 7종 (브리핑 · 매일묵상 · 설교노트 · 이력서 · 업무일지 · 프로젝트 · 메일정리) + 전역 노트 검색
+// 모든 내부 셀렉터를 뷰 요소(el)와 data-role로 스코핑해 숨겨진 다른 노트 섹션과의 충돌 원천 차단
+import {
+  $, $$, api, apiWrite, esc, num, todayIso, ROUTES,
+  bindSearchInput, cleanSnippet, getCurrentView, navigateTo, showView, goToTabView,
+  PAGE_SIZE, pagerHtml, bindPager, pageFromUrl, setPageUrl, clampPage, listCountHtml,
+  setLeaveGuard,
+  friendlyErrorMessage,
+} from "../core.js";
+import { skeletonNoteDoc, showAlert, showConfirm } from "../ui.js";
+import { createBlockEditor } from "../editor.js";
+import { scrollToBlockAnchor } from "../rich.js";
+import { segTabs, filterChips, pageHead } from "../components.js";
+
+// 동기화 블록 정본: settings.sync_blocks { id: 본문 }
+let syncBlocksCache = null;
+async function loadSyncBlocks() {
+  if (syncBlocksCache) return syncBlocksCache;
+  try {
+    const d = await api("/api/settings");
+    syncBlocksCache = d.settings?.sync_blocks || {};
+  } catch { syncBlocksCache = {}; }
+  return syncBlocksCache;
+}
+async function saveSyncBlock(id, content) {
+  const all = { ...(await loadSyncBlocks()), [id]: content };
+  syncBlocksCache = all;
+  await apiWrite("/api/settings/sync_blocks", "PUT", { value: all }, { silent: true });
+}
+async function searchNotesForLink(query) {
+  const q = String(query || "").trim();
+  if (!q) {
+    const kinds = ["briefing", "qt", "project", "worklog"];
+    const lists = await Promise.all(kinds.map((kind) =>
+      api(`/api/notes?kind=${kind}&per_page=4&page=1`).catch(() => ({ notes: [] }))));
+    return lists.flatMap((d) => d.notes || [])
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+      .slice(0, 8)
+      .map((n) => ({ id: n.id, title: n.title,
+        hint: NOTE_CONFIG[n.kind]?.label || n.kind || "" }));
+  }
+  const d = await api(`/api/search?q=${encodeURIComponent(q)}&per_page=8&page=1`);
+  return (d.results || []).map((n) => ({
+    id: n.id, title: n.title, hint: NOTE_CONFIG[n.kind]?.label || n.kind || "",
+  }));
+}
+
+const SERMON_CATEGORIES = {
+  "주일설교": "red", "새벽기도회": "yellow", "수련회": "blue", "일일묵상": "default",
+  "제자훈련": "orange", "깊은뜻": "green", "와낫프": "gray",
+};
+// 업무 일지 종류 pill 색 (노션 시절 분류)
+const WORKLOG_TAG_COLORS = {
+  "회의": "blue", "업무": "green", "공부": "purple", "환경": "orange",
+  "신입교육": "pink", "과제": "yellow", "개발로그": "brown", "총괄표": "red",
+};
+
+export const NOTE_CONFIG = {
+  qt: { label: "매일묵상", view: "qt", addLabel: "+ 묵상 등록" },
+  sermon: { label: "설교노트", view: "sermon", addLabel: "+ 설교노트 등록" },
+  resume: { label: "이력서", view: "resume", addLabel: "+ 문서 추가" },
+  project: { label: "프로젝트", view: "project", addLabel: "+ 프로젝트 추가" },
+  worklog: { label: "업무", view: "worklog", addLabel: "+ 일지 추가" },
+  briefing: { label: "보고", view: "briefing", addLabel: "+ 보고 등록" },
+  mail: { label: "메일", view: "mail", addLabel: "+ 메일 등록" },
+};
+
+const notesState = {};
+export function noteState(kind) {
+  return (notesState[kind] ??= {
+    list: null, selectedId: null, mode: "list", query: "",
+    results: null, resultsQuery: null, group: "전체", seq: 0,
+    page: null, total: 0, groups: null, tag: "전체", tags: null, selected: new Set(), category: "전체",
+    sort: null, sortDir: "desc",
+  });
+}
+
+function noteMeta(n) {
+  try { return n.meta ? (typeof n.meta === "string" ? JSON.parse(n.meta) : n.meta) : {}; }
+  catch { return {}; }
+}
+
+// meta.종류는 JSON 배열 문자열('["업무","환경"]') — 배열/문자열 모두 허용
+function noteTags(n) {
+  const v = noteMeta(n)["종류"];
+  if (Array.isArray(v)) return v.filter(Boolean);
+  if (typeof v === "string" && v.trim()) {
+    try {
+      const parsed = JSON.parse(v);
+      if (Array.isArray(parsed)) return parsed.filter(Boolean);
+    } catch { /* 배열 문자열이 아니면 단일 값으로 취급 */ }
+    return [v.trim()];
+  }
+  return [];
+}
+// 등록/수정 날짜: UTC 저장값을 KST 날짜로. 등록은 노션 시절 meta 생성 일시가 있으면 그걸 우선
+function kstDate(v) {
+  if (!v) return "—";
+  const iso = String(v).includes("T") ? String(v) : String(v).replace(" ", "T") + "Z";
+  const d = new Date(iso);
+  if (isNaN(d)) return String(v).slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(d);
+}
+const noteCreated = (n) => kstDate(noteMeta(n).notion_created || noteMeta(n)["생성 일시"] || n.created_at);
+const noteUpdated = (n) => kstDate(n.updated_at); // DB 수정일시는 노션 원본으로 보정됨
+
+const worklogTagPills = (n) => noteTags(n)
+  .map((t) => `<span class="badge tag-${WORKLOG_TAG_COLORS[t] || "gray"}">${esc(t)}</span>`)
+  .join(" ");
+
+function noteBadges(kind, n, st = null) {
+  const m = noteMeta(n);
+  const out = [];
+  if (kind === "qt" && m.passage) out.push(`<span class="badge tag-green">${esc(m.passage)}</span>`);
+  if (kind === "mail") {
+    if (m["신규"] != null) out.push(`<span class="badge tag-blue">신규 ${esc(m["신규"])}</span>`);
+    if (m["읽음 처리"] != null) out.push(`<span class="badge tag-green">읽음 ${esc(m["읽음 처리"])}</span>`);
+    if (m["검토 필요"]) out.push(`<span class="badge tag-orange">검토 ${esc(m["검토 필요"])}</span>`);
+    if (m["삭제 처리"]) out.push(`<span class="badge tag-red">삭제 ${esc(m["삭제 처리"])}</span>`);
+  }
+  if (kind === "sermon") {
+    if (m.category) out.push(`<span class="badge tag-${SERMON_CATEGORIES[m.category] || "default"}">${esc(m.category)}</span>`);
+    if (m.preacher) out.push(`<span class="badge tag-blue">${esc(m.preacher)}</span>`);
+    for (const p of m.passage || []) out.push(`<span class="badge tag-purple">${esc(p)}</span>`);
+  }
+  return out.join(" ");
+}
+
+const noteCheckHtml = (n, seq, st) => `
+      <label class="note-check" title="선택">
+        <input type="checkbox" data-note-check="${n.id}" ${st.selected.has(n.id) ? "checked" : ""}>
+        <span class="note-seq">${seq}</span>
+      </label>`;
+
+function noteItemHtml(kind, n, seq, st) {
+  const badges = noteBadges(kind, n, st);
+  return `
+    <div class="note-item ${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}">
+      ${noteCheckHtml(n, seq, st)}
+      <div class="event-main">
+        <div class="event-title">${esc(n.title)}</div>
+        ${badges ? `<div class="note-badges">${badges}</div>` : ""}
+        ${n.snippet ? `<div class="search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}
+      </div>
+      <div class="note-col-date">${noteCreated(n)}</div>
+      <div class="note-col-date col-updated">${noteUpdated(n)}</div>
+      <div class="note-col-len">${num(n.body_len, 0)}자</div>
+    </div>`;
+}
+
+// 목록 컬럼 정의 + 정렬 헤더 (컬럼명 클릭 = 정렬, 다시 클릭 = 방향 토글)
+const NOTE_COLUMNS = [
+  { key: "title", label: "제목" },
+  { key: "created", label: "등록날짜" },
+  { key: "updated", label: "수정날짜", cls: "col-updated" },
+  { key: "body_len", label: "본문 길이", cls: "note-col-len" },
+];
+const WORKLOG_COLUMNS = [
+  { key: "title", label: "제목" },
+  { key: "tag", label: "종류" },
+  { key: "date", label: "날짜" },
+  { key: "created", label: "등록날짜", cls: "col-date-meta" },
+  { key: "updated", label: "수정날짜", cls: "col-date-meta" },
+  { key: "body_len", label: "본문 길이", cls: "note-table-len" },
+];
+function sortHeadHtml(st, col) {
+  const active = st.sort === col.key;
+  const arrow = active ? (st.sortDir === "asc" ? " ↑" : " ↓") : "";
+  return `<button type="button" class="note-sort-btn ${active ? "active" : ""}"
+    data-sort="${col.key}" title="${col.label} 기준 정렬">${col.label}${arrow}</button>`;
+}
+const noteListHeadHtml = (st) => `
+  <div class="note-list-head">
+    <span></span>
+    ${NOTE_COLUMNS.map((c) => `<span class="${c.cls || ""}">${sortHeadHtml(st, c)}</span>`).join("")}
+  </div>`;
+
+// 선택 도구바: 하나라도 선택되면 개수·전체선택·선택 해제·선택삭제 표시
+function paintSelBar(kind, el, st, base) {
+  const bar = $('[data-role="note-selbar"]', el);
+  if (!bar) return;
+  const count = st.selected.size;
+  if (!count) { bar.innerHTML = ""; return; }
+  bar.innerHTML = `<div class="note-selbar">
+    <span class="note-selbar-count">${num(count, 0)}개 선택</span>
+    <button class="btn" data-sel="all">전체선택</button>
+    <button class="btn" data-sel="clear">선택 해제</button>
+    <span style="flex:1"></span>
+    <button class="btn btn-danger" data-sel="delete">선택삭제</button>
+  </div>`;
+  bar.querySelector('[data-sel="all"]').addEventListener("click", () => {
+    base.forEach((n) => st.selected.add(n.id));
+    paintNoteList(kind, el, st);
+  });
+  bar.querySelector('[data-sel="clear"]').addEventListener("click", () => {
+    st.selected.clear();
+    paintNoteList(kind, el, st);
+  });
+  bar.querySelector('[data-sel="delete"]').addEventListener("click", async () => {
+    const ids = [...st.selected];
+    if (!await showConfirm(`${ids.length}개 노트를 삭제할까요?`, { okLabel: "삭제", danger: true })) return;
+    // 낙관적 삭제: 목록에서 먼저 빼고, 실패하면 서버 기준으로 다시 불러온다
+    const prevList = st.list, prevResults = st.results, prevTotal = st.total;
+    if (st.list) st.list = st.list.filter((x) => !st.selected.has(x.id));
+    if (st.results) st.results = st.results.filter((x) => !st.selected.has(x.id));
+    if (st.total != null) st.total = Math.max(0, st.total - ids.length);
+    st.selected.clear();
+    paintNoteList(kind, el, st);
+    const results = await Promise.allSettled(ids.map((id) =>
+      apiWrite(`/api/notes/${id}`, "DELETE", null, { silent: true })));
+    const failed = results.filter((r) => r.status === "rejected").length;
+    if (failed) {
+      showAlert(`${failed}개 삭제에 실패했어요. 목록을 다시 불러옵니다.`);
+      st.list = null; st.results = null; st.resultsQuery = null;
+      renderNotes(kind);
+    } else {
+      st.list = null; st.results = null; st.resultsQuery = null; // 다음 진입 시 최신 목록
+    }
+  });
+}
+
+function paintNoteList(kind, el, st) {
+  const box = $('[data-role="note-list"]', el);
+  if (!box) return;
+  const base = st.results ?? st.list ?? [];
+  const searching = st.results != null;
+  let html = "";
+  // 순번은 전체 기준 (페이지 오프셋 + 표시 순서)
+  let seq = ((st.page || 1) - 1) * PAGE_SIZE;
+  const nextSeq = () => ++seq;
+  const empty = `<p class="empty">${searching ? "검색 결과가 없습니다" : "항목이 없습니다"}</p>`;
+  if (kind === "worklog") {
+    // 업무만 노션 표 보기처럼 표로 (다른 노트 메뉴는 리스트 + 컬럼 헤더)
+    const rows = base.map((n) => {
+      const pills = worklogTagPills(n);
+      return `<tr class="clickable ${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}">
+        <td class="note-table-check">${noteCheckHtml(n, nextSeq(), st)}</td>
+        <td class="note-table-title">${esc(n.title)}${n.snippet ? `<div class="cell-sub search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}</td>
+        <td class="note-table-tags">${pills || "—"}</td>
+        <td>${n.date ? esc(n.date) : "—"}</td>
+        <td class="note-table-date col-date-meta">${noteCreated(n)}</td>
+        <td class="note-table-date col-date-meta">${noteUpdated(n)}</td>
+        <td class="note-table-len">${num(n.body_len, 0)}자</td>
+      </tr>`;
+    }).join("");
+    html = rows
+      ? `<div class="table-wrap note-table-wrap"><table class="note-table">
+          <thead><tr><th class="note-table-check"></th>${WORKLOG_COLUMNS.map((c) =>
+            `<th class="${c.cls || ""}">${sortHeadHtml(st, c)}</th>`).join("")}</tr></thead>
+          <tbody>${rows}</tbody></table></div>`
+      : `<div class="card"><p class="empty">${searching ? "검색 결과가 없습니다" : "항목이 없습니다"}</p></div>`;
+  } else {
+    html = `<div class="card note-list-card">${noteListHeadHtml(st)}<div class="event-list">${
+      base.map((n) => noteItemHtml(kind, n, nextSeq(), st)).join("") || empty}</div></div>`;
+  }
+  const countLabel = searching ? "검색 결과"
+    : kind === "project" && st.group !== "전체" ? st.group : "";
+  // 업무는 총 개수 표시 없음 (종류 칩 숫자로 충분) — 다른 메뉴는 유지
+  box.innerHTML = `<div data-role="note-selbar"></div>`
+    + (kind === "worklog" ? "" : listCountHtml(st.total, { label: countLabel }))
+    + html + pagerHtml(st.page || 1, st.total);
+  box.classList.toggle("has-selection", st.selected.size > 0);
+  paintSelBar(kind, el, st, base);
+  bindPager(box, (p) => {
+    st.page = clampPage(p, st.total);
+    setPageUrl(st.page);
+    renderNotes(kind).then(() =>
+      $('[data-role="note-list"]', el)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  });
+  // 컬럼명 클릭 정렬 순환: 기본 → 오름차순(↑) → 내림차순(↓) → 기본(정렬 해제, 화살표 사라짐)
+  $$("[data-sort]", box).forEach((b) => b.addEventListener("click", () => {
+    const key = b.dataset.sort;
+    if (st.sort !== key) { st.sort = key; st.sortDir = "asc"; }
+    else if (st.sortDir === "asc") st.sortDir = "desc";
+    else { st.sort = null; st.sortDir = "desc"; }
+    st.page = 1;
+    setPageUrl(1);
+    renderNotes(kind);
+  }));
+  $$("[data-note-check]", box).forEach((cb) => {
+    cb.addEventListener("click", (e) => e.stopPropagation());
+    cb.closest(".note-check")?.addEventListener("click", (e) => e.stopPropagation());
+    cb.addEventListener("change", () => {
+      const id = Number(cb.dataset.noteCheck);
+      if (cb.checked) st.selected.add(id); else st.selected.delete(id);
+      cb.closest("[data-note]")?.classList.toggle("selected", cb.checked);
+      box.classList.toggle("has-selection", st.selected.size > 0);
+      paintSelBar(kind, el, st, base);
+    });
+  });
+  $$("[data-note]", box).forEach((item) =>
+    item.addEventListener("click", (e) => {
+      if (e.target.closest(".note-check")) return;
+      st.selectedId = Number(item.dataset.note);
+      st.mode = "read";
+      st.enteredViaPush = true;
+      renderNotes(kind);
+    }));
+}
+
+async function fetchNotePage(kind, st) {
+  const params = new URLSearchParams({ kind, per_page: PAGE_SIZE, page: st.page || 1 });
+  if (st.query) params.set("q", st.query);
+  if (kind === "project" && st.group !== "전체") params.set("group", st.group);
+  if (kind === "worklog" && st.tag !== "전체") params.set("tag", st.tag);
+  if (kind === "sermon" && st.category !== "전체") params.set("category", st.category);
+  if (st.sort) { params.set("sort", st.sort); params.set("dir", st.sortDir); }
+  const d = await api("/api/notes?" + params);
+  st.list = d.notes;
+  st.total = d.total ?? d.notes.length;
+  if (d.groups) st.groups = d.groups;
+  if (d.tags) st.tags = d.tags;
+  if (d.total_all != null) st.totalAll = d.total_all;
+  st.results = st.query ? d.notes : null;
+  st.resultsQuery = st.query || null;
+  return d;
+}
+
+// ---------- 노트 상세 = 바로 편집 (Notion 방식, 읽기/수정 모드 구분 없음) ----------
+// 입력이 멈추면 디바운스 자동 저장. 저장 안 된 변경이 있을 때만 이탈 경고.
+let activeNoteSaver = null; // { isDirty(), flush() } — beforeunload/라우터 가드용
+let noteUnloadBound = false;
+function bindNoteUnload() {
+  if (noteUnloadBound) return;
+  noteUnloadBound = true;
+  window.addEventListener("beforeunload", (e) => {
+    if (activeNoteSaver?.isDirty()) { e.preventDefault(); e.returnValue = ""; }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") activeNoteSaver?.flush({ keepalive: true });
+  });
+}
+
+async function renderNoteDetail(kind, el, st, token) {
+  const cfg = NOTE_CONFIG[kind];
+  let n = null;
+  if (st.selectedId) {
+    if (st.currentFresh && st.current?.id === st.selectedId) {
+      n = st.current;
+      st.currentFresh = false;
+    } else if (st.current?.id === st.selectedId && st.detailRenderedId === st.selectedId) {
+      n = st.current;
+    } else {
+      if (st.current?.id !== st.selectedId) el.innerHTML = skeletonNoteDoc();
+      n = await api(`/api/notes/${st.selectedId}`);
+      // 기다리는 사이 다른 화면/목록으로 이동했으면 옛 상세가 화면·가드를
+      // 덮지 않게 버린다 (URL과 화면이 어긋나던 근본 원인 중 하나)
+      if (token !== st.renderSeq) return;
+      st.current = n;
+    }
+  }
+  const m = n ? noteMeta(n) : {};
+  const defaultTitle = kind === "qt" ? todayIso() + "-DailyQT"
+    : kind === "briefing" ? todayIso() + "-DailyBriefing"
+    : kind === "mail" ? todayIso() + "-MailOptimizing" : "";
+  const defaultDate = ["qt", "sermon", "briefing", "mail"].includes(kind) ? todayIso() : "";
+  let metaFields = "";
+  if (kind === "qt") {
+    metaFields = `<label class="field"><span>본문 범위 (예: 살전 4–5장)</span>
+      <input data-role="nt-passage" type="text" value="${esc(m.passage || "")}"></label>`;
+  } else if (kind === "sermon") {
+    metaFields = `
+      <div class="field-row">
+        <label class="field"><span>설교자</span><input data-role="nt-preacher" type="text" value="${esc(m.preacher || "")}"></label>
+        <label class="field"><span>종류</span><select data-role="nt-category">
+          <option value="">(없음)</option>
+          ${Object.keys(SERMON_CATEGORIES).map((c) => `<option ${m.category === c ? "selected" : ""}>${c}</option>`).join("")}
+        </select></label>
+        <label class="field"><span>본문 (쉼표 구분)</span>
+          <input data-role="nt-passage" type="text" value="${esc((m.passage || []).join(", "))}"></label>
+      </div>`;
+  } else if (kind === "mail") {
+    const numField = (role, label, v) => `<label class="field"><span>${label}</span>
+      <input data-role="${role}" type="number" min="0" value="${esc(v ?? "")}"></label>`;
+    metaFields = `<div class="field-row">
+      ${numField("nt-mail-new", "신규", m["신규"])}
+      ${numField("nt-mail-read", "읽음 처리", m["읽음 처리"])}
+      ${numField("nt-mail-review", "검토 필요", m["검토 필요"])}
+      ${numField("nt-mail-deleted", "삭제 처리", m["삭제 처리"])}
+    </div>`;
+  }
+  document.title = (n?.title || defaultTitle || cfg.label) + " · KDJ Lighthouse";
+  el.innerHTML = `
+    <div class="note-head">
+      <button class="btn" data-role="note-back">← 목록</button>
+      <span class="note-save-status" data-role="nt-status" role="status"></span>
+      <span style="flex:1"></span>
+      <button class="btn" data-role="nt-raw-toggle">원문</button>
+      <button class="btn" data-role="note-del" ${n ? "" : "hidden"}>삭제</button>
+    </div>
+    <div class="card note-doc">
+      <input data-role="nt-title" type="text" class="note-title-input"
+        placeholder="제목" value="${esc(n?.title || defaultTitle)}">
+      ${noteBadges(kind, n || { meta: m }) ? `<div class="note-meta">${noteBadges(kind, n || { meta: m })}</div>` : ""}
+      <div class="field-row note-meta-row">
+        <label class="field"><span>날짜</span>
+          <input data-role="nt-date" type="date" value="${esc(n?.date || defaultDate)}"></label>
+      </div>
+      ${metaFields}
+      <div data-role="nt-editor"></div>
+      <textarea data-role="nt-body" class="md-editor hidden" spellcheck="false"></textarea>
+      <p class="modal-msg" data-role="nt-msg"></p>
+    </div>`;
+  st.detailRenderedId = st.selectedId;
+
+  // ----- 자동 저장 컨트롤러 -----
+  let noteId = n?.id || null;
+  let dirty = false;
+  let saving = null;
+  let failed = false;
+  let rawMode = false;
+  let timer = null;
+  const statusEl = $('[data-role="nt-status"]', el);
+  const setStatus = (text, isFail = false) => {
+    statusEl.textContent = text;
+    statusEl.classList.toggle("fail", isFail);
+    statusEl.title = isFail ? "눌러서 다시 저장" : "";
+  };
+  const collect = () => {
+    const meta = { ...m };
+    if (kind === "qt") meta.passage = $('[data-role="nt-passage"]', el).value.trim() || null;
+    if (kind === "mail") {
+      const numVal = (role) => {
+        const v = $(`[data-role="${role}"]`, el).value.trim();
+        return v === "" ? null : Number(v);
+      };
+      meta["신규"] = numVal("nt-mail-new");
+      meta["읽음 처리"] = numVal("nt-mail-read");
+      meta["검토 필요"] = numVal("nt-mail-review");
+      meta["삭제 처리"] = numVal("nt-mail-deleted");
+    }
+    if (kind === "sermon") {
+      meta.preacher = $('[data-role="nt-preacher"]', el).value || null;
+      meta.category = $('[data-role="nt-category"]', el).value || null;
+      meta.passage = $('[data-role="nt-passage"]', el).value.split(",").map((s) => s.trim()).filter(Boolean);
+    }
+    return {
+      kind,
+      title: $('[data-role="nt-title"]', el).value.trim(),
+      date: $('[data-role="nt-date"]', el).value || null,
+      meta,
+      body: rawMode ? $('[data-role="nt-body"]', el).value : editor.getBody(),
+    };
+  };
+  async function flush(opts = {}) {
+    clearTimeout(timer);
+    if (saving) { await saving.catch(() => {}); }
+    if (!dirty) return !failed;
+    const payload = collect();
+    if (!payload.title) {
+      setStatus("제목을 입력하면 저장돼요", true);
+      return false;
+    }
+    dirty = false;
+    setStatus("저장 중…");
+    saving = (noteId
+      ? apiWrite(`/api/notes/${noteId}`, "PUT", payload, { silent: true, keepalive: opts.keepalive })
+      : apiWrite("/api/notes", "POST", payload, { silent: true, keepalive: opts.keepalive })
+    ).then((r) => {
+      failed = false;
+      if (!noteId && r?.id) {
+        noteId = r.id;
+        st.selectedId = r.id;
+        st.detailRenderedId = r.id;
+        st.mode = "read";
+        st.enteredViaPush = true;
+        $('[data-role="note-del"]', el)?.removeAttribute("hidden");
+        if (getCurrentView() === cfg.view) navigateTo(ROUTES[cfg.view] + "/" + r.id);
+      }
+      st.current = { ...(n || {}), ...payload, id: noteId };
+      document.title = payload.title + " · KDJ Lighthouse";
+      st.list = null;
+      st.results = null;
+      st.resultsQuery = null;
+      const t = new Date();
+      setStatus(dirty ? "편집 중…" : `저장됨 ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`);
+      return true;
+    }).catch((e) => {
+      dirty = true;
+      failed = true;
+      setStatus("저장 실패 · 다시 시도", true);
+      $('[data-role="nt-msg"]', el).textContent = "자동 저장 실패: " + friendlyErrorMessage(e);
+      return false;
+    }).finally(() => { saving = null; });
+    const ok = await saving;
+    if (ok && dirty) return flush(opts); // 저장 중 또 입력된 경우 이어서 저장
+    return ok;
+  }
+  const scheduleSave = () => {
+    dirty = true;
+    failed = false;
+    setStatus("편집 중…");
+    clearTimeout(timer);
+    timer = setTimeout(() => { flush(); }, 1200);
+  };
+  const saver = { isDirty: () => dirty || !!saving, flush };
+  activeNoteSaver = saver;
+  bindNoteUnload();
+  // 라우터 이탈 가드: 먼저 자동 저장을 마치고, 실패했을 때만 물어본다
+  setLeaveGuard(async () => {
+    if (activeNoteSaver !== saver) return true;
+    if (!saver.isDirty()) { activeNoteSaver = null; return true; }
+    if (await flush()) { activeNoteSaver = null; return true; }
+    if (await showConfirm("저장하지 못한 변경이 있어요. 그래도 나갈까요?", { okLabel: "나가기" })) {
+      activeNoteSaver = null;
+      return true;
+    }
+    return false;
+  });
+  statusEl.addEventListener("click", () => { if (failed) flush(); });
+
+  const editor = createBlockEditor($('[data-role="nt-editor"]', el), n?.body || "",
+    { toggleScope: n ? "note-" + n.id : null, onChange: scheduleSave,
+      searchNotes: searchNotesForLink, loadSyncBlocks, saveSyncBlock });
+  scrollToBlockAnchor(el);
+
+  // 제목·날짜·메타 입력도 자동 저장 대상
+  $$("[data-role^='nt-']", el).forEach((input) => {
+    if (["nt-editor", "nt-raw-toggle", "nt-status", "nt-msg"].includes(input.dataset.role)) return;
+    input.addEventListener("input", scheduleSave);
+    input.addEventListener("change", scheduleSave);
+  });
+  $('[data-role="nt-body"]', el).addEventListener("input", scheduleSave);
+
+  $('[data-role="nt-raw-toggle"]', el).addEventListener("click", (e) => {
+    const ta = $('[data-role="nt-body"]', el);
+    const edBox = $('[data-role="nt-editor"]', el);
+    if (!rawMode) {
+      ta.value = editor.getBody();
+      ta.classList.remove("hidden");
+      edBox.classList.add("hidden");
+      e.target.textContent = "편집기";
+      rawMode = true;
+    } else {
+      editor.setBody(ta.value);
+      ta.classList.add("hidden");
+      edBox.classList.remove("hidden");
+      e.target.textContent = "원문";
+      rawMode = false;
+      scheduleSave();
+    }
+  });
+
+  $('[data-role="note-back"]', el).addEventListener("click", async () => {
+    if (saver.isDirty() && !(await flush())) {
+      if (!await showConfirm("저장하지 못한 변경이 있어요. 그래도 나갈까요?", { okLabel: "나가기" })) return;
+    }
+    if (activeNoteSaver === saver) activeNoteSaver = null;
+    setLeaveGuard(null);
+    // 목록 버튼은 히스토리 이전 항목이 아니라 이 탭의 목록으로 간다.
+    // (다른 메뉴를 거쳐 뒤로가기로 이 상세에 돌아온 경우 history.back은
+    // 그 메뉴로 가버린다) 현재 상세 항목을 목록으로 replace해
+    // 뒤로가기도 이 상세로 되돌아가지 않게 한다.
+    st.mode = "list"; st.selectedId = null; st.detailRenderedId = null;
+    st.enteredViaPush = false;
+    navigateTo(ROUTES[cfg.view], { replace: true });
+    renderNotes(kind);
+  });
+  $('[data-role="note-del"]', el).addEventListener("click", async () => {
+    if (!noteId) return;
+    const title = $('[data-role="nt-title"]', el).value.trim() || n?.title || "";
+    if (!await showConfirm(`"${title}" 문서를 삭제할까요?`, { okLabel: "삭제", danger: true })) return;
+    clearTimeout(timer);
+    dirty = false;
+    if (activeNoteSaver === saver) activeNoteSaver = null;
+    setLeaveGuard(null);
+    // 낙관적 삭제: 목록에서 먼저 빼고 바로 이동, 실패하면 되돌린다
+    if (st.list) st.list = st.list.filter((x) => x.id !== noteId);
+    if (st.results) st.results = st.results.filter((x) => x.id !== noteId);
+    if (st.total != null) st.total = Math.max(0, st.total - 1);
+    st.listFresh = true;
+    st.current = null;
+    st.mode = "list";
+    st.selectedId = null;
+    st.detailRenderedId = null;
+    st.enteredViaPush = false;
+    // 삭제한 상세 항목을 목록으로 replace (뒤로가기가 삭제된 글로 안 감)
+    navigateTo(ROUTES[cfg.view], { replace: true });
+    renderNotes(kind);
+    apiWrite(`/api/notes/${noteId}`, "DELETE", null, { silent: true }).then(() => {
+      st.listFresh = false;
+    }).catch((e) => {
+      st.list = null;
+      st.results = null;
+      st.resultsQuery = null;
+      st.listFresh = false;
+      showAlert("문서 삭제 실패: " + friendlyErrorMessage(e));
+      renderNotes(kind);
+    });
+  });
+  if (!n) $('[data-role="nt-title"]', el)?.focus();
+  window.scrollTo({ top: 0 });
+}
+
+export async function renderNotes(kind) {
+  const cfg = NOTE_CONFIG[kind];
+  const el = $("#view-" + cfg.view);
+  const st = noteState(kind);
+  const token = (st.renderSeq = (st.renderSeq || 0) + 1);
+  if (getCurrentView() === cfg.view && st.mode !== "edit") {
+    navigateTo(ROUTES[cfg.view] + (st.mode === "read" && st.selectedId ? "/" + st.selectedId : ""));
+  }
+  if ((st.mode === "read" && st.selectedId) || st.mode === "edit")
+    return renderNoteDetail(kind, el, st, token);
+  setLeaveGuard(null);
+  if (activeNoteSaver && !activeNoteSaver.isDirty()) activeNoteSaver = null;
+  if (st.page == null) st.page = pageFromUrl();
+  if (st.listFresh && st.list) st.listFresh = false;
+  else await fetchNotePage(kind, st);
+  if (token !== st.renderSeq) return; // stale 목록 렌더 버림
+
+  let tabs = "";
+  if (kind === "project" && st.groups?.length) {
+    // 프로젝트 그룹 필터 라디오 칩 (전체 + 그룹별 건수)
+    const order = ["synq", "mate", "royaldd", "NAELM", "기타"];
+    const names = [...st.groups.map((g) => g.root)]
+      .sort((a, b) => (order.indexOf(a) + 99 * (order.indexOf(a) < 0)) - (order.indexOf(b) + 99 * (order.indexOf(b) < 0)));
+    if (st.group !== "전체" && !names.includes(st.group)) st.group = "전체";
+    const totalAll = st.groups.reduce((a, g) => a + g.c, 0);
+    tabs = filterChips(
+      ["전체", ...names].map((g) => ({
+        id: g, label: g,
+        count: g === "전체" ? totalAll : st.groups.find((x) => x.root === g)?.c,
+      })),
+      st.group, { name: "project-group", label: "프로젝트 그룹" });
+  }
+  if (kind === "sermon" && st.tags?.length) {
+    // 종류 필터 라디오 칩: 전체 + 종류별 건수
+    const catNames = st.tags.map((t) => t.tag ?? "__none__");
+    if (st.category !== "전체" && !catNames.includes(st.category)) st.category = "전체";
+    tabs = filterChips(
+      ["전체", ...catNames].map((c) => ({
+        id: c,
+        label: c === "__none__" ? "종류없음" : c,
+        count: c === "전체" ? st.totalAll
+          : st.tags.find((x) => (x.tag ?? "__none__") === c)?.c,
+      })),
+      st.category, { name: "sermon-category", label: "설교 종류" });
+  }
+  if (kind === "worklog" && st.tags?.length) {
+    // 종류 필터 라디오 칩 — 서버(tag 파라미터) 기준 전체 필터링이라 페이징·검색과 함께 동작.
+    // 어떤 칩을 골라도 모든 칩에 건수 표시 (전체 = 서버 total_all, 필터·검색 무관)
+    const tagNames = st.tags.map((t) => t.tag);
+    if (st.tag !== "전체" && !tagNames.includes(st.tag)) st.tag = "전체";
+    tabs = filterChips(
+      ["전체", ...tagNames].map((t) => ({
+        id: t, label: t,
+        count: t === "전체" ? st.totalAll : st.tags.find((x) => x.tag === t)?.c,
+      })),
+      st.tag, { name: "worklog-tag", label: "업무 종류" });
+  }
+  const KIND_SWITCH = {
+    qt: [["qt", "매일묵상"], ["sermon", "설교노트"]],
+    sermon: [["qt", "매일묵상"], ["sermon", "설교노트"]],
+    resume: [["resume", "이력서"], ["project", "프로젝트"]],
+    project: [["resume", "이력서"], ["project", "프로젝트"]],
+  };
+  const switchTabs = KIND_SWITCH[kind]
+    ? segTabs(KIND_SWITCH[kind].map(([id, label]) => ({ id, label })), kind,
+        { dataAttr: "kind-switch", label: "종류 전환" }) : "";
+  const PAGE_HEAD = {
+    qt: ["묵상", "매일 묵상과 설교노트"],
+    sermon: ["묵상", "매일 묵상과 설교노트"],
+    resume: ["CV", "이력서와 프로젝트 기록"],
+    project: ["CV", "이력서와 프로젝트 기록"],
+    worklog: ["업무", "업무 기록과 일일 업무일지"],
+    briefing: ["보고", "아침 브리핑 기록"],
+    mail: ["메일", "메일 정리 기록"],
+  };
+  el.innerHTML = `
+    ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
+    <div class="filters">
+      <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input" style="flex:1;max-width:420px">
+      <button class="btn btn-primary" data-role="note-add">${cfg.addLabel}</button>
+      <span class="muted" data-role="note-search-status"></span>
+    </div>
+    ${tabs}
+    <div data-role="note-list"></div>
+    `;
+  $$("[data-kind-switch]", el).forEach((b) => b.addEventListener("click", () => {
+    // 종류 탭 전환은 항상 그 탭 목록부터 (이전 상세 복원 금지)
+    if (b.dataset.kindSwitch !== kind) goToTabView(NOTE_CONFIG[b.dataset.kindSwitch].view);
+  }));
+  $('[data-role="note-add"]', el).addEventListener("click", () => {
+    st.mode = "edit";
+    st.selectedId = null;
+    st.current = null;
+    st.detailRenderedId = null;
+    renderNotes(kind);
+  });
+  $$('input[name="project-group"]', el).forEach((r) => r.addEventListener("change", () => {
+    st.group = r.value;
+    st.selected.clear();
+    st.page = 1;
+    setPageUrl(1);
+    renderNotes(kind);
+  }));
+  $$('input[name="sermon-category"]', el).forEach((r) => r.addEventListener("change", () => {
+    st.category = r.value;
+    st.selected.clear();
+    st.page = 1;
+    setPageUrl(1);
+    renderNotes(kind);
+  }));
+  $$('input[name="worklog-tag"]', el).forEach((r) => r.addEventListener("change", () => {
+    st.tag = r.value;
+    st.selected.clear();
+    st.page = 1;
+    setPageUrl(1);
+    renderNotes(kind);
+  }));
+  bindSearchInput($('[data-role="note-q"]', el), (q) => {
+    if (q === st.query) return;
+    st.query = q;
+    st.selected.clear();
+    st.page = 1;
+    setPageUrl(1);
+    renderNotes(kind);
+  });
+  paintNoteList(kind, el, st);
+}
+
+export async function openNoteById(id) {
+  const n = await api(`/api/notes/${id}`);
+  const kind = n.kind;
+  const st = noteState(kind);
+  st.selectedId = id;
+  st.mode = "read";
+  st.enteredViaPush = true;
+  if (getCurrentView() !== NOTE_CONFIG[kind].view) await showView(NOTE_CONFIG[kind].view);
+  else await renderNotes(kind);
+}
+
+let globalNotesBound = false;
+export function initGlobalNotesSearch() {
+  if (globalNotesBound) return;
+  globalNotesBound = true;
+
+  document.addEventListener("click", async (e) => {
+    const a = e.target.closest("[data-note-link]");
+    if (!a) return;
+    e.preventDefault();
+    try { await openNoteById(Number(a.dataset.noteLink)); }
+    catch (err) { showAlert("문서를 열 수 없습니다: " + friendlyErrorMessage(err)); }
+  });
+
+  const gsInput = $("#global-search");
+  const gsResults = $("#search-results");
+  let gsSeq = 0;
+  const gsItem = (n) => {
+    const label = NOTE_CONFIG[n.kind]?.label || n.kind;
+    return `<button data-gs="${n.id}">
+      <span class="sr-main"><span class="sr-title">${esc(n.title)}</span>
+      ${n.snippet ? `<span class="sr-snippet">${esc(cleanSnippet(n.snippet))}</span>` : ""}</span>
+      <span class="sr-kind">${esc(label)}${n.date ? "<br>" + esc(n.date) : ""}</span>
+    </button>`;
+  };
+  const bindGsItems = () => {
+    $$("[data-gs]", gsResults).forEach((b) => {
+      if (b.dataset.bound) return;
+      b.dataset.bound = "1";
+      b.addEventListener("click", async () => {
+        gsResults.classList.add("hidden");
+        gsInput.value = "";
+        try { await openNoteById(Number(b.dataset.gs)); }
+        catch (err) { showAlert("문서를 열 수 없습니다: " + friendlyErrorMessage(err)); }
+      });
+    });
+  };
+  const runGs = async (q, page, seq) => {
+    const d = await api(`/api/search?q=${encodeURIComponent(q)}&per_page=${PAGE_SIZE}&page=${page}`);
+    if (seq !== gsSeq) return;
+    const hits = d.results;
+    const total = d.total ?? hits.length;
+    const shown = (page - 1) * PAGE_SIZE + hits.length;
+    gsResults.querySelector("[data-gs-more]")?.remove();
+    if (page === 1)
+      gsResults.innerHTML = hits.length
+        ? `<div class="sr-count">검색 결과 총 ${num(total, 0)}건</div>` + hits.map(gsItem).join("")
+        : "<button disabled>결과 없음</button>";
+    else gsResults.insertAdjacentHTML("beforeend", hits.map(gsItem).join(""));
+    if (shown < total)
+      gsResults.insertAdjacentHTML("beforeend",
+        `<button data-gs-more="1">더 보기 (${num(shown, 0)}/${num(total, 0)}건)</button>`);
+    bindGsItems();
+    gsResults.querySelector("[data-gs-more]")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      runGs(q, page + 1, seq).catch((err) => showAlert("검색 실패: " + friendlyErrorMessage(err)));
+    });
+  };
+  bindSearchInput(gsInput, async (q) => {
+    if (!q) { gsResults.classList.add("hidden"); return; }
+    const seq = ++gsSeq;
+    gsResults.innerHTML = '<div style="padding:10px"><div class="skel skel-line"></div><div class="skel skel-line" style="width:70%"></div><div class="skel skel-line" style="width:85%"></div></div>';
+    gsResults.classList.remove("hidden");
+    try { await runGs(q, 1, seq); }
+    catch (e) {
+      if (seq === gsSeq) gsResults.innerHTML = `<button disabled>검색 실패: ${esc(friendlyErrorMessage(e))}</button>`;
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".search-wrap")) gsResults?.classList.add("hidden");
+  });
+}
+
+export const renderQt = () => renderNotes("qt");
+export const renderSermon = () => renderNotes("sermon");
+export const renderResume = () => renderNotes("resume");
+export const renderProject = () => renderNotes("project");
+export const renderWorklog = () => renderNotes("worklog");
+export const renderBriefing = () => renderNotes("briefing");
+export const renderMail = () => renderNotes("mail");

@@ -1,0 +1,13 @@
+node_modules/
+seed_*.sql
+.wrangler/
+.dev.vars
+.dev.vars.*
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+wrangler.toml
+*.bak
+.DS_Store

@@ -1,0 +1,195 @@
+// 단축어 혜택 OCR 반영: 가상 샘플 텍스트로 파싱·매칭·멱등·격리 검증
+// 실행: node tests/shortcut_benefit.test.mjs
+import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import worker from "../public/_worker.js";
+import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
+
+const { check, finish } = createChecker();
+const sqlite = createTestDb();
+const env = createEnv(sqlite);
+const payload = `v1.${Date.now() + 30 * 86400000}`;
+const sig = createHmac("sha256", "test-secret").update(payload).digest("base64url");
+const cookie = `kdj_session=${payload}.${sig}`;
+
+async function call(method, path, { body, headers = {}, raw } = {}) {
+  const res = await worker.fetch(new Request(HOST + path, {
+    method,
+    headers: { "content-type": "application/json", ...headers },
+    body: raw !== undefined ? raw : body ? JSON.stringify(body) : undefined,
+  }), env, {});
+  let data = null;
+  try { data = await res.clone().json(); } catch {}
+  return { status: res.status, data };
+}
+const session = { cookie };
+const apiToken = { authorization: "Bearer test-token" };
+
+// 가상 지출 행 준비 (실제 데이터 아님)
+const ins = sqlite.prepare(
+  `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
+     category, method, io, month) VALUES (1, ?, ?, ?, ?, ?, ?, '기타', '신용카드', '지출', '2026-12')`);
+ins.run("가상편의점", "2026-12-18T19:06", 6000, 6000, 0, 0);       // id 1
+ins.run("가상식당", "2026-12-16T12:30", 13000, 13000, 0, 0);      // id 2
+ins.run("가상카페", "2026-12-10T09:00", 5000, 5000, 999, 0);      // id 3 (기존 할인 큼)
+ins.run("다른날가게", "2026-12-17T10:00", 7000, 7000, 0, 0);      // id 4
+ins.run("GS25가상", "2026-12-19T08:00", 4000, 4000, 0, 0);        // id 5
+ins.run("더가상(the gasang)", "2026-12-19T09:00", 9000, 9000, 0, 0); // id 6
+
+let r = await call("POST", "/api/admin/shortcut-token", { body: {}, headers: session });
+const token = r.data.token;
+const auth = { authorization: `Bearer ${token}` };
+
+// 인증 격리
+const discountOcr = [
+  "이번달 받은 혜택",
+  "즉시 할인  결제일 할인",
+  "2026.12.01~12.20",
+  "총 받은 할인",
+  "9,999원",
+  "가상카드 요식/커피 토스페이 180원 >",
+  "3% 할인",
+  "2026.12.18거래 · 가상편의점 쌍문점",
+  "가상카드 요식 페이스페이 17% 할인 2,200원 >",
+  "2026.12.16 거래 · (주)가상식당",
+  "가상카드 일반가맹점 100원 >",
+  "1% 할인",
+  "2026.12.10거래 · 가상카페",
+  "가상카드 일반가맹점 70원 >",
+  "1% 할인",
+  "2026.12.15거래 · 없는가게",
+].join("\n");
+r = await call("POST", "/api/shortcut/benefit", { body: { text: discountOcr } });
+check("토큰 없으면 401", r.status === 401);
+r = await call("POST", "/api/shortcut/benefit", { body: { text: discountOcr }, headers: apiToken });
+check("기존 API 토큰으로는 불가 401", r.status === 401);
+r = await call("GET", "/api/shortcut/benefit", { headers: auth });
+check("GET 불가", r.status === 401 || r.status === 404);
+
+// 할인 탭 반영: 총합계 9,999는 항목 아님, 미매칭 1건, 행 신규 생성 없음
+r = await call("POST", "/api/shortcut/benefit", { body: { text: discountOcr }, headers: auth });
+check("할인 반영 개수", r.status === 200 && r.data.applied === 3 &&
+  r.data.skipped === 0 && r.data.unmatched === 1, JSON.stringify(r.data));
+check("응답에 값·가맹점 없음", !JSON.stringify(r.data).includes("가상") &&
+  !JSON.stringify(r.data).includes("2200"));
+let rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
+check("행 수 유지 (미매칭 신규 생성 없음)", rows.length === 6);
+check("부분 일치 매칭 할인 반영", rows[0].card_discount === 180, JSON.stringify(rows[0]));
+check("(주) 제거 매칭 할인 반영", rows[1].card_discount === 2200);
+check("기존 값보다 작아지는 덮어쓰기 금지", rows[2].card_discount === 999);
+
+// 같은 화면 재전송 멱등
+r = await call("POST", "/api/shortcut/benefit", { body: { text: discountOcr }, headers: auth });
+check("재전송 전부 스킵", r.data.applied === 0 && r.data.skipped === 3 &&
+  r.data.unmatched === 1, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
+check("재전송 후 값 유지", rows[0].card_discount === 180 && rows[1].card_discount === 2200);
+
+// 캐시백 탭: prime 반영 + 같은 행 구성요소 합산
+const cashbackOcr = [
+  "이번달 받은 혜택",
+  "카드 캐시백  이벤트 캐시백",
+  "2026.12.01~12.20",
+  "총 받은 캐시백",
+  "5,000원",
+  "가상카드 페이스페이 결제 시, 5% 320원 >",
+  "캐시백 (프로모션)",
+  "2026.12.16거래 · 가상식당",
+].join("\n");
+r = await call("POST", "/api/shortcut/benefit", { body: { text: cashbackOcr }, headers: auth });
+check("캐시백 반영", r.status === 200 && r.data.applied === 1, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
+check("prime 반영, 할인 유지", rows[1].prime === 320 && rows[1].card_discount === 2200);
+
+// 다른 구성요소(다른 금액·라벨) 추가 전송 시 합산
+const primeOcr = [
+  "가상포인트 캐시백 520원",
+  "2026.12.16거래 · 가상식당",
+].join("\n");
+r = await call("POST", "/api/shortcut/benefit", { body: { text: primeOcr }, headers: auth });
+rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
+check("구성요소 합산", r.data.applied === 1 && rows[1].prime === 840, JSON.stringify(rows[1]));
+
+// 토스식 순서 (가맹점 → 날짜 → 금액+적립), text/plain
+const tossOcr = [
+  "가상편의점",
+  "2026.12.18 · 토스프라임",
+  "+240원 적립",
+].join("\n");
+r = await call("POST", "/api/shortcut/benefit", {
+  raw: tossOcr, headers: { ...auth, "content-type": "text/plain" },
+});
+rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
+check("토스식 적립 반영", r.status === 200 && r.data.applied === 1 && rows[0].prime === 240,
+  JSON.stringify(r.data));
+
+// 표기 변형 매칭: 지에스(GS)25 지점명 ↔ GS25, 괄호 병기 제거
+const variantOcr = [
+  "가상카드 토스페이 120원 >",
+  "3% 할인",
+  "2026.12.19거래 · 지에스(GS)25 가상로점",
+  "가상카드 페이스페이 17% 할인 1,500원 >",
+  "2026.12.19거래 · 더가상",
+].join("\n");
+r = await call("POST", "/api/shortcut/benefit", { body: { text: variantOcr }, headers: auth });
+rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
+check("한글 음차·괄호 병기·지점명 변형 매칭", r.status === 200 &&
+  r.data.applied === 2 && rows[4].card_discount === 120 &&
+  rows[5].card_discount === 1500, JSON.stringify(r.data));
+
+// 항목 없음 422, 원문 미포함, 개수 진단만
+r = await call("POST", "/api/shortcut/benefit", { body: { text: "그냥 잡담" }, headers: auth });
+check("항목 없음 422", r.status === 422 && !JSON.stringify(r.data).includes("잡담") &&
+  /benefit_parse_empty raw_len=\d+ len=5/.test(r.data.detail || ""), JSON.stringify(r.data));
+
+// 인증 실패 사유 코드 (값 미포함)
+r = await call("POST", "/api/shortcut/benefit", { body: { text: "x" } });
+check("헤더 없음 사유", r.status === 401 && r.data.detail === "shortcut_auth:no_header");
+r = await call("POST", "/api/shortcut/benefit", {
+  body: { text: "x" }, headers: { authorization: token },
+});
+check("Bearer 접두사 없음 사유", r.status === 401 &&
+  r.data.detail === "shortcut_auth:bad_scheme" && !JSON.stringify(r.data).includes(token));
+r = await call("POST", "/api/shortcut/benefit", {
+  body: { text: "x" }, headers: { authorization: "Bearer wrong token" },
+});
+check("토큰 공백 사유", r.status === 401 &&
+  r.data.detail === "shortcut_auth:token_has_space");
+
+// 줄바꿈 없는 한 줄 OCR + text 배열 본문도 파싱
+const oneLine = "가상카드 토스페이 90원 > 3% 할인 2026.12.19거래 · GS25가상";
+r = await call("POST", "/api/shortcut/benefit", { body: { text: [oneLine] }, headers: auth });
+rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
+check("한 줄 OCR·배열 본문 반영", r.status === 200 && r.data.applied === 1 &&
+  rows[4].card_discount === 210, JSON.stringify(r.data));
+
+// text 키가 비고 다른 필드에 OCR이 실린 본문도 파싱
+const altKeyOcr = [
+  "가상카드 일반가맹점 1% 할인 70원 >",
+  "2026.12.19거래 · 더가상",
+].join("\n");
+r = await call("POST", "/api/shortcut/benefit", {
+  body: { text: "", extracted: altKeyOcr }, headers: auth,
+});
+rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
+check("다른 필드 OCR 본문 반영", r.status === 200 && r.data.applied === 1 &&
+  rows[5].card_discount === 1570, JSON.stringify(r.data));
+
+// 격리: 단축어 토큰으로 다른 API 불가 유지
+r = await call("GET", "/api/expenses", { headers: auth });
+check("단축어 토큰으로 지출 조회 불가 401", r.status === 401);
+r = await call("POST", "/api/expenses", { body: { name: "x", amount: 1 }, headers: auth });
+check("단축어 토큰으로 일반 지출 API 불가 401", r.status === 401);
+
+// 변경 기록: 요약은 개수만, 행 단위 기록은 주체=단축어로 남는다
+// (스냅샷은 다른 지출 수정과 같은 정책, 토큰은 어디에도 없음)
+const hist = sqlite.prepare("SELECT actor, entity, summary, before_json, after_json FROM history").all();
+check("기록에 토큰 없음", !JSON.stringify(hist).includes(token));
+check("혜택 요약 기록 개수만", hist.some((h) => h.entity === "shortcut-benefit" &&
+  /혜택 반영 \d+건/.test(h.summary || "") && !h.before_json && !h.after_json));
+check("혜택 행 단위 기록 주체 단축어", hist.some((h) => h.actor === "단축어" &&
+  h.entity === "expenses" && h.before_json && h.after_json));
+const adminJs = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
+check("변경 기록 주체 필터에 단축어", adminJs.includes("<option>단축어</option>"));
+
+finish();

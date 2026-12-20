@@ -1,0 +1,369 @@
+// 지출 대시보드 · 지출 추가/수정 모달
+import {
+  $, $$, apiWrite, esc, won, wonShort, iso, todayIso,
+  NOTION_TAG_FG, loadExpenses, invalidateExpenses, loadSettings, invalidateSettings,
+  updateSettingsCache,
+  includesCI, bindSearchInput, PAGE_SIZE, pagerHtml, bindPager,
+  pageFromUrl, setPageUrl, clampPage, pageSlice, listCountHtml,
+  friendlyErrorMessage,
+} from "../core.js";
+import {
+  card, statCard, lineChart, mountLineCharts, donutChart, barChart,
+  bindTips, openGenericModal, openInfoModal, closeInfoModal, showAlert,
+} from "../ui.js";
+import { detailRow, detailList, pageHead } from "../components.js";
+
+const EXPENSE_CATEGORIES = {
+  "커피전문점": "orange", "주점": "red", "베이커리": "blue", "편의점": "brown",
+  "쇼핑": "green", "미용": "pink", "약국": "gray", "교통": "red", "구독": "default",
+  "선물": "gray", "여행": "red", "회비": "green", "경조사": "red", "기타": "yellow",
+  "식비": "purple", "통신": "red",
+};
+const EXPENSE_METHODS = {
+  "페이코": "red", "카카오페이": "yellow", "신용카드": "default", "현금": "green",
+  "포인트": "purple", "계좌이체": "brown", "페이스페이": "blue", "토스페이": "blue",
+};
+
+const expTag = (v, map) => (v ? `<span class="badge tag-${map[v] || "default"}">${esc(v)}</span>` : "");
+const expMonthOf = (e) => String(e.paid_at || "").slice(0, 7);
+const expNet = (e) => (e.actual || 0) - (e.card_discount || 0) - (e.prime || 0);
+
+let expenseMonth = null;
+let expenseQuery = "";
+let expensePage = null; // null이면 URL에서 읽음
+
+export async function renderExpenses() {
+  const el = $("#view-expenses");
+  const [all, settings] = await Promise.all([loadExpenses(), loadSettings()]);
+  // 월 예산 정본은 D1 settings.month_budget (지출 화면에서 수정, 변경 기록에 남음)
+  const budgetSetting = Number(settings.month_budget);
+  const monthBudget = Number.isFinite(budgetSetting) && budgetSetting > 0 ? budgetSetting : null;
+
+  // 단일 O(N) 패스로 월별 순지출 집계 및 월 목록 산출
+  const monthlyTotals = new Map();
+  for (const e of all) {
+    const m = expMonthOf(e);
+    if (!m) continue;
+    monthlyTotals.set(m, (monthlyTotals.get(m) || 0) + expNet(e));
+  }
+  const months = [...monthlyTotals.keys()].sort();
+  if (!expenseMonth || !months.includes(expenseMonth)) {
+    const cur = todayIso().slice(0, 7);
+    expenseMonth = months.includes(cur) ? cur : (months[months.length - 1] || cur);
+  }
+
+  const rows = all
+    .filter((e) => expMonthOf(e) === expenseMonth)
+    .sort((a, b) => (String(a.paid_at) < String(b.paid_at) ? -1 : 1));
+
+  let cumNet = 0;
+  let cumSpend = 0;
+  let totalActual = 0;
+  let totalDiscount = 0;
+  let totalPrime = 0;
+  let perf = 0;
+  const byCategory = {};
+  const byMethod = {};
+
+  const isCurMonth = expenseMonth === todayIso().slice(0, 7);
+  const daysInMonth = new Date(+expenseMonth.slice(0, 4), +expenseMonth.slice(5, 7), 0).getDate();
+  const daily = Array.from({ length: daysInMonth }, (_, i) => ({ label: String(i + 1), value: 0 }));
+
+  for (const e of rows) {
+    const amt = e.amount || 0;
+    const act = e.actual || 0;
+    const disc = e.card_discount || 0;
+    const prm = e.prime || 0;
+    cumNet += expNet(e);
+    cumSpend += amt;
+    totalActual += act;
+    totalDiscount += disc;
+    totalPrime += prm;
+    e._cumNet = cumNet;
+    e._cumSpend = cumSpend;
+    if (["신용카드", "토스페이", "페이스페이"].includes(e.method)) perf += amt;
+    if (e.io !== "수익") {
+      byCategory[e.category || "기타"] = (byCategory[e.category || "기타"] || 0) + act;
+    }
+    byMethod[e.method || "기타"] = (byMethod[e.method || "기타"] || 0) + amt;
+    const d = parseInt(String(e.paid_at).slice(8, 10), 10);
+    if (d >= 1 && d <= daysInMonth) daily[d - 1].value += act;
+  }
+
+  const totalSpend = cumSpend;
+  const totalBenefit = totalDiscount + totalPrime;
+  const totalNet = cumNet;
+  const remain = monthBudget == null ? null : monthBudget - totalNet;
+  const remainRatio = monthBudget ? remain / monthBudget : 0;
+  const usedRatio = monthBudget ? Math.min(Math.max(totalNet / monthBudget, 0), 1) : 0;
+  const dayLeft = isCurMonth ? daysInMonth - new Date().getDate() + 1 : 0;
+  const dailyLimit = isCurMonth && dayLeft > 0 && remain != null ? remain / dayLeft : null;
+
+  const catItems = Object.entries(byCategory).map(([label, value]) => ({
+    label, value, color: NOTION_TAG_FG[EXPENSE_CATEGORIES[label] || "default"],
+  }));
+  const methodItems = Object.entries(byMethod).map(([label, value]) => ({
+    label, value, color: NOTION_TAG_FG[EXPENSE_METHODS[label] || "default"],
+  }));
+  const monthlyNet = months.map((m) => ({ x: m, y: monthlyTotals.get(m) || 0 }));
+  const monthOptions = months.slice().reverse().map((m) =>
+    `<option value="${m}" ${m === expenseMonth ? "selected" : ""}>${m.slice(0, 4)}년 ${+m.slice(5, 7)}월</option>`).join("");
+
+  const expRowHtml = (e, lastCol) => `<tr class="clickable" data-expense="${e.id}">
+      <td class="mono" data-label="결제일시">${esc(String(e.paid_at || "").slice(0, 16).replace("T", " "))}</td>
+      <td style="text-align:left" data-label="이름"><b style="font-weight:600">${esc(e.name)}</b>${e.io === "수익" ? ' <span class="badge tag-gray">수익</span>' : ""}</td>
+      <td style="text-align:left" data-label="유형">${expTag(e.category, EXPENSE_CATEGORIES)}</td>
+      <td style="text-align:left" data-label="종류">${expTag(e.method, EXPENSE_METHODS)}</td>
+      <td data-label="금액">${won(e.amount)}</td>
+      <td class="neg" data-label="카드 할인">${e.card_discount ? "-" + won(e.card_discount) : "-"}</td>
+      <td class="neg" data-label="프라임 적립">${e.prime ? "-" + won(e.prime) : "-"}</td>
+      <td data-label="실지출"><b>${won(e.actual)}</b></td>
+      <td class="muted" data-label="누적">${lastCol}</td>
+    </tr>`;
+
+  el.innerHTML = `
+    ${pageHead("지출", "월 예산·카드 실적과 혜택 관리")}
+    <div class="filters">
+      <select id="exp-month">${monthOptions}</select>
+      <input type="search" id="exp-q" placeholder="이름·유형·결제수단 검색 (전체 기간)" value="${esc(expenseQuery)}" class="search-input" style="flex:1;max-width:420px">
+      <button class="btn btn-primary" id="exp-add">+ 지출 추가</button>
+      <span class="muted" id="exp-count"></span>
+    </div>
+    <div class="card budget-card">
+      <div class="budget-head">
+        <div>
+          <div class="stat-label">남은 돈 · 월 예산 ${monthBudget == null ? "미설정" : won(monthBudget)}</div>
+          <div class="stat-value ${remain != null && remain < 0 ? "pos" : ""}">${remain == null ? "—" : won(remain)}</div>
+          <div class="stat-sub">총실지출 ${won(totalNet)}${monthBudget == null ? " · 예산을 설정하면 남은 돈을 계산합니다" : ` · 남은 비율 ${(remainRatio * 100).toFixed(1)}%`}${dailyLimit != null ? ` · 하루 한도 ${won(dailyLimit)} (남은 ${dayLeft}일)` : ""}</div>
+        </div>
+        <div class="budget-side">
+          <div class="budget-pct">${monthBudget == null ? "—" : (usedRatio * 100).toFixed(0) + "%"}<span> 사용</span></div>
+          <button class="btn budget-edit-btn" id="exp-budget-edit">예산 수정</button>
+        </div>
+      </div>
+      <div class="budget-track"><div class="budget-fill ${remain != null && remain < 0 ? "over" : ""}" style="transform:scaleX(${usedRatio.toFixed(4)})"></div></div>
+    </div>
+    <div class="grid grid-4 stack">
+      ${statCard("총 지출", won(totalSpend), `${rows.length}건`)}
+      ${statCard("실지출 합계", won(totalNet), "")}
+      ${statCard("받은 혜택", won(totalBenefit), `카드 할인 ${won(totalDiscount)} · 프라임 ${won(totalPrime)}`)}
+      ${statCard("카드 실적", won(perf), "신용카드·토스페이·페이스페이")}
+    </div>
+    <div class="grid grid-2 stack">
+      ${card("유형별 지출", "실지출 기준 · 클릭하면 내역", donutChart(catItems, { centerLabel: "실지출", centerValue: wonShort(totalActual) + "원", clickKey: "category" }))}
+      ${card("결제수단별", "금액 기준 · 클릭하면 내역", donutChart(methodItems, { centerLabel: "총 지출", centerValue: wonShort(totalSpend) + "원", clickKey: "method" }))}
+    </div>
+    <div class="grid grid-2 stack">
+      ${card("일별 지출", `${expenseMonth} · 실지출`, barChart(daily))}
+      ${card("월별 총실지출 추이", monthBudget == null ? "혜택 차감 후" : "혜택 차감 후 · 예산 " + wonShort(monthBudget) + "원", lineChart(monthlyNet, { fmt: (v) => wonShort(v) + "원", color: "#e11d48" }))}
+    </div>
+    <h2 class="section-title" id="exp-table-title"></h2>
+    <div id="exp-table"></div>
+    `;
+  mountLineCharts(el);
+  bindTips(el);
+
+  // 도넛 조각·범례 클릭 → 해당 비중 내역 팝업 (금액 큰 순, 현재 달 기준)
+  const openDonutDetail = (kind, label) => {
+    const isCat = kind === "category";
+    const basis = (e) => (isCat ? (e.actual || 0) : (e.amount || 0));
+    const list = rows
+      .filter((e) => isCat
+        ? e.io !== "수익" && (e.category || "기타") === label
+        : (e.method || "기타") === label)
+      .sort((a, b) => basis(b) - basis(a));
+    const sum = list.reduce((s, e) => s + basis(e), 0);
+    const total = (isCat ? catItems : methodItems).reduce((s, d) => s + d.value, 0);
+    const pct = total ? ((sum / total) * 100).toFixed(1) : "0.0";
+    const monthLabel = `${expenseMonth.slice(0, 4)}년 ${+expenseMonth.slice(5, 7)}월`;
+    const rowsHtml = list.map((e) => {
+      const main = basis(e);
+      const subAmt = isCat
+        ? (e.amount !== e.actual ? `금액 ${won(e.amount)}` : "")
+        : (e.actual !== e.amount ? `실지출 ${won(e.actual)}` : "");
+      const when = String(e.paid_at || "").slice(5, 16).replace("T", " ");
+      return detailRow({
+        name: `${esc(e.name)}${e.io === "수익" ? ' <span class="badge tag-gray">수익</span>' : ""}`,
+        sub: `${when}${subAmt ? " · " + subAmt : ""}`,
+        amount: won(main),
+        dataAttrs: `data-detail-expense="${e.id}"`,
+      });
+    }).join("");
+    openInfoModal({
+      title: `${label} 내역`,
+      sub: `${monthLabel} · ${isCat ? "실지출" : "금액"} 합계 ${won(sum)} · 비중 ${pct}% · ${list.length}건 · 금액 큰 순`,
+      bodyHtml: detailList(rowsHtml),
+    });
+    $$("[data-detail-expense]").forEach((row) => {
+      const open = () => {
+        const item = rows.find((x) => x.id === Number(row.dataset.detailExpense));
+        if (item) { closeInfoModal(); openExpenseEditor(item); }
+      };
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", (ev) => { if (ev.key === "Enter") open(); });
+    });
+  };
+  $$("[data-donut-click]", el).forEach((node) => {
+    const open = () => openDonutDetail(node.dataset.donutClick, node.dataset.donutLabel);
+    node.addEventListener("click", open);
+    node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
+  });
+
+  const byId = new Map(all.map((x) => [x.id, x]));
+  if (expensePage == null) expensePage = pageFromUrl();
+  const paintExpTable = (scrollTop = false) => {
+    const q = expenseQuery.trim();
+    let list, lastHead, title;
+    if (q) {
+      list = all
+        .filter((e) => [e.name, e.category, e.method, e.io, e.paid_at].some((v) => includesCI(v, q)))
+        .sort((a, b) => (String(b.paid_at) < String(a.paid_at) ? -1 : 1));
+      lastHead = "월";
+      title = "검색 결과 · 전체 기간";
+      $("#exp-count", el).textContent = "행 클릭해서 수정";
+    } else {
+      list = rows.slice().reverse();
+      lastHead = "총실지출 누적";
+      title = `${expenseMonth.slice(0, 4)}년 ${+expenseMonth.slice(5, 7)}월 내역`;
+      $("#exp-count", el).textContent = "행 클릭해서 수정";
+    }
+    $("#exp-table-title", el).textContent = title;
+    expensePage = clampPage(expensePage, list.length);
+    const shown = pageSlice(list, expensePage);
+    const tableBox = $("#exp-table", el);
+    tableBox.innerHTML = `${listCountHtml(list.length, {
+        label: q ? "검색 결과" : `${+expenseMonth.slice(5, 7)}월`,
+      })}<div class="table-wrap resp-table"><table>
+      <thead><tr><th>결제일시</th><th>이름</th><th>유형</th><th>종류</th><th>금액</th><th>카드 할인</th><th>프라임 적립</th><th>실지출</th><th>${lastHead}</th></tr></thead>
+      <tbody>${shown.map((e) => expRowHtml(e, q ? esc(expMonthOf(e)) : won(e._cumNet))).join("")
+        || '<tr><td colspan="9" class="empty">내역이 없습니다</td></tr>'}</tbody>
+    </table></div>${pagerHtml(expensePage, list.length)}`;
+    bindPager(tableBox, (p) => {
+      expensePage = clampPage(p, list.length);
+      setPageUrl(expensePage);
+      paintExpTable(true);
+    });
+    if (scrollTop) tableBox.scrollIntoView({ behavior: "smooth", block: "start" });
+    $$("[data-expense]", tableBox).forEach((row) =>
+      row.addEventListener("click", () => {
+        const item = byId.get(Number(row.dataset.expense));
+        if (item) openExpenseEditor(item);
+      }));
+  };
+  paintExpTable();
+  bindSearchInput($("#exp-q", el), (q) => {
+    expenseQuery = q; expensePage = 1; setPageUrl(1); paintExpTable();
+  });
+  $("#exp-month", el).addEventListener("change", (e) => {
+    expenseMonth = e.target.value; expensePage = 1; setPageUrl(1); renderExpenses();
+  });
+  $("#exp-add", el).addEventListener("click", () => openExpenseEditor(null));
+  $("#exp-budget-edit", el).addEventListener("click", () => {
+    openGenericModal({
+      title: "월 예산 수정",
+      bodyHtml: `<label class="field"><span>월 예산 (원)</span>
+        <input id="ex-budget" type="number" inputmode="numeric" min="1" value="${monthBudget ?? ""}"></label>
+        <p class="muted" style="font-size:13px">예산은 DB(settings)에 저장되고 변경 기록에 남습니다.</p>`,
+      onSave: async () => {
+        const v = Number($("#ex-budget").value);
+        if (!Number.isFinite(v) || v <= 0) throw new Error("0보다 큰 금액을 입력해주세요.");
+        const prev = monthBudget;
+        updateSettingsCache({ month_budget: Math.round(v) });
+        renderExpenses();
+        apiWrite("/api/settings/month_budget", "PUT", { value: Math.round(v) }, { silent: true })
+          .catch((e) => {
+            updateSettingsCache({ month_budget: prev });
+            renderExpenses();
+            showAlert("예산 저장 실패: " + friendlyErrorMessage(e));
+          });
+      },
+    });
+  });
+}
+
+function openExpenseEditor(e) {
+  const isNew = !e;
+  const now = new Date();
+  const localNow = `${iso(now)}T${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const catOpts = Object.keys(EXPENSE_CATEGORIES).map((c) =>
+    `<option ${e?.category === c ? "selected" : ""}>${c}</option>`).join("");
+  const methodOpts = Object.keys(EXPENSE_METHODS).map((c) =>
+    `<option ${e?.method === c ? "selected" : ""}>${c}</option>`).join("");
+  openGenericModal({
+    title: isNew ? "지출 추가" : "지출 수정",
+    bodyHtml: `
+      <label class="field"><span>이름</span><input id="ex-name" type="text" value="${esc(e?.name || "")}"></label>
+      <label class="field"><span>결제일시</span><input id="ex-paid" type="datetime-local" value="${esc(String(e?.paid_at || localNow).slice(0, 16))}"></label>
+      <div class="field-row">
+        <label class="field"><span>금액 (원)</span><input id="ex-amount" type="number" inputmode="numeric" value="${e?.amount ?? ""}"></label>
+        <label class="field"><span>실지출 (원)</span><input id="ex-actual" type="number" inputmode="numeric" value="${e?.actual ?? ""}"></label>
+      </div>
+      <div class="field-row">
+        <label class="field"><span>카드 할인 (원)</span><input id="ex-discount" type="number" inputmode="numeric" value="${e?.card_discount ?? ""}"></label>
+        <label class="field"><span>프라임 적립 (원)</span><input id="ex-prime" type="number" inputmode="numeric" value="${e?.prime ?? ""}"></label>
+      </div>
+      <div class="field-row">
+        <label class="field"><span>유형</span><select id="ex-category"><option value="">(없음)</option>${catOpts}</select></label>
+        <label class="field"><span>종류</span><select id="ex-method"><option value="">(없음)</option>${methodOpts}</select></label>
+        <label class="field"><span>구분</span><select id="ex-io">
+          <option ${e?.io !== "수익" ? "selected" : ""}>지출</option>
+          <option ${e?.io === "수익" ? "selected" : ""}>수익</option></select></label>
+      </div>`,
+    onSave: async () => {
+      const amount = $("#ex-amount").value === "" ? null : Number($("#ex-amount").value);
+      const body = {
+        name: $("#ex-name").value.trim(),
+        paid_at: $("#ex-paid").value || null,
+        amount,
+        actual: $("#ex-actual").value === "" ? amount : Number($("#ex-actual").value),
+        card_discount: $("#ex-discount").value === "" ? 0 : Number($("#ex-discount").value),
+        prime: $("#ex-prime").value === "" ? 0 : Number($("#ex-prime").value),
+        category: $("#ex-category").value || null,
+        method: $("#ex-method").value || null,
+        io: $("#ex-io").value,
+      };
+      if (!body.name) throw new Error("이름을 입력해주세요.");
+      const all = await loadExpenses();
+      if (body.paid_at) expenseMonth = body.paid_at.slice(0, 7);
+      if (isNew) {
+        const temp = { id: -Date.now(), notion_url: null, ...body };
+        all.push(temp);
+        renderExpenses();
+        apiWrite("/api/expenses", "POST", body, { silent: true }).then((r) => {
+          if (r?.id) temp.id = r.id;
+          invalidateExpenses(); // 다음 조회부터 서버 값으로
+        }).catch((err) => {
+          const i = all.indexOf(temp);
+          if (i >= 0) all.splice(i, 1);
+          renderExpenses();
+          showAlert("지출 저장 실패: " + friendlyErrorMessage(err));
+        });
+      } else {
+        const prev = { ...e };
+        Object.assign(e, body);
+        renderExpenses();
+        apiWrite(`/api/expenses/${e.id}`, "PUT", body, { silent: true }).then(() => {
+          invalidateExpenses();
+        }).catch((err) => {
+          Object.assign(e, prev);
+          renderExpenses();
+          showAlert("지출 저장 실패: " + friendlyErrorMessage(err));
+        });
+      }
+    },
+    onDelete: isNew ? null : async () => {
+      const all = await loadExpenses();
+      const idx = all.findIndex((x) => x.id === e.id);
+      const removed = idx >= 0 ? all.splice(idx, 1)[0] : e;
+      renderExpenses();
+      apiWrite(`/api/expenses/${e.id}`, "DELETE", null, { silent: true }).then(() => {
+        invalidateExpenses();
+      }).catch((err) => {
+        if (idx >= 0) all.splice(idx, 0, removed);
+        renderExpenses();
+        showAlert("지출 삭제 실패: " + friendlyErrorMessage(err));
+      });
+    },
+    deleteLabel: e?.name,
+  });
+}

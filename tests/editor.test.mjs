@@ -1,0 +1,189 @@
+// 블록 편집기 파싱/왕복 + 슬래시 명령 필터 검증
+// 실행: node tests/editor.test.mjs
+import { parseBlocks, joinBlocks, filterSlashCommands, SLASH_COMMANDS } from "../public/js/editor.js";
+import { renderMarkdown, nextMarker, parseTableMeta } from "../public/js/markdown.js";
+import { embedSrc, blockAnchorId } from "../public/js/rich.js";
+import { createChecker } from "./helpers/test_env.mjs";
+
+const { check, finish } = createChecker();
+const norm = (s) => s.replace(/<p \/>/g, "").replace(/\n{3,}/g, "\n\n").trim();
+
+const SAMPLE = `<callout>
+## 주요 일정
+
+<toggle heading="h3">
+완료된 일정
+
+- [x] 회의 준비
+- [ ] 휴가 신청
+  - [x] 중첩 항목
+</toggle>
+</callout>
+
+## 본문
+
+<columns>
+<column ratio="62.5">
+<tabs>
+<tab>
+개역개정
+
+<toggle heading="h3">
+4장
+
+1 본문 첫 절
+
+2 둘째 절
+</toggle>
+</tab>
+<tab>
+새한글
+
+본문 내용
+</tab>
+</tabs>
+</column>
+<column ratio="37.5">
+<callout>
+키워드 메모
+</callout>
+</column>
+</columns>
+
+| 계좌 | 이름 |
+|---|---|
+| ISA | S&P500 |
+
+> 인용구
+
+---
+
+\`\`\`
+코드 블록
+\`\`\`
+
+[업무 메모](#note/253) 링크와 **굵게**`;
+
+const blocks = parseBlocks(SAMPLE);
+check("블록 파싱", blocks.length === 8, blocks.map((b) => b.type).join(","));
+check("왕복 정규화 동일", norm(joinBlocks(blocks)) === norm(SAMPLE));
+
+// 한 블록만 수정하면 나머지는 원문 유지
+const edited = parseBlocks(SAMPLE);
+const table = edited.find((b) => b.type === "table");
+table.raw = table.raw.replace("S&P500", "토탈월드");
+table.dirty = true;
+const out = joinBlocks(edited);
+check("부분 수정 반영", out.includes("토탈월드") && !out.includes("S&P500"));
+check("나머지 구조 유지",
+  out.includes('<column ratio="62.5">') && out.includes("[업무 메모](#note/253)")
+  && out.includes("- [x] 회의 준비") && out.includes('<toggle heading="h3">'));
+
+// 문단에 붙은 표도 표로 렌더링
+const html = renderMarkdown("매수환율 대비\n| 종목 | 괴리율 |\n|---|---|\n| 채권ETF | -1.3% |");
+check("문단 뒤 표 렌더링", html.includes("<table>") && !html.includes("|---"));
+
+// 슬래시 명령
+check("슬래시 /콜아웃", filterSlashCommands("콜").some((c) => c.key === "callout"));
+check("슬래시 /h3", filterSlashCommands("h3").some((c) => c.key === "h3"));
+check("슬래시 /제목", filterSlashCommands("제목").length === 7);
+check("슬래시 빈 쿼리 전체", filterSlashCommands("").length === SLASH_COMMANDS.length);
+for (const c of SLASH_COMMANDS.filter((c) => !c.action)) {
+  const parsed = parseBlocks(c.template);
+  check(`템플릿 파싱 ${c.key}`, parsed.length >= 1 && norm(joinBlocks(parsed)) === norm(c.template));
+}
+
+// 여러 줄 <todo> 블록 (업무 일지 실제 형태) — 편집기/읽기 모두 태그 노출 없어야 함
+const TODO_SAMPLE = `- [ ] 개발 배포 관련 담당자 피드백
+  <todo checked="true">
+  소스 주석 관련, 안쓰는 코드 정리하기,
+  </todo>
+
+
+  <todo checked="false">
+  오류라는 말 빼고 돌리기, 페이징 빼기,
+  </todo>
+
+  - [x] 버튼 등 화면 조정
+
+피드백 <todo checked="true">인라인 항목</todo> 뒤 문장
+
+<todo checked="true">
+닫는 태그 없는 항목`;
+const todoBlocks = parseBlocks(TODO_SAMPLE);
+check("todo 블록 왕복 정규화 동일", norm(joinBlocks(todoBlocks)) === norm(TODO_SAMPLE),
+  todoBlocks.map((b) => b.type).join(","));
+const todoHtml = renderMarkdown(TODO_SAMPLE);
+check("todo 태그 노출 없음(읽기)", !todoHtml.includes("&lt;todo") && !todoHtml.includes("<todo"));
+check("todo 체크박스 렌더링", (todoHtml.match(/type="checkbox"/g) || []).length >= 3, todoHtml);
+check("인라인 todo 체크 표시", todoHtml.includes("☑ 인라인 항목"));
+
+// quote / h3 태그 / 스키마 덤프 노출 방지
+const tagHtml = renderMarkdown(`<quote>\n인용 내용\n</quote>\n\n<h3>\n해야되는거\n</h3>\n\n<parent-data-source-schema url="collection://x">\nCREATE TABLE secret\n</parent-data-source-schema>`);
+check("quote 렌더링", tagHtml.includes("md-quote") && !tagHtml.includes("&lt;quote"));
+check("h3 태그 렌더링", tagHtml.includes("해야되는거") && !tagHtml.includes("&lt;h3"));
+check("스키마 덤프 숨김", !tagHtml.includes("CREATE TABLE"));
+const quoteBlocks = parseBlocks("<quote>\n인용 내용\n</quote>");
+check("quote 편집기 파싱", quoteBlocks.length === 1 && quoteBlocks[0].type === "custom" && quoteBlocks[0].tag === "quote");
+check("quote 왕복", norm(joinBlocks(quoteBlocks)) === norm("<quote>\n인용 내용\n</quote>"));
+
+// 노션 패리티: 색상 span / 토글 제목 / 콜아웃 아이콘 / 북마크 / 목차 / 수식 / 컬럼
+const colorHtml = renderMarkdown('<span style="color:#d44c47">빨강</span> <span style="background-color:#fbf3db">노랑배경</span> <span style="position:fixed">차단</span>');
+check("텍스트 색상 렌더링", colorHtml.includes("color:#d44c47"));
+check("배경 색상 렌더링", colorHtml.includes("background-color:#fbf3db"));
+check("위험 style 차단", !colorHtml.includes("position:fixed"));
+check("토글 제목 크기", renderMarkdown('<toggle heading="h2">\n제목\n\n내용\n</toggle>').includes("md-toggle-h2"));
+check("콜아웃 아이콘", renderMarkdown('<callout icon="⚠️">\n주의\n</callout>').includes("⚠️"));
+check("콜아웃 아이콘 없음", !renderMarkdown('<callout icon="">\n주의\n</callout>').includes("md-callout-icon"));
+check("북마크 카드", renderMarkdown('<bookmark url="https://example.com/a" title="예시" />').includes("md-bookmark"));
+check("목차 자동 생성", renderMarkdown("# 하나\n\n<toc />\n\n## 둘").includes("md-toc-item"));
+check("수식 블록", renderMarkdown("$$\nE=mc^2\n$$").includes("md-math"));
+check("컬럼 flex", renderMarkdown("<columns>\n<column ratio=\"62.5\">\n왼쪽\n</column>\n<column ratio=\"37.5\">\n오른쪽\n</column>\n</columns>").includes("md-columns"));
+check("슬래시 신규 블록", ["columns2","bookmark","toc","math","toggle-h1"].every((k) => SLASH_COMMANDS.some((c) => c.key === k)));
+
+check("유튜브 임베드", renderMarkdown('<embed url="https://www.youtube.com/watch?v=abcdefghijk" />').includes("youtube-nocookie.com/embed/abcdefghijk"));
+check("슬래시 액션 삭제", filterSlashCommands("삭제").some((c) => c.action === "delete"));
+check("슬래시 색상", filterSlashCommands("빨강").some((c) => c.action === "color"));
+
+
+// ---- 패리티 2차 ----
+const tableMetaSample = '<!-- table:{"headerRow":false,"headerCol":true,"cells":{"0,1":{"bg":"#ffe9e9","colspan":2},"0,2":{"hidden":true}}} -->\n| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |';
+const tmHtml = renderMarkdown(tableMetaSample);
+check("표 헤더 행 끄기+헤더 열", !tmHtml.includes("<thead>") && tmHtml.includes('<th data-r="1" data-c="0"'));
+check("표 셀 색상+병합", tmHtml.includes("background-color:#ffe9e9") && tmHtml.includes('colspan="2"'));
+check("표 메타 왕복", norm(joinBlocks(parseBlocks(tableMetaSample))) === norm(tableMetaSample));
+check("표 메타 파싱", parseTableMeta('<!-- table:{"headerCol":true} -->').headerCol === true);
+
+const imgHtml = renderMarkdown('<image src="/api/files/1" width="50%" align="right" caption="설명" />');
+check("이미지 크기·정렬·캡션", imgHtml.includes("width:50%") && imgHtml.includes("md-align-right") && imgHtml.includes("<figcaption>설명</figcaption>"));
+check("이미지 블록 왕복", norm(joinBlocks(parseBlocks('<image src="/api/files/1" width="50%" />'))) === '<image src="/api/files/1" width="50%" />');
+check("PDF 인라인 뷰어", renderMarkdown('<pdf src="/api/files/2" title="문서" />').includes('<iframe src="/api/files/2"'));
+check("오디오 재생", renderMarkdown('<audio src="/api/files/3" controls></audio>').includes("<audio"));
+check("날짜 멘션 칩", renderMarkdown("오늘은 <date start=\"2026-12-20\"/>").includes('md-date-mention" data-date="2026-12-20"'));
+check("페이지 링크", renderMarkdown("[메모](#note/12)").includes('data-note-link="12"'));
+check("수식 data-tex", renderMarkdown("$$\nx^2\n$$").includes('data-tex="x^2"'));
+check("인라인 수식 data-tex", renderMarkdown("값 $a+b$ 끝").includes('md-math-inline" data-tex="a+b"'));
+check("Mermaid 블록", renderMarkdown("```mermaid\nflowchart TD\n A-->B\n```").includes("md-mermaid"));
+check("a. 목록", renderMarkdown("a. 하나\nb. 둘").includes('data-marker="b."'));
+check("i. 목록", renderMarkdown("i. 하나\nii. 둘").includes('data-marker="ii."'));
+check("마커 증가", nextMarker("b.") === "c." && nextMarker("ii.") === "iii." && nextMarker("9)") === "10)");
+check("동기화 블록 렌더", renderMarkdown('<sync-block id="sync-1">\n공통 내용\n</sync-block>').includes('data-sync-id="sync-1"'));
+check("동기화 블록 왕복", norm(joinBlocks(parseBlocks('<sync-block id="sync-1">\n공통 내용\n</sync-block>'))) === '<sync-block id="sync-1">\n공통 내용\n</sync-block>');
+check("템플릿 버튼 렌더", renderMarkdown('<template-button label="양식">\n내용\n</template-button>').includes("md-template-btn"));
+check("4·5열 슬래시", ["columns4", "columns5", "sync-block", "template-button", "mermaid", "alpha-list", "roman-list"]
+  .every((k) => SLASH_COMMANDS.some((c) => c.key === k)));
+check("블록 앵커 안정성", blockAnchorId("같은 제목") === blockAnchorId("같은 제목")
+  && blockAnchorId("같은 제목", 1) !== blockAnchorId("같은 제목", 0));
+
+// 임베드 허용 목록
+check("임베드 X", embedSrc("https://x.com/a/status/123") === "https://platform.twitter.com/embed/Tweet.html?id=123");
+check("임베드 인스타", embedSrc("https://www.instagram.com/p/ABC/") === "https://www.instagram.com/p/ABC/embed/");
+check("임베드 지도", (embedSrc("https://www.google.com/maps?q=서울") || "").includes("output=embed"));
+check("임베드 피그마", (embedSrc("https://www.figma.com/file/abc") || "").startsWith("https://www.figma.com/embed"));
+check("임베드 코드펜", embedSrc("https://codepen.io/user/pen/AbC") === "https://codepen.io/user/embed/AbC?default-tab=result");
+check("임베드 스포티파이", embedSrc("https://open.spotify.com/track/abc") === "https://open.spotify.com/embed/track/abc");
+check("임의 URL 임베드 차단", embedSrc("https://evil.example/embed") === null
+  && renderMarkdown("https://evil.example/embed").includes("md-bookmark"));
+check("URL 문단 임베드", renderMarkdown("https://open.spotify.com/track/abc").includes("open.spotify.com/embed/track/abc"));
+
+finish();

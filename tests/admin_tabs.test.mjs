@@ -1,0 +1,60 @@
+// 관리 페이지 섹션 탭 + 긴 목록 접기 검증 (UI_RULES 통일 패턴)
+// 실행: node tests/admin_tabs.test.mjs
+import { readFileSync } from "node:fs";
+import { createChecker } from "./helpers/test_env.mjs";
+import { skeletonHtml } from "../public/js/ui.js";
+
+const { check, finish } = createChecker();
+const admin = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
+const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+const components = readFileSync(new URL("../public/js/components.js", import.meta.url), "utf8");
+
+// 섹션 탭: 기존 segTabs 컴포넌트 재사용, 5개 섹션
+check("segTabs 재사용 + 섹션 5개",
+  admin.includes("segTabs(ADMIN_TABS") &&
+  ["현황", "데이터", "보안", "변경기록", "레지스트리"].every((l) => admin.includes(`label: "${l}"`)));
+check("패널 5개 data-admin-panel",
+  ["status", "data", "security", "history", "registry"]
+    .every((id) => admin.includes(`panel("${id}"`)));
+check("카드 배치: 현황=요청·한도·헬스·에러 / 데이터=메뉴·용량 / 보안=백업·단축어",
+  admin.indexOf('panel("status"') < admin.indexOf("${quotaHtml}") &&
+  admin.indexOf("${quotaHtml}") < admin.indexOf('panel("data"') &&
+  admin.indexOf('panel("data"') < admin.indexOf("${storageCardHtml()}") &&
+  admin.indexOf("${storageCardHtml()}") < admin.indexOf('panel("security"') &&
+  admin.indexOf('panel("security"') < admin.indexOf("${securityCardHtml()}") &&
+  admin.indexOf("${shortcutCardHtml()}") < admin.indexOf('panel("history"') &&
+  admin.indexOf("${historyCardHtml()}") < admin.indexOf('panel("registry"'));
+
+// URL 쿼리 상태 유지 + 뒤로가기(navigateTo push, popstate는 app.js가 재렌더)
+check("?tab= 쿼리 읽기/쓰기",
+  admin.includes('new URLSearchParams(location.search).get("tab")') &&
+  admin.includes("navigateTo(") && admin.includes("`/admin?tab=${id}`"));
+check("잘못된 tab 값은 현황으로 폴백",
+  admin.includes('ADMIN_TABS.some((x) => x.id === t) ? t : "status"'));
+
+// 긴 목록 접기: 기본 5건
+check("접기 기본 5건 + 펼치기 버튼",
+  admin.includes("const FOLD_SHOWN = 5") &&
+  admin.includes('foldBtnHtml("hist"') && admin.includes('foldBtnHtml("registry"') &&
+  admin.includes('foldBtnHtml("files"') &&
+  css.includes(".fold-list.folded > .event-item:nth-child(n+6)"));
+check("접힌 상태에서는 변경 기록 페이저 숨김",
+  admin.includes("!foldState.hist && histState.items.length > FOLD_SHOWN"));
+
+// 모바일 탭 줄: 가로 스크롤 + 끝 페이드 힌트, 터치 타깃 40px
+check("탭 줄 가로 스크롤+페이드 힌트",
+  css.includes(".admin-tabs-wrap") && css.includes("overflow-x: auto") &&
+  css.includes(".admin-tabs-wrap.fade-r") && css.includes(".admin-tabs-wrap.fade-l") &&
+  admin.includes('classList.toggle("fade-r"'));
+check("모바일 탭 터치 타깃 40px",
+  css.includes(".admin-tabs button { min-height: 40px;"));
+
+// segTabs mini 옵션 (기존 호출은 기본 mini 유지)
+check("segTabs mini 옵션", components.includes("mini = true"));
+
+// 스켈레톤이 새 배치(현황 탭)와 동일
+const skel = skeletonHtml("admin");
+check("스켈레톤: seg 자리 + 현황 카드 배치",
+  skel.includes("skel-seg") && skel.includes("grid-4"));
+
+finish();

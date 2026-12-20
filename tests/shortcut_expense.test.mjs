@@ -1,0 +1,153 @@
+// 아이폰 단축어 전용 지출 추가: 제한 토큰 발급/폐기 + 문자 파싱 + 격리 검증
+// 실행: node tests/shortcut_expense.test.mjs
+import { createHmac, createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import worker from "../public/_worker.js";
+import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
+
+const { check, finish } = createChecker();
+const sqlite = createTestDb();
+const env = createEnv(sqlite);
+const payload = `v1.${Date.now() + 30 * 86400000}`;
+const sig = createHmac("sha256", "test-secret").update(payload).digest("base64url");
+const cookie = `kdj_session=${payload}.${sig}`;
+
+async function call(method, path, { body, headers = {}, raw } = {}) {
+  const res = await worker.fetch(new Request(HOST + path, {
+    method,
+    headers: { "content-type": "application/json", ...headers },
+    body: raw !== undefined ? raw : body ? JSON.stringify(body) : undefined,
+  }), env, {});
+  let data = null;
+  try { data = await res.clone().json(); } catch {}
+  return { status: res.status, data };
+}
+const session = { cookie };
+const apiToken = { authorization: "Bearer test-token" };
+
+// 토큰 관리: 세션 전용
+let r = await call("GET", "/api/admin/shortcut-token");
+check("비로그인 토큰 조회 401", r.status === 401);
+r = await call("POST", "/api/admin/shortcut-token", { body: {}, headers: apiToken });
+check("API 토큰으로 발급 불가 403", r.status === 403, String(r.status));
+r = await call("GET", "/api/admin/shortcut-token", { headers: session });
+check("미발급 상태", r.status === 200 && r.data.exists === false);
+r = await call("POST", "/api/admin/shortcut-token", { body: {}, headers: session });
+check("발급 200 + 토큰 형식", r.status === 200 && /^kdj_sc_[A-Za-z0-9_-]{40,}$/.test(r.data.token || ""));
+const token = r.data.token;
+const auth = { authorization: `Bearer ${token}` };
+
+// DB에는 해시만, 원문 없음
+const row = sqlite.prepare("SELECT token_hash FROM shortcut_tokens WHERE user_id = 1").get();
+check("해시만 저장", row.token_hash === createHash("sha256").update(token).digest("hex"));
+check("원문 미저장", !JSON.stringify(row).includes(token));
+r = await call("GET", "/api/admin/shortcut-token", { headers: session });
+check("발급 상태 조회에 토큰 없음", r.data.exists === true && !JSON.stringify(r.data).includes(token));
+
+// 단축어 엔드포인트 인증
+const sms = "신한카드(5831)승인 김*진 6,150원(일시불)12/18 19:06 지에스(GS)25 누적495,639원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: sms } });
+check("토큰 없으면 401", r.status === 401);
+r = await call("POST", "/api/shortcut/expense", {
+  body: { text: sms }, headers: { authorization: "Bearer wrong-token" },
+});
+check("틀린 토큰 401", r.status === 401);
+r = await call("POST", "/api/shortcut/expense", { body: { text: sms }, headers: apiToken });
+check("기존 API 토큰으로는 불가 401", r.status === 401);
+
+// 문자 원문 파싱 → 지출 생성
+r = await call("POST", "/api/shortcut/expense", { body: { text: sms }, headers: auth });
+check("문자 파싱 생성", r.status === 200 && r.data.ok && r.data.amount === 6150, JSON.stringify(r.data));
+let exp = sqlite.prepare("SELECT * FROM expenses ORDER BY id DESC LIMIT 1").get();
+check("행 내용", exp.name === "지에스(GS)25" && exp.amount === 6150 && exp.actual === 6150 &&
+  exp.method === "신용카드" && exp.category === "기타" &&
+  exp.paid_at.endsWith("-12-18T19:06") && exp.card_discount === 0 && exp.prime === 0,
+  JSON.stringify(exp));
+
+// 중복 방지
+r = await call("POST", "/api/shortcut/expense", { body: { text: sms }, headers: auth });
+check("같은 문자 재전송 중복 스킵", r.status === 200 && r.data.duplicate === true);
+check("행 수 유지", sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === 1);
+
+// text/plain 원문 + 체크카드 → 계좌이체
+r = await call("POST", "/api/shortcut/expense", {
+  raw: "체크승인 3,000원 12/19 08:30 스타벅스 누적10,000원",
+  headers: { ...auth, "content-type": "text/plain" },
+});
+exp = sqlite.prepare("SELECT * FROM expenses ORDER BY id DESC LIMIT 1").get();
+check("text/plain + 체크카드 계좌이체", r.status === 200 && exp.method === "계좌이체" &&
+  exp.category === "커피전문점", JSON.stringify(exp));
+
+// 가승인·취소 스킵
+r = await call("POST", "/api/shortcut/expense", {
+  body: { text: "신한카드 승인 5,600원 12/19 09:00 카카오T 택시 가승인" }, headers: auth,
+});
+check("가승인 스킵", r.status === 200 && r.data.skipped === "가승인");
+r = await call("POST", "/api/shortcut/expense", {
+  body: { text: "신한카드 승인취소 5,600원 12/19 09:05 카카오T" }, headers: auth,
+});
+check("취소 스킵", r.status === 200 && r.data.skipped === "취소");
+
+// 택시 실결제 actual 0
+r = await call("POST", "/api/shortcut/expense", {
+  body: { text: "신한카드 승인 7,200원 12/19 09:10 카카오T 택시 누적20,000원" }, headers: auth,
+});
+exp = sqlite.prepare("SELECT * FROM expenses ORDER BY id DESC LIMIT 1").get();
+check("택시 실결제 실지출 0", r.status === 200 && exp.actual === 0 && exp.category === "교통");
+
+// 구조화 필드
+r = await call("POST", "/api/shortcut/expense", {
+  body: { name: "동네빵집", amount: 4500, paid_at: "2026-12-19T12:00", method: "현금" },
+  headers: auth,
+});
+exp = sqlite.prepare("SELECT * FROM expenses ORDER BY id DESC LIMIT 1").get();
+check("구조화 필드 생성", r.status === 200 && exp.name === "동네빵집" && exp.method === "현금" &&
+  exp.category === "베이커리");
+
+// 파싱 실패 422, 원문 미포함
+r = await call("POST", "/api/shortcut/expense", { body: { text: "그냥 잡담" }, headers: auth });
+check("파싱 실패 422", r.status === 422 && !JSON.stringify(r.data).includes("잡담"));
+
+// 격리: 단축어 토큰으로 다른 API 접근 불가
+r = await call("GET", "/api/expenses", { headers: auth });
+check("단축어 토큰으로 지출 조회 불가 401", r.status === 401);
+r = await call("POST", "/api/expenses", { body: { name: "x", amount: 1 }, headers: auth });
+check("단축어 토큰으로 일반 지출 API 불가 401", r.status === 401);
+r = await call("GET", "/api/admin/shortcut-token", { headers: auth });
+check("단축어 토큰으로 관리 API 불가 401", r.status === 401);
+r = await call("GET", "/api/shortcut/expense", { headers: auth });
+check("GET 단축어 엔드포인트 불가", r.status === 401 || r.status === 404);
+
+// last_used_at 기록
+r = await call("GET", "/api/admin/shortcut-token", { headers: session });
+check("마지막 사용 기록", !!r.data.last_used_at);
+
+// 재발급하면 이전 토큰 무효
+r = await call("POST", "/api/admin/shortcut-token", { body: {}, headers: session });
+const token2 = r.data.token;
+check("재발급 새 토큰", token2 && token2 !== token);
+r = await call("POST", "/api/shortcut/expense", {
+  body: { text: "신한카드 승인 1,000원 12/19 10:00 편의점" }, headers: auth,
+});
+check("이전 토큰 무효 401", r.status === 401);
+
+// 폐기하면 새 토큰도 무효
+r = await call("DELETE", "/api/admin/shortcut-token", { headers: session });
+check("폐기 200", r.status === 200 && r.data.changes === 1);
+r = await call("POST", "/api/shortcut/expense", {
+  body: { text: "신한카드 승인 1,000원 12/19 10:00 편의점" },
+  headers: { authorization: `Bearer ${token2}` },
+});
+check("폐기 후 401", r.status === 401);
+
+// 변경 기록에 토큰·해시 없음
+const hist = sqlite.prepare("SELECT summary, before_json, after_json FROM history").all();
+check("기록에 토큰 없음", !JSON.stringify(hist).includes(token) &&
+  !JSON.stringify(hist).includes(createHash("sha256").update(token).digest("hex")));
+
+// 관리 화면 카드 + 복사 버튼 정적 확인
+const admin = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
+check("관리 카드·복사 버튼", admin.includes("단축어 토큰") &&
+  admin.includes("shortcut-copy") && admin.includes("한 번만 표시"));
+
+finish();
