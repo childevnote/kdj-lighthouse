@@ -2937,8 +2937,10 @@ function parsePhotoExpenseOcr(text) {
       // 음수만 지출. 양수는 입금 또는 취소선 원금액이라 제외.
       if (am[1] === "-" && day && candidate && !/내\s*계좌|계좌\s*이체/.test(candidate)) {
         const name = candidate.split("|")[0].trim();
-        const method = /포인트\s*사용/.test(candidate) ? "포인트"
-          : pendingMethod || "신용카드";
+        // 결제수단 라벨 우선: 카드 라벨=신용카드, 은행 라벨=계좌이체(계좌결제).
+        // 라벨 없이 포인트 사용 표기만 있으면 포인트.
+        const method = pendingMethod
+          || (/포인트\s*사용/.test(candidate) ? "포인트" : "신용카드");
         items.push({
           name, amount: Number(am[2].replace(/,/g, "")),
           method: name.includes("비바리퍼블리카") ? "토스페이" : method,
