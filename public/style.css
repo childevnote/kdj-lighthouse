@@ -153,9 +153,12 @@ a { color: inherit; }
   html.sidebar-collapsed .nav-num,
   html.sidebar-collapsed #theme-toggle span,
   html.sidebar-collapsed #sidebar-toggle span { display: none; }
+  html.sidebar-collapsed .nav { gap: var(--sp-2); }
   html.sidebar-collapsed .nav button {
     justify-content: center; padding-left: 0; padding-right: 0; font-size: 0; gap: 0;
   }
+  html.sidebar-collapsed .nav button svg,
+  html.sidebar-collapsed .sidebar-foot .ghost-btn svg { width: 20px; height: 20px; }
   html.sidebar-collapsed .sidebar-foot .ghost-btn { justify-content: center; padding-left: 0; padding-right: 0; }
   html.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
 }

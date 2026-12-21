@@ -21,6 +21,10 @@ check("접힘 시 라벨·번호 숨김",
   css.includes("html.sidebar-collapsed .nav-label") &&
   css.includes("html.sidebar-collapsed .nav-num") &&
   css.includes("html.sidebar-collapsed .brand-name"));
+check("접힌 상태 아이콘 간격 8px·아이콘 20px",
+  css.includes("html.sidebar-collapsed .nav { gap: var(--sp-2); }") &&
+  css.includes("html.sidebar-collapsed .nav button svg") &&
+  css.includes("width: 20px; height: 20px"));
 check("핸들 기본 숨김 (모바일 무영향)",
   css.includes(".sidebar-resizer { display: none; }"));
 check("버튼 토글 + 상태 저장",
