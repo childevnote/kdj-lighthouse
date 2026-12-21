@@ -374,5 +374,31 @@ check("토스 열 단위 행 내용(맨 아래 포함·금액 안 밀림)", rows
 r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumn }, headers: auth3 });
 check("토스 열 단위 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 6,
   JSON.stringify(r.data));
+check("토스 진단 패턴(값·이름 없음)", r.data.diag && r.data.diag.mode === "column" &&
+  /^[DL aAtMn]+$/.test(r.data.diag.pattern.replace(/ /g, "")) &&
+  !r.data.diag.pattern.includes("열"), JSON.stringify(r.data.diag));
+
+// 안전 모드: 열 단위인데 항목 수와 금액 수가 안 맞으면 전부 기록하지 않음
+const tossColumnMismatch = "12월 전체 카드 " +
+  "18일 금요일 안전식당 Toss One 안전카페 Toss One 안전마트 가짜은행 " +
+  "-6,500원 -5,600원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnMismatch }, headers: auth3 });
+check("토스 열 단위 수 불일치 안전 모드 전부 제외", r.status === 422 &&
+  r.data.created === 0 && r.data.diag && /count_mismatch/.test(r.data.diag.uncertain || ""),
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name LIKE '안전%'").all();
+check("안전 모드 기록 없음", rows.length === 0, JSON.stringify(rows));
+
+// 안전 모드: 교대 순서인데 라벨 뒤에 다른 이름이 이어지면 그 건 제외
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "12월", "17일 목요일",
+  "밀림식당", "Toss One", "밀림카페", "-4,400원",
+  "정상식당", "Toss One", "-3,300원",
+].join("\n") } });
+check("토스 라벨 뒤 이름 밀림 건 제외", r.status === 200 && r.data.created === 1 &&
+  r.data.skipped >= 1, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name FROM expenses WHERE name LIKE '밀림%' OR name = '정상식당'").all();
+check("밀림 건 기록 없음·정상 건만", rows.length === 1 && rows[0].name === "정상식당",
+  JSON.stringify(rows));
 
 finish();

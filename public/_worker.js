@@ -3134,6 +3134,24 @@ function parsePhotoExpenseOcr(text) {
     .replace(/[·•]/g, " ")
     .replace(/\s+/g, " ").trim();
   const labelRe = /(Toss\s*One|토스원|내\s*\S+\s*계좌|(?:토스뱅크\s*)?체크카드|\S+은행)/gi;
+  // 진단: 토큰 유형 순서 패턴만 기록한다 (원문·값·이름 없음).
+  // D=날짜구분 L=결제수단라벨 a=음수금액 A=양수금액 t=시간 M=월헤더 n=기타텍스트
+  const diagTokens = [];
+  {
+    const tokRe = /(\d{1,2}\s*일\s*[월화수목금토일]요일)|(Toss\s*One|토스원|내\s*\S+\s*계좌|(?:토스뱅크\s*)?체크카드|\S+은행)|([-−–—])\s*(?:\d{1,3}(?:,\d{3})+|\d+)\s*원|(?:\d{1,3}(?:,\d{3})+|\d+)\s*원|(?<!\d)\d{1,2}:\d{2}(?!\d)|(\d{1,2}\s*월(?!\s*요일))|([가-힣A-Za-z][가-힣A-Za-z0-9()]*)/gi;
+    for (const m of flat.matchAll(tokRe)) {
+      diagTokens.push(m[1] ? "D" : m[2] ? "L" : m[3] ? "a"
+        : /원/.test(m[0]) ? "A" : m[4] ? "M" : m[5] ? "n" : "t");
+    }
+  }
+  const tossDiag = (mode, uncertain = null) => ({
+    mode, uncertain,
+    dates: diagTokens.filter((x) => x === "D").length,
+    labels: diagTokens.filter((x) => x === "L").length,
+    neg_amounts: diagTokens.filter((x) => x === "a").length,
+    pos_amounts: diagTokens.filter((x) => x === "A").length,
+    pattern: diagTokens.join("").slice(0, 400),
+  });
   const methodOf = (chunk, name) => /Toss\s*One|토스원/i.test(chunk) ? "신용카드"
     : /체크카드/.test(chunk) ? "계좌이체"
     : /내\s*\S*\s*계좌/.test(chunk) ? "계좌이체"
@@ -3223,6 +3241,13 @@ function parsePhotoExpenseOcr(text) {
         }
       }
     }
+    // 안전 모드: 항목 수와 금액 수가 정확히 맞지 않으면 배정이 밀린 것으로 보고
+    // 전부 기록하지 않는다. 잘못된 행 생성보다 누락이 낫다.
+    if (usable.length !== entries.length) {
+      skipped += entries.length;
+      return { format: "toss", items, skipped,
+        diag: tossDiag("column", `count_mismatch entries=${entries.length} amounts=${usable.length}`) };
+    }
     entries.forEach((e, i) => {
       const a = usable[i];
       if (!a) { skipped++; return; } // 금액이 잘린 항목
@@ -3234,7 +3259,7 @@ function parsePhotoExpenseOcr(text) {
       }
       pushToss(e.day, e.chunk.replace(/캐시백|적립금/g, " "), a.value);
     });
-    return { format: "toss", items, skipped };
+    return { format: "toss", items, skipped, diag: tossDiag("column") };
   }
 
   for (const sec of sections) {
@@ -3248,10 +3273,17 @@ function parsePhotoExpenseOcr(text) {
       if (!am[1]) continue; // 양수: 입금 또는 취소선 원금액
       if (/내\s*계좌\s*이체/.test(chunk)) { skipped++; continue; } // 자기 계좌 간 이체
       if (/캐시백|적립금|포인트\s*적립/.test(chunk)) { skipped++; continue; } // 부가 금액 줄
+      // 안전 모드: 라벨 뒤에 다른 이름 텍스트가 이어지면 열 단위 밀림으로 보고
+      // 이 건은 기록하지 않는다 (이름 합침·금액 밀림 방지).
+      const lm = chunk.match(new RegExp(labelRe.source, "i"));
+      if (lm) {
+        const trailing = cleanChunk(chunk.slice(lm.index + lm[0].length));
+        if (trailing && /[가-힣A-Za-z]/.test(trailing)) { skipped++; continue; }
+      }
       pushToss(sec.day, chunk, amtVal(am[2]));
     }
   }
-  return { format: "toss", items, skipped };
+  return { format: "toss", items, skipped, diag: tossDiag("interleaved") };
 }
 
 // 단축어 토큰 검증. 실패하면 응답 객체, 성공하면 null.
@@ -3363,7 +3395,7 @@ function ensureExpenseSource(db) {
 //   가맹점명을 덮지 않는다 (KB 행의 상대 이름이 페이명인 경우 등).
 // 이름·시간 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
 const GENERIC_EXPENSE_NAMES = /^(토스페이|카카오페이|네이버페이|페이코|페이스페이|비바리퍼블리카|신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드)$/;
-async function handlePhotoExpenses(db, items, format, skipped = 0) {
+async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) {
   let created = 0, duplicate = 0, renamed = 0;
   const consumed = new Set();
   for (const item of items) {
@@ -3422,10 +3454,13 @@ async function handlePhotoExpenses(db, items, format, skipped = 0) {
   await recordHistory(db, {
     actor: "단축어", entity: "shortcut-expense", entityId: null,
     menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
-    summary: `사진 지출 기록 ${created}건 · 중복 ${duplicate}건 (이름 교체 ${renamed}건 · 제외 ${skipped}건)`,
+    summary: `사진 지출 기록 ${created}건 · 중복 ${duplicate}건 (이름 교체 ${renamed}건 · 제외 ${skipped}건)` +
+      (diag ? ` · 모드 ${diag.mode}${diag.uncertain ? ` · 불확실 ${diag.uncertain}` : ""}` +
+        ` · 날짜 ${diag.dates} · 라벨 ${diag.labels} · 음수 ${diag.neg_amounts} · 양수 ${diag.pos_amounts}` +
+        ` · 패턴 ${diag.pattern}` : ""),
     before: null, after: null,
   }).catch(() => {});
-  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, skipped, total: items.length });
+  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, skipped, total: items.length, diag });
 }
 
 async function handleShortcutExpense(request, env, db) {
@@ -3485,13 +3520,26 @@ async function handleShortcutExpense(request, env, db) {
     // 사진 OCR(카드이용내역/토스 내역 화면)이면 건별로 나눠 기록한다.
     const photo = parsePhotoExpenseOcr(text.slice(0, 20000));
     if (photo.items.length) {
-      return handlePhotoExpenses(db, photo.items, photo.format, photo.skipped || 0);
+      return handlePhotoExpenses(db, photo.items, photo.format, photo.skipped || 0, photo.diag || null);
     }
     if (photo.format) {
       // 사진 화면으로 인식됐지만 한 건도 못 나눈 경우: 문자 파서로 떨어져
       // 전체가 한 행으로 합쳐지는 사고를 막고 진단 정보를 돌려준다.
+      // 안전 모드로 전부 제외된 경우도 토큰 패턴을 변경 기록에 남긴다.
+      if (photo.diag) {
+        await recordHistory(db, {
+          actor: "단축어", entity: "shortcut-expense", entityId: null,
+          menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
+          summary: `사진 지출 기록 0건 · 제외 ${photo.skipped || 0}건` +
+            ` · 모드 ${photo.diag.mode}${photo.diag.uncertain ? ` · 불확실 ${photo.diag.uncertain}` : ""}` +
+            ` · 날짜 ${photo.diag.dates} · 라벨 ${photo.diag.labels}` +
+            ` · 음수 ${photo.diag.neg_amounts} · 양수 ${photo.diag.pos_amounts}` +
+            ` · 패턴 ${photo.diag.pattern}`,
+          before: null, after: null,
+        }).catch(() => {});
+      }
       return json({ ok: false, format: photo.format, parsed: 0, created: 0,
-        duplicate: 0, renamed: 0, skipped: photo.skipped || 0,
+        duplicate: 0, renamed: 0, skipped: photo.skipped || 0, diag: photo.diag || null,
         error: "사진에서 지출 건을 나누지 못했습니다." }, 422);
     }
     const r = parseExpenseSms(text.slice(0, 2000));
