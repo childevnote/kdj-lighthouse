@@ -3893,6 +3893,25 @@ async function applyBenefitItems(db, items) {
   let applied = 0, skipped = 0, unmatched = 0, dateFallback = 0;
   const unmatchedReasons = { no_row_same_day: 0, merchant_mismatch: 0 };
   const seen = new Set();
+  // 필드 재조정: 원장 합계와 기존 값 중 큰 쪽 (수동으로 올린 값은 내리지
+  // 않고, 수동으로 0으로 되돌린 값은 원장 합계로 복원한다). 지출 금액 캡.
+  const reconcile = async (row, kind) => {
+    const sumRow = await db.prepare(
+      "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
+    ).bind(USER_ID, row.id, kind).first();
+    const field = kind === "discount" ? "card_discount" : "prime";
+    const cap = Number(row.amount) > 0 ? Number(row.amount) : Infinity;
+    const next = Math.min(cap, Math.max(Number(row[field]) || 0, Number(sumRow?.s) || 0));
+    if (next === (Number(row[field]) || 0)) return false;
+    await db.prepare(
+      `UPDATE expenses SET ${field} = ? WHERE user_id = ? AND id = ?`
+    ).bind(next, USER_ID, row.id).run();
+    // 행 단위 변경 기록: 다른 지출 수정과 같은 스냅샷 정책으로 남겨
+    // 어떤 행이 바뀌었는지 확인·되돌리기가 되게 한다 (주체=단축어).
+    const after = await fetchRowById(db, "expenses", row.id);
+    if (after) await recordRowChange(db, "단축어", "expenses", row, after).catch(() => {});
+    return true;
+  };
   for (const item of items) {
     const hash = await sha256Hex(
       [item.date, normalizeMerchant(item.merchant), item.amount, item.kind,
@@ -3900,9 +3919,17 @@ async function applyBenefitItems(db, items) {
     if (seen.has(hash)) { skipped++; continue; }
     seen.add(hash);
     const dup = await db.prepare(
-      "SELECT line_hash FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
+      "SELECT expense_id, kind FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
     ).bind(USER_ID, hash).first();
-    if (dup) { skipped++; continue; }
+    if (dup) {
+      // 중복 라인이어도 매칭 행 필드를 원장 합계 기준으로 재조정한다.
+      // 혜택 값을 수동으로 0으로 되돌린 뒤 같은 사진을 재전송하면 복원된다.
+      // (의도적으로 0으로 둔 경우와 구분할 수 없어, 재전송하면 항상 복원된다.)
+      const row = await fetchRowById(db, "expenses", dup.expense_id);
+      if (row && await reconcile(row, dup.kind)) applied++;
+      else skipped++;
+      continue;
+    }
     // 매칭: 날짜(일) + 가맹점 일치. 정확 일치 > 핵심 이름 일치
     // (구분자 뒤 부가 표기 제거) > 부분 일치 순으로 우선하고,
     // 같은 가맹점·같은 날 행이 여럿이면 가장 먼저 기록된 행에 합산한다.
@@ -3946,21 +3973,7 @@ async function applyBenefitItems(db, items) {
       `INSERT INTO shortcut_benefit_lines (user_id, line_hash, expense_id, kind, amount, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`
     ).bind(USER_ID, hash, row.id, item.kind, item.amount, new Date().toISOString()).run();
-    const sumRow = await db.prepare(
-      "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
-    ).bind(USER_ID, row.id, item.kind).first();
-    const field = item.kind === "discount" ? "card_discount" : "prime";
-    const cap = Number(row.amount) > 0 ? Number(row.amount) : Infinity;
-    const next = Math.min(cap, Math.max(Number(row[field]) || 0, Number(sumRow?.s) || 0));
-    if (next !== (Number(row[field]) || 0)) {
-      await db.prepare(
-        `UPDATE expenses SET ${field} = ? WHERE user_id = ? AND id = ?`
-      ).bind(next, USER_ID, row.id).run();
-      // 행 단위 변경 기록: 다른 지출 수정과 같은 스냅샷 정책으로 남겨
-      // 어떤 행이 바뀌었는지 확인·되돌리기가 되게 한다 (주체=단축어).
-      const after = await fetchRowById(db, "expenses", row.id);
-      if (after) await recordRowChange(db, "단축어", "expenses", row, after).catch(() => {});
-    }
+    await reconcile(row, item.kind);
     applied++;
   }
   // 요약 기록은 개수만 남긴다 (행 단위 기록은 위 recordRowChange)

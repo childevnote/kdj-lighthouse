@@ -326,4 +326,22 @@ check("진단 패턴에 값·가맹점 없음", typeof r.data.diag?.pattern === 
   !/[가-힣0-9]/.test(r.data.diag.pattern) &&
   r.data.diag.titles === 5, JSON.stringify(r.data.diag));
 
+// 수동으로 혜택을 0으로 되돌린 뒤 같은 사진 재전송하면 원장 합계로 복원
+sqlite.prepare("UPDATE expenses SET prime = 0 WHERE name = '가상냉면'").run();
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일", "가상냉면", "토스프라임 캐시백", "440원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상냉면'").all();
+check("수동 0 후 재전송 복원", r.status === 200 && r.data.applied === 1 &&
+  rows[0].prime === 440, JSON.stringify(r.data));
+
+// 수동으로 원장 합계보다 올린 값은 재전송해도 내리지 않는다
+sqlite.prepare("UPDATE expenses SET prime = 900 WHERE name = '가상냉면'").run();
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일", "가상냉면", "토스프라임 캐시백", "440원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상냉면'").all();
+check("수동 상향 값 재전송 유지", r.status === 200 && r.data.applied === 0 &&
+  r.data.skipped === 1 && rows[0].prime === 900, JSON.stringify(r.data));
+
 finish();
