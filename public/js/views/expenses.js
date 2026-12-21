@@ -5,7 +5,7 @@ import {
   updateSettingsCache,
   includesCI, bindSearchInput, PAGE_SIZE, pagerHtml, bindPager,
   pageFromUrl, setPageUrl, clampPage, pageSlice, listCountHtml,
-  friendlyErrorMessage, expenseNet,
+  friendlyErrorMessage, expenseNet, showView, getCurrentView,
 } from "../core.js";
 import {
   card, statCard, lineChart, mountLineCharts, donutChart, barChart,
@@ -33,6 +33,14 @@ const expMonthOf = (e) => String(e.paid_at || "").slice(0, 7);
 let expenseMonth = null;
 let expenseQuery = "";
 let expensePage = null; // null이면 URL에서 읽음
+let pendingExpenseId = null; // 전역 검색에서 넘어온 지출 건 (해당 월·페이지로 이동해 강조)
+
+// 전역 검색 지출 결과 클릭: 지출 화면 해당 건으로 이동
+export async function openExpenseById(id) {
+  pendingExpenseId = Number(id);
+  if (getCurrentView() !== "expenses") await showView("expenses");
+  else await renderExpenses();
+}
 
 export async function renderExpenses() {
   const el = $("#view-expenses");
@@ -49,6 +57,12 @@ export async function renderExpenses() {
     monthlyTotals.set(m, (monthlyTotals.get(m) || 0) + expenseNet(e));
   }
   const months = [...monthlyTotals.keys()].sort();
+  const pendingItem = pendingExpenseId != null
+    ? all.find((e) => e.id === pendingExpenseId) : null;
+  if (pendingItem) {
+    expenseMonth = expMonthOf(pendingItem) || expenseMonth;
+    expenseQuery = "";
+  }
   if (!expenseMonth || !months.includes(expenseMonth)) {
     const cur = todayIso().slice(0, 7);
     expenseMonth = months.includes(cur) ? cur : (months[months.length - 1] || cur);
@@ -57,6 +71,13 @@ export async function renderExpenses() {
   const rows = all
     .filter((e) => expMonthOf(e) === expenseMonth)
     .sort((a, b) => (String(a.paid_at) < String(b.paid_at) ? -1 : 1));
+  if (pendingItem) {
+    const idxAsc = rows.findIndex((e) => e.id === pendingItem.id);
+    if (idxAsc >= 0) {
+      expensePage = Math.floor((rows.length - 1 - idxAsc) / PAGE_SIZE) + 1;
+      setPageUrl(expensePage);
+    }
+  }
 
   let cumNet = 0;
   let cumSpend = 0;
@@ -224,7 +245,7 @@ export async function renderExpenses() {
     let list, lastHead, title;
     if (q) {
       list = all
-        .filter((e) => [e.name, e.category, e.method, e.io, e.paid_at, e.source].some((v) => includesCI(v, q)))
+        .filter((e) => [e.name, e.name_aliases, e.category, e.method, e.io, e.paid_at, e.source].some((v) => includesCI(v, q)))
         .sort((a, b) => (String(b.paid_at) < String(a.paid_at) ? -1 : 1));
       lastHead = "월";
       title = "검색 결과 · 전체 기간";
@@ -259,6 +280,14 @@ export async function renderExpenses() {
       }));
   };
   paintExpTable();
+  if (pendingExpenseId != null) {
+    const row = $(`[data-expense="${pendingExpenseId}"]`, el);
+    pendingExpenseId = null;
+    if (row) {
+      row.classList.add("row-flash");
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
   bindSearchInput($("#exp-q", el), (q) => {
     expenseQuery = q; expensePage = 1; setPageUrl(1); paintExpTable();
   });

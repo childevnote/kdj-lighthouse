@@ -4692,22 +4692,57 @@ async function handleGlobalSearch(request, db, url) {
   if (!sq) return json({ results: [], total: 0, page: 1, per_page: 30 });
   const pat = likePat(sq);
   const pg = pageParams(url, 30, 100);
+  await ensureExpenseSource(db); // name_aliases 컬럼 보장 후 별칭 검색
   const [rows, countRes] = await Promise.all([
     db.prepare(
-      `SELECT id, kind, title, date, meta,
-              ${snippetSql("body")} AS snippet
-       FROM notes WHERE user_id = ?
-         AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-              OR meta LIKE ? ESCAPE '\\')
-       ORDER BY (title LIKE ? ESCAPE '\\') DESC, date DESC, id DESC
+      `SELECT * FROM (
+         SELECT id, kind, title, date, meta,
+                ${snippetSql("body")} AS snippet,
+                'note' AS type, NULL AS amount, NULL AS paid_at,
+                NULL AS category, NULL AS method, NULL AS name_aliases,
+                (title LIKE ? ESCAPE '\\') AS title_match
+         FROM notes WHERE user_id = ?
+           AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
+                OR meta LIKE ? ESCAPE '\\')
+         UNION ALL
+         SELECT id, 'expense' AS kind, name AS title,
+                substr(paid_at, 1, 10) AS date, NULL AS meta,
+                NULL AS snippet, 'expense' AS type, amount, paid_at,
+                category, method, name_aliases,
+                (name LIKE ? ESCAPE '\\') AS title_match
+         FROM expenses WHERE user_id = ?
+           AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')
+       )
+       ORDER BY title_match DESC, date DESC, id DESC
        LIMIT ? OFFSET ?`
-    ).bind(sq, sq, USER_ID, pat, pat, pat, pat, pg.limit, pg.offset).all().then((r) => r.results),
+    ).bind(sq, sq, pat, USER_ID, pat, pat, pat,
+      pat, USER_ID, pat, pat, pg.limit, pg.offset).all().then((r) => r.results),
     db.prepare(
-      `SELECT COUNT(*) AS c FROM notes WHERE user_id = ?
-         AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR meta LIKE ? ESCAPE '\\')`
-    ).bind(USER_ID, pat, pat, pat).first(),
+      `SELECT
+         (SELECT COUNT(*) FROM notes WHERE user_id = ?
+            AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
+                 OR meta LIKE ? ESCAPE '\\'))
+         + (SELECT COUNT(*) FROM expenses WHERE user_id = ?
+              AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')) AS c`
+    ).bind(USER_ID, pat, pat, pat, USER_ID, pat, pat).first(),
   ]);
-  return json({ results: rows, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page });
+  const results = rows.map((r) => {
+    const { name_aliases, title_match, ...rest } = r;
+    if (r.type !== "expense") return rest;
+    let aliases = [];
+    try { aliases = JSON.parse(name_aliases || "[]"); } catch { /* 별칭 파싱 실패 무시 */ }
+    const q = sq.toLowerCase();
+    const aliasHit = !String(r.title || "").toLowerCase().includes(q)
+      ? aliases.find((a) => String(a).toLowerCase().includes(q)) : null;
+    const parts = [
+      aliasHit ? `이전 이름: ${aliasHit}` : "",
+      String(r.paid_at || "").slice(11, 16),
+      r.category || "", r.method || "",
+      r.amount != null ? `${Number(r.amount).toLocaleString("ko-KR")}원` : "",
+    ].filter(Boolean);
+    return { ...rest, snippet: parts.join(" · ") };
+  });
+  return json({ results, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page });
 }
 
 // ---- 자산관리 (assets) ----

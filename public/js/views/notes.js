@@ -47,7 +47,7 @@ async function searchNotesForLink(query) {
         hint: NOTE_CONFIG[n.kind]?.label || n.kind || "" }));
   }
   const d = await api(`/api/search?q=${encodeURIComponent(q)}&per_page=8&page=1`);
-  return (d.results || []).map((n) => ({
+  return (d.results || []).filter((n) => n.type !== "expense").map((n) => ({
     id: n.id, title: n.title, hint: NOTE_CONFIG[n.kind]?.label || n.kind || "",
   }));
 }
@@ -785,8 +785,8 @@ export function initGlobalNotesSearch() {
   const gsResults = $("#search-results");
   let gsSeq = 0;
   const gsItem = (n) => {
-    const label = NOTE_CONFIG[n.kind]?.label || n.kind;
-    return `<button data-gs="${n.id}">
+    const label = n.type === "expense" ? "지출" : (NOTE_CONFIG[n.kind]?.label || n.kind);
+    return `<button data-gs="${n.id}" data-gs-type="${n.type === "expense" ? "expense" : "note"}">
       <span class="sr-main"><span class="sr-title">${esc(n.title)}</span>
       ${n.snippet ? `<span class="sr-snippet">${esc(cleanSnippet(n.snippet))}</span>` : ""}</span>
       <span class="sr-kind">${esc(label)}${n.date ? "<br>" + esc(n.date) : ""}</span>
@@ -799,8 +799,13 @@ export function initGlobalNotesSearch() {
       b.addEventListener("click", async () => {
         gsResults.classList.add("hidden");
         gsInput.value = "";
-        try { await openNoteById(Number(b.dataset.gs)); }
-        catch (err) { showAlert("문서를 열 수 없습니다: " + friendlyErrorMessage(err)); }
+        try {
+          if (b.dataset.gsType === "expense") {
+            const { openExpenseById } = await import("./expenses.js");
+            await openExpenseById(Number(b.dataset.gs));
+          } else await openNoteById(Number(b.dataset.gs));
+        }
+        catch (err) { showAlert("열 수 없습니다: " + friendlyErrorMessage(err)); }
       });
     });
   };

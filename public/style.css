@@ -451,6 +451,8 @@ tbody tr:hover { background: var(--accent); }
 th:first-child, td:first-child { text-align: left; }
 td .cell-sub { color: var(--muted-foreground); font-size: 12.5px; }
 tr.clickable { cursor: pointer; }
+/* 전역 검색에서 넘어온 행 강조 (배경만, 레이아웃 속성 애니메이션 금지) */
+tr.row-flash { background: var(--accent); box-shadow: inset 3px 0 0 var(--foreground); }
 
 /* ---------- 폼 ---------- */
 .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; align-items: center; }

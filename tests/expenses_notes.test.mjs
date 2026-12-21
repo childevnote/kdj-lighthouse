@@ -141,6 +141,26 @@ check("전역 검색 kind 횡단", r.data.results.length === 2
   && new Set(r.data.results.map((n) => n.kind)).size === 2);
 r = await call("GET", "/api/search?q=" + encodeURIComponent("100%_"));
 check("LIKE 와일드카드 이스케이프", r.data.results.length === 1);
+// 전역 검색 지출 건 (이름 + 수정 전 별칭)
+r = await call("POST", "/api/expenses", {
+  name: "새이름상점", paid_at: "2026-12-20T12:30", amount: 12000, actual: 12000,
+  category: "식비", method: "신용카드", io: "지출",
+});
+const searchExpId = r.data.id;
+r = await call("GET", "/api/search?q=" + encodeURIComponent("새이름상점"));
+check("전역 검색 지출 이름", r.data.results.length === 1
+  && r.data.results[0].type === "expense" && r.data.results[0].id === searchExpId
+  && r.data.results[0].date === "2026-12-20"
+  && r.data.results[0].snippet.includes("12,000원"),
+  JSON.stringify(r.data.results));
+sqlite.prepare("UPDATE expenses SET name_aliases = ? WHERE id = ?")
+  .run(JSON.stringify(["옛이름상점"]), searchExpId);
+r = await call("GET", "/api/search?q=" + encodeURIComponent("옛이름상점"));
+check("전역 검색 지출 별칭", r.data.results.length === 1
+  && r.data.results[0].type === "expense" && r.data.results[0].title === "새이름상점"
+  && r.data.results[0].snippet.includes("이전 이름: 옛이름상점"),
+  JSON.stringify(r.data.results));
+r = await call("DELETE", `/api/expenses/${searchExpId}`);
 r = await call("GET", "/api/search?q=");
 check("빈 검색어 빈 결과", r.data.results.length === 0);
 r = await call("GET", "/api/search?q=x", null, false);
