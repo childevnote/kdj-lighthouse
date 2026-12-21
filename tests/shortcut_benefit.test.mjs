@@ -424,4 +424,77 @@ rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상잠금가게'"
 check("잠긴 혜택 재전송 복원 안 함", r.status === 200 && r.data.applied === 0 &&
   rows[0].prime === 123, JSON.stringify({ data: r.data, prime: rows[0].prime }));
 
+
+// 혜택 종류 3종 혼합 화면: 캐시백+적립은 적립 란 합산, 할인은 할인 란
+ins.run("가상혼합가게", "2026-12-12T12:00", 20000, 20000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "이번달 받은 혜택",
+  "총 받은 혜택 9,999원",
+  "가상카드 페이스페이 결제 시, 5% 캐시백 (프로모션) 300원 >",
+  "2026.12.12거래 · 가상혼합가게",
+  "가상카드 페이스페이 17% 할인 1,000원 >",
+  "2026.12.12거래 · 가상혼합가게",
+  "가상포인트 적립 50원",
+  "2026.12.12거래 · 가상혼합가게",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상혼합가게'").all();
+check("캐시백+적립은 적립 란, 할인은 할인 란", r.status === 200 &&
+  r.data.applied === 3 && rows[0].prime === 350 && rows[0].card_discount === 1000,
+  JSON.stringify({ data: r.data, row: rows[0] }));
+
+// 제목에 종류 단어가 둘 있으면 마지막 단어가 실제 종류
+ins.run("가상제목가게", "2026-12-11T12:00", 20000, 20000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "할인 결제 시 캐시백 200원",
+  "2026.12.11거래 · 가상제목가게",
+  "캐시백 결제 시 할인 700원",
+  "2026.12.11거래 · 가상제목가게",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상제목가게'").all();
+check("제목 마지막 종류 단어로 분류", r.status === 200 && r.data.applied === 2 &&
+  rows[0].prime === 200 && rows[0].card_discount === 700,
+  JSON.stringify({ data: r.data, row: rows[0] }));
+
+// 열 단위 OCR: 제목 몰림 → 금액 몰림 → 날짜 몰림도 순번대로 짝짓기
+ins.run("가상열가게일", "2026-12-10T12:00", 20000, 20000, 0, 0);
+ins.run("가상열가게이", "2026-12-10T13:00", 20000, 20000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "가상카드 페이스페이 결제 시, 5%",
+  "캐시백 (프로모션)",
+  "가상카드 일반가맹점 1% 할인",
+  "400원 >", "600원 >",
+  "2026.12.10거래 · 가상열가게일",
+  "2026.12.10거래 · 가상열가게이",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name LIKE '가상열가게%' ORDER BY id").all();
+check("열 단위 OCR 종류·금액·가맹점 짝짓기", r.status === 200 &&
+  r.data.applied === 2 && rows[0].prime === 400 && rows[0].card_discount === 0 &&
+  rows[1].card_discount === 600 && rows[1].prime === 0,
+  JSON.stringify({ data: r.data, rows }));
+
+// 가맹점명에 할인 단어가 있어도 라벨로 오인하지 않음
+ins.run("가상할인마트", "2026-12-09T12:00", 20000, 20000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "가상카드 캐시백 150원 >",
+  "2026.12.09거래 · 가상할인마트",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상할인마트'").all();
+check("가맹점명 속 할인 단어 오인 없음", r.status === 200 &&
+  r.data.applied === 1 && rows[0].prime === 150 && rows[0].card_discount === 0,
+  JSON.stringify({ data: r.data, row: rows[0] }));
+
+// 신한 혜택 화면 제목에 페이스페이 적립 표식이 있어도 포인트 폼으로
+// 오인해 할인 항목을 버리지 않음
+ins.run("가상폼가게", "2026-12-08T12:00", 20000, 20000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "페이스페이 적립 90원",
+  "2026.12.08거래 · 가상폼가게",
+  "가상카드 일반가맹점 1% 할인 110원 >",
+  "2026.12.08거래 · 가상폼가게",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상폼가게'").all();
+check("혜택 화면을 포인트 폼으로 오인 안 함", r.status === 200 &&
+  r.data.applied === 2 && rows[0].prime === 90 && rows[0].card_discount === 110,
+  JSON.stringify({ data: r.data, row: rows[0] }));
+
 finish();

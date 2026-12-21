@@ -3848,7 +3848,8 @@ function parseTossPointOcr(text) {
   const skip = (reason) => { skipped++; skippedReasons[reason]++; };
   // 날짜가 "12월 / 항목 / 금액 / 19일 / 가맹점"처럼 끼어 읽히는 OCR 순서가
   // 있어 날짜 연속 표기를 요구하지 않는다. 제목 키워드 자체가 이 폼의 표식.
-  const isForm = /토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기/.test(flat);
+  const isForm = /토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기/.test(flat) &&
+    !/\d{4}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}\s*거래/.test(flat);
   if (!isForm) return { isForm: false, items, skipped, skipped_reasons: skippedReasons };
   const now = kstNow();
   const pad = (n) => String(n).padStart(2, "0");
@@ -3990,20 +3991,28 @@ function parseTossPointOcr(text) {
 // 신한솔페이 '이번달 받은 혜택' 구조 기준, 토스 포인트 내역 같은
 // (가맹점/날짜 → 금액+라벨) 순서도 받는다. 총합계 줄은 항목으로 세지 않는다.
 function parseBenefitOcr(text) {
-  // OCR이 줄바꿈 없이 한 줄로 오면 날짜·금액 경계에서 줄을 나눠 준다.
+  // 혜택 종류는 세 가지다: 캐시백·적립 → prime(적립 란), 할인 →
+  // card_discount(할인 란). 제목(혜택 설명)·금액·날짜+가맹점이 각각
+  // 항목 순서대로 읽히므로, 세 흐름을 따로 모아 같은 순번끼리 짝짓는다.
+  // 행 단위 OCR이든 열 단위(제목 몰림→금액 몰림→날짜 몰림)든,
+  // 금액이 제목보다 먼저/나중에 읽히든 같은 규칙으로 맞는다.
+  // OCR이 줄바꿈 없이 한 줄로 오면 날짜·합계 경계에서 줄을 나눠 준다.
   const normalized = String(text || "")
     .replace(/(\d{4}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}\s*거래)/g, "\n$1")
-    .replace(/(총\s*받은\s*(?:할인|캐시백))/g, "\n$1");
+    .replace(/(총\s*받은\s*(?:할인|캐시백|적립|혜택))/g, "\n$1");
   const lines = normalized.split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const items = [];
-  let pendingAmount = null;   // 날짜 줄보다 먼저 본 금액
-  let pendingKind = null;     // 마지막으로 본 할인/캐시백·적립 라벨
-  let pendingDate = null;     // 금액보다 먼저 본 날짜+가맹점 (토스식 순서)
+  const amounts = [];   // 항목 금액 (등장 순서)
+  const kindWords = []; // 항목 제목의 종류 단어: 할인|캐시백|적립 (등장 순서)
+  const dates = [];     // { date, merchant } (등장 순서)
   let lastTextLine = "";      // 가맹점 후보 (날짜 줄에 가맹점이 없을 때)
   let skipNextAmount = false; // '총 받은 …' 다음 금액은 합계
-  const kindOf = (l) => /할인/.test(l) ? "discount"
-    : /캐시백|적립/.test(l) ? "prime" : null;
+  // 한 줄에 종류 단어가 여럿이면 마지막 것이 실제 혜택 종류다.
+  // (예: "할인 결제 시 캐시백"은 캐시백, "캐시백 결제 시 할인"은 할인)
+  const kindWordOf = (l) => {
+    const ms = [...l.matchAll(/할인|캐시백|적립/g)];
+    return ms.length ? ms[ms.length - 1][0] : null;
+  };
   const dateRe = /^(?:(\d{4})\s*[.\-/]\s*)?(\d{1,2})\s*[.\-/]\s*(\d{1,2})\s*(?:거래)?\s*(?:[·•・|\-]\s*)?(.*)$/;
   for (const line of lines) {
     const dm = line.match(dateRe);
@@ -4022,36 +4031,65 @@ function parseBenefitOcr(text) {
       const pad = (n) => String(n).padStart(2, "0");
       const date = `${y}-${pad(mo)}-${pad(d)}`;
       merchant = (merchant || "").replace(/[>›»]+$/g, "").trim();
-      // 날짜 줄 뒤가 혜택 라벨(토스프라임 등)이면 앞 줄이 가맹점이다
-      if (!merchant || kindOf(merchant) || /프라임|포인트|혜택|프로모션/.test(merchant)) {
+      // 날짜 줄 뒤가 혜택 라벨이면 앞 줄이 가맹점이다. 가맹점명에
+      // 할인·적립 같은 단어가 들어간 경우까지 라벨로 보지 않는다.
+      if (!merchant || /^(토스프라임|프라임|포인트|혜택|프로모션|캐시백|적립|할인)$/.test(merchant) ||
+          /^(토스프라임|페이스페이).*(캐시백|적립|할인)$/.test(merchant)) {
         merchant = lastTextLine;
       }
-      if (pendingAmount != null && pendingKind && merchant) {
-        items.push({ date, merchant, amount: pendingAmount, kind: pendingKind });
-        pendingAmount = null; pendingDate = null;
-      } else if (merchant) {
-        pendingDate = { date, merchant };
-      }
+      if (merchant) dates.push({ date, merchant });
       continue;
     }
-    if (/총\s*받은|합계|총액/.test(line)) { skipNextAmount = true; continue; }
     const am = line.match(/\+?\s*(\d[\d,]*)\s*원/);
-    const kind = kindOf(line);
-    if (kind) pendingKind = kind;
+    if (/총\s*받은|합계|총액/.test(line)) {
+      // 합계 금액이 같은 줄에 있으면 그 금액만 버리고, 다음 줄에
+      // 있으면 다음 금액 하나만 버린다 (첫 항목 금액을 버리지 않게).
+      if (!am) skipNextAmount = true;
+      continue;
+    }
+    // 탭 이름 줄(즉시 할인/결제일 할인/카드 캐시백/이벤트 캐시백)은
+    // 항목 제목이 아니므로 종류로 세지 않는다.
+    const isTabLine = !am && !line.includes("%") &&
+      (/^(즉시|결제일)\s*할인$/.test(line) || /^(카드|이벤트)\s*캐시백$/.test(line) ||
+       ((line.match(/할인/g) || []).length >= 2 && /즉시|결제일/.test(line)) ||
+       ((line.match(/캐시백/g) || []).length >= 2 && /카드|이벤트/.test(line)));
+    const kw = isTabLine ? null : kindWordOf(line);
+    if (kw) kindWords.push(kw);
     if (am) {
       const amount = Number(am[1].replace(/,/g, ""));
       if (skipNextAmount) { skipNextAmount = false; continue; }
-      if (amount > 0) {
-        if (pendingDate && pendingKind) {
-          items.push({ ...pendingDate, amount, kind: pendingKind });
-          pendingDate = null;
-        } else {
-          pendingAmount = amount;
-        }
-      }
+      if (amount > 0) amounts.push(amount);
       continue;
     }
-    if (!kind && !/^\d{4}[.\-/]/.test(line)) lastTextLine = line.replace(/[>›»]+$/g, "").trim();
+    // 제목 첫 줄(종류 단어 없이 %·카드·페이 표기만 있는 줄)은 가맹점이
+    // 아니므로 가맹점 후보로 쓰지 않는다.
+    if (!kw && !/^\d{4}[.\-/]/.test(line) &&
+        !/%|카드|페이스페이|토스페이|프로모션|혜택|이번달/.test(line)) {
+      lastTextLine = line.replace(/[>›»]+$/g, "").trim();
+    }
+  }
+  if (!amounts.length || !dates.length || !kindWords.length) return [];
+  // 제목이 두 줄로 접혀 종류 단어가 두 번 읽히면 종류 수가 금액보다
+  // 많아진다. 연속 중복부터 접고, 그래도 많으면 뒤쪽(제목 끝 단어)을 쓴다.
+  let kinds = kindWords;
+  while (kinds.length > amounts.length) {
+    const dupAt = kinds.findIndex((k, i) => i > 0 && k === kinds[i - 1]);
+    if (dupAt < 0) break;
+    kinds = kinds.filter((_, i) => i !== dupAt);
+  }
+  if (kinds.length > amounts.length) kinds = kinds.slice(kinds.length - amounts.length);
+  // 종류 줄이 OCR에서 빠진 항목은 마지막 종류로 본다 (탭 단위 화면은
+  // 한 화면이 한 종류라 이 보정이 맞다).
+  while (kinds.length < amounts.length) kinds.push(kinds[kinds.length - 1]);
+  const items = [];
+  const n = Math.min(amounts.length, dates.length);
+  for (let i = 0; i < n; i++) {
+    const word = kinds[i];
+    items.push({
+      ...dates[i], amount: amounts[i],
+      kind: word === "할인" ? "discount" : "prime",
+      component: word,
+    });
   }
   return items;
 }
