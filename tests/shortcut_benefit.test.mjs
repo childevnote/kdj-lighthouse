@@ -192,4 +192,35 @@ check("혜택 행 단위 기록 주체 단축어", hist.some((h) => h.actor === 
 const adminJs = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
 check("변경 기록 주체 필터에 단축어", adminJs.includes("<option>단축어</option>"));
 
+// 토스 포인트 내역 폼: 지출 엔드포인트로 보내도 프라임 적립 구성요소 합산 반영
+ins.run("가상통로", "2026-12-19T12:14", 13000, 13000, 0, 0);
+const beforeCount = sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c;
+const tossPointOcr = [
+  "포인트 내역", "12월 19일",
+  "토스프라임 캐시백", "가상통로", "500원",
+  "페이스페이 적립", "가상통로", "80원",
+  "결제", "가상통로", "-3,000원",
+  "쓸 때마다 돌려받기", "3원",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossPointOcr }, headers: auth });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상통로'").all();
+check("토스 포인트 폼 구성요소 합산", r.status === 200 && r.data.format === "toss-point" &&
+  r.data.applied === 2 && r.data.skipped >= 2 && rows.length === 1 && rows[0].prime === 580,
+  JSON.stringify(r.data));
+check("결제 항목 지출 기록 안 만듦",
+  sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === beforeCount);
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossPointOcr }, headers: auth });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상통로'").all();
+check("토스 포인트 재전송 중복 방지", r.data.applied === 0 && rows[0].prime === 580,
+  JSON.stringify(r.data));
+
+// 혜택 엔드포인트로 보내도 같은 폼 인식
+ins.run("가상분식", "2026-12-18T18:00", 9000, 9000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 18일", "토스프라임 캐시백", "가상분식", "360원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상분식'").all();
+check("혜택 엔드포인트 토스 포인트 폼", r.status === 200 && r.data.applied === 1 &&
+  rows[0].prime === 360, JSON.stringify(r.data));
+
 finish();

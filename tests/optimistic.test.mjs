@@ -29,8 +29,8 @@ check("드래그(날짜·칸반) 저장 silent",
 // 지출: 캐시 배열 먼저 바꾸고 합계·남은 돈 즉시 재계산
 check("지출 추가 낙관적", exp.includes("all.push(temp)") &&
   exp.indexOf("all.push(temp)") < exp.indexOf('apiWrite("/api/expenses", "POST"'));
-check("지출 수정 낙관적 + 롤백", exp.includes("Object.assign(e, body)") &&
-  exp.includes("Object.assign(e, prev)"));
+check("지출 수정 낙관적 + 롤백", exp.includes("Object.assign(target, body)") &&
+  exp.includes("Object.assign(target, prev)"));
 check("지출 삭제 낙관적 + 복원", exp.includes("all.splice(idx, 1)") &&
   exp.includes("all.splice(idx, 0, removed)"));
 check("예산 수정 낙관적 + 롤백", exp.includes("updateSettingsCache({ month_budget: Math.round(v) })") &&

@@ -3372,6 +3372,14 @@ async function handleShortcutExpense(request, env, db) {
         : v && typeof v === "object" ? Object.values(v).flatMap(collect) : [];
       text = collect(parsed).join("\n");
     }
+    // 토스 포인트 내역 폼이면 지출 기록이 아니라 프라임 적립 반영으로 보낸다.
+    const tossPoint = parseTossPointOcr(text.slice(0, 20000));
+    if (tossPoint.isForm) {
+      await ensureBenefitLedger(db);
+      const result = await applyBenefitItems(db, tossPoint.items);
+      return json({ ok: true, format: "toss-point", parsed: tossPoint.items.length,
+        ...result, skipped: result.skipped + tossPoint.skipped });
+    }
     // 사진 OCR(카드이용내역/토스 내역 화면)이면 건별로 나눠 기록한다.
     const photo = parsePhotoExpenseOcr(text.slice(0, 20000));
     if (photo.items.length) {
@@ -3458,6 +3466,53 @@ function normalizeMerchant(s) {
     .replace(/주식회사|㈜/g, "");
   for (const [re, rep] of MERCHANT_ALIASES) t = t.replace(re, rep);
   return t.replace(/[\s·•・.,()[\]{}'"“”‘’\-_/\\|&+*<>]/g, "");
+}
+
+// 토스 포인트 내역 폼: 날짜(M월 D일) 구분, 항목명(토스프라임 캐시백/
+// 페이스페이 적립/결제/쓸 때마다 돌려받기), 아래 가맹점명, 금액.
+// 가맹점 있는 캐시백/적립만 prime 구성요소로 반환하고, 결제(포인트 사용)와
+// 쓸 때마다 돌려받기(가맹점 귀속 불가)는 skipped로 센다.
+function parseTossPointOcr(text) {
+  const flat = String(text || "").replace(/\s+/g, " ").trim();
+  const items = [];
+  let skipped = 0;
+  const isForm = /토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기/.test(flat) &&
+    /\d{1,2}\s*월\s*\d{1,2}\s*일/.test(flat);
+  if (!isForm) return { isForm: false, items, skipped };
+  const now = kstNow();
+  const pad = (n) => String(n).padStart(2, "0");
+  const dateRe = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/g;
+  const dates = [...flat.matchAll(dateRe)];
+  const titleRe = /(토스프라임\s*캐시백|페이스페이\s*적립|카드\s*캐시백|쓸\s*때마다\s*돌려받기|캐시백|적립|결제)/g;
+  dates.forEach((dm, di) => {
+    const mo = Number(dm[1]), d = Number(dm[2]);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return;
+    let y = now.getUTCFullYear();
+    if (mo === 12 && now.getUTCMonth() === 0) y -= 1;
+    if (mo === 1 && now.getUTCMonth() === 11) y += 1;
+    const date = `${y}-${pad(mo)}-${pad(d)}`;
+    const sec = flat.slice(dm.index + dm[0].length,
+      di + 1 < dates.length ? dates[di + 1].index : flat.length);
+    const titles = [...sec.matchAll(titleRe)];
+    titles.forEach((tm, ti) => {
+      const title = tm[1].replace(/\s+/g, " ");
+      const seg = sec.slice(tm.index + tm[0].length,
+        ti + 1 < titles.length ? titles[ti + 1].index : sec.length);
+      const am = seg.match(/([-+−–—])?\s*(\d[\d,]*)\s*원/);
+      if (/쓸\s*때마다/.test(title) || title === "결제") { skipped++; return; }
+      if (!am || am[1] === "-" || am[1] === "−" || am[1] === "–" || am[1] === "—") {
+        skipped++; return;
+      }
+      const amount = Number(am[2].replace(/,/g, ""));
+      const merchant = (seg.slice(0, am.index) + " " + seg.slice(am.index + am[0].length))
+        .replace(/포인트\s*잔액|잔액|내역|전체/g, " ")
+        .replace(/[·•|]/g, " ").replace(/\s+/g, " ").trim();
+      if (!amount || amount <= 0 || !merchant || merchant.length > 40 ||
+          !/[가-힣A-Za-z]/.test(merchant)) { skipped++; return; }
+      items.push({ date, merchant, amount, kind: "prime", component: title });
+    });
+  });
+  return { isForm: true, items, skipped };
 }
 
 // OCR 텍스트 → [{ date, merchant, amount, kind: "discount"|"prime" }]
@@ -3555,7 +3610,8 @@ async function handleShortcutBenefit(request, env, db) {
       }
     }
   } catch { /* 원문 텍스트로 취급 */ }
-  const items = parseBenefitOcr(text.slice(0, 20000));
+  const tossPoint = parseTossPointOcr(text.slice(0, 20000));
+  const items = tossPoint.isForm ? tossPoint.items : parseBenefitOcr(text.slice(0, 20000));
   if (!items.length) {
     // 값 없이 개수만 남겨 본문이 비었는지/형식이 다른지 구분한다.
     const diag = `raw_len=${raw.length} len=${text.length} lines=${text.split(/\r?\n/).filter(Boolean).length}` +
@@ -3568,11 +3624,18 @@ async function handleShortcutBenefit(request, env, db) {
     }, 422);
   }
 
+  const result = await applyBenefitItems(db, items);
+  return json({ ok: true, ...result });
+}
+
+// 혜택 항목 적용 코어: 원장 멱등 + 구성요소 합산(필드는 원장 합계와 기존 값 중 큰 쪽)
+async function applyBenefitItems(db, items) {
   let applied = 0, skipped = 0, unmatched = 0;
   const seen = new Set();
   for (const item of items) {
     const hash = await sha256Hex(
-      [item.date, normalizeMerchant(item.merchant), item.amount, item.kind].join("|"));
+      [item.date, normalizeMerchant(item.merchant), item.amount, item.kind,
+       ...(item.component ? [item.component] : [])].join("|"));
     if (seen.has(hash)) { skipped++; continue; }
     seen.add(hash);
     const dup = await db.prepare(
@@ -3621,7 +3684,7 @@ async function handleShortcutBenefit(request, env, db) {
     summary: `혜택 반영 ${applied}건 · 중복 스킵 ${skipped}건 · 미매칭 ${unmatched}건`,
     before: null, after: null,
   }).catch(() => {});
-  return json({ ok: true, applied, skipped, unmatched });
+  return { applied, skipped, unmatched };
 }
 
 // 관리 페이지 토큰 발급/재발급/폐기 (로그인 세션 전용)

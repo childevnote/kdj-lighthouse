@@ -333,10 +333,12 @@ function openExpenseEditor(e) {
       if (isNew) {
         const temp = { id: -Date.now(), notion_url: null, source: "수동입력", ...body };
         all.push(temp);
+        expensePage = 1; setPageUrl(1); // 새 행이 보이는 첫 페이지로
         renderExpenses();
         apiWrite("/api/expenses", "POST", body, { silent: true }).then((r) => {
           if (r?.id) temp.id = r.id;
-          invalidateExpenses(); // 다음 조회부터 서버 값으로
+          invalidateExpenses();
+          renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회
         }).catch((err) => {
           const i = all.indexOf(temp);
           if (i >= 0) all.splice(i, 1);
@@ -344,13 +346,16 @@ function openExpenseEditor(e) {
           showAlert("지출 저장 실패: " + friendlyErrorMessage(err));
         });
       } else {
-        const prev = { ...e };
-        Object.assign(e, body);
+        // 캐시가 교체된 뒤에는 e가 낡은 객체일 수 있어 현재 목록에서 다시 찾는다
+        const target = all.find((x) => x.id === e.id) || e;
+        const prev = { ...target };
+        Object.assign(target, body);
         renderExpenses();
         apiWrite(`/api/expenses/${e.id}`, "PUT", body, { silent: true }).then(() => {
           invalidateExpenses();
+          renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회
         }).catch((err) => {
-          Object.assign(e, prev);
+          Object.assign(target, prev);
           renderExpenses();
           showAlert("지출 저장 실패: " + friendlyErrorMessage(err));
         });
@@ -363,6 +368,7 @@ function openExpenseEditor(e) {
       renderExpenses();
       apiWrite(`/api/expenses/${e.id}`, "DELETE", null, { silent: true }).then(() => {
         invalidateExpenses();
+        renderExpenses();
       }).catch((err) => {
         if (idx >= 0) all.splice(idx, 0, removed);
         renderExpenses();

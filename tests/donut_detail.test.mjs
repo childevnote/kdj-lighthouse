@@ -32,4 +32,10 @@ check("행 클릭 시 수정 모달", exp.includes("closeInfoModal(); openExpens
 check("범례 클릭 hover", css.includes(".legend-row[data-donut-click]:hover"));
 check("상세 목록 스크롤 상한", css.includes(".detail-list { max-height: 55dvh"));
 
+// 저장 후 목록·통계 즉시 갱신: 낙관적 렌더 + 성공 후 캐시 무효화·재조회 렌더
+check("추가 저장 후 재조회 렌더", exp.includes("invalidateExpenses();\n          renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회"));
+check("수정 대상은 현재 목록에서 재탐색(낡은 객체 방지)",
+  exp.includes("const target = all.find((x) => x.id === e.id) || e"));
+check("추가 시 첫 페이지로 이동", exp.includes("expensePage = 1; setPageUrl(1); // 새 행이 보이는 첫 페이지로"));
+
 finish();
