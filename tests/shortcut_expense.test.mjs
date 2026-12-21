@@ -374,7 +374,7 @@ check("토스 열 단위 행 내용(맨 아래 포함·금액 안 밀림)", rows
 r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumn }, headers: auth3 });
 check("토스 열 단위 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 6,
   JSON.stringify(r.data));
-check("토스 진단 패턴(값·이름 없음)", r.data.diag && r.data.diag.mode === "column" &&
+check("토스 진단 패턴(값·이름 없음)", r.data.diag && r.data.diag.mode === "simple" &&
   /^[DL aAtMn]+$/.test(r.data.diag.pattern.replace(/ /g, "")) &&
   !r.data.diag.pattern.includes("열"), JSON.stringify(r.data.diag));
 
@@ -414,17 +414,18 @@ check("토스 열 단위 수 불일치 안전 모드 전부 제외", r.status ==
 rows = sqlite.prepare("SELECT * FROM expenses WHERE name LIKE '안전%'").all();
 check("안전 모드 기록 없음", rows.length === 0, JSON.stringify(rows));
 
-// 안전 모드: 교대 순서인데 라벨 뒤에 다른 이름이 이어지면 그 건 제외
+// 단순 모델: 라벨 앞 텍스트가 이름이라 라벨 뒤 텍스트는 다음 항목 이름으로 넘어감
 r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
   "12월", "17일 목요일",
   "밀림식당", "Toss One", "밀림카페", "-4,400원",
   "정상식당", "Toss One", "-3,300원",
 ].join("\n") } });
-check("토스 라벨 뒤 이름 밀림 건 제외", r.status === 200 && r.data.created === 1 &&
-  r.data.skipped >= 1, JSON.stringify(r.data));
-rows = sqlite.prepare("SELECT name FROM expenses WHERE name LIKE '밀림%' OR name = '정상식당'").all();
-check("밀림 건 기록 없음·정상 건만", rows.length === 1 && rows[0].name === "정상식당",
-  JSON.stringify(rows));
+check("토스 라벨 앞 이름 기록", r.status === 200 && r.data.created === 2,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE name LIKE '밀림%' OR name = '정상식당'").all();
+check("라벨 앞 이름·금액 배정", rows.length === 2 &&
+  rows.find((x) => x.name === "밀림식당").amount === 4400 &&
+  rows.find((x) => x.name === "정상식당").amount === 3300, JSON.stringify(rows));
 
 // 부가 문구(" | 내 포인트 사용")가 다음 가맹점명과 한 구간에 합쳐 읽힌 경우:
 // 앞 가맹점 이름이 다음 금액에 중복 기록되지 않고 다음 가맹점으로 기록됨 (열 단위)
@@ -468,15 +469,15 @@ check("토스 부가문구 구분자 없음 이름 배정", rows.length === 4 &&
   rows.find((x) => x.name === "변형마트").amount === 27200 &&
   rows.find((x) => x.name === "변형커피").amount === 5300, JSON.stringify(rows));
 
-// 연속 동일 이름·다른 금액은 이름 밀림 신호로 보고 두 번째 건 기록하지 않음
+// 같은 가맹점 연속 결제도 각각 기록 (이름이 같다고 버리지 않음)
 const tossColumnDupName = "12월 전체 카드 입·출금 " +
   "13일 일요일 중복식당 Toss One 중복식당 가짜은행 중복카페 Toss One " +
   "-6,100원 -5,300원 -4,200원";
 r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnDupName }, headers: auth3 });
-check("토스 연속 동일 이름 가드", r.status === 200 && r.data.created === 2 &&
-  r.data.skipped >= 1, JSON.stringify(r.data));
+check("토스 연속 동일 이름 각각 기록", r.status === 200 && r.data.created === 3,
+  JSON.stringify(r.data));
 rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE name LIKE '중복%'").all();
-check("토스 연속 동일 이름 행 없음", rows.length === 2 &&
-  !rows.find((x) => x.amount === 5300), JSON.stringify(rows));
+check("토스 연속 동일 이름 행", rows.length === 3 &&
+  rows.filter((x) => x.name === "중복식당").length === 2, JSON.stringify(rows));
 
 finish();
