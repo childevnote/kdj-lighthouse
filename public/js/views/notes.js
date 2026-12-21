@@ -8,7 +8,7 @@ import {
   friendlyErrorMessage,
 } from "../core.js";
 import { skeletonNoteDoc, showAlert, showConfirm } from "../ui.js";
-import { createBlockEditor } from "../editor.js";
+import { createBlockEditor } from "../editor-blocknote.js";
 import { scrollToBlockAnchor } from "../rich.js";
 import { segTabs, filterChips, pageHead } from "../components.js";
 

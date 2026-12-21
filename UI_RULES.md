@@ -107,3 +107,4 @@ KDJ Lighthouse 화면 작업 시 반드시 지킬 것. 새 규칙이 정해지�
 - 어색하거나 깨지는 부분이 보이면 고치고 다시 찍어 확인한 뒤 보고한다. 확인 없이 "완료"로 보고하지 않는다.
 - 모바일 스크린샷에서 가로 오버플로(`scrollWidth > innerWidth`)가 없는지 확인한다. PC·중간 너비에서도 카드 밖으로 넘치는 콘텐츠(긴 파일명·URL·제목)가 없는지 눈으로 확인한다.
 - 테스트(`npm test`) 전부 통과 후 main 푸시, 배포 성공까지 확인한다.
+- 노트 편집기는 BlockNote(@blocknote 0.58, React 번들 `public/vendor/blocknote.js`, 소스 `editor-src/`, 빌드 `cd editor-src && npm run build`)다. 저장 형식은 기존 마크다운 그대로이며, 안 건드린 블록은 원문 그대로 저장돼 왕복 무손실이다 (`public/js/blocknote-convert.js`). 컬럼·탭·동기화·수식·임베드 등 BlockNote로 못 옮기는 구조는 원문 블록(kdjRaw)으로 표시만 하고 편집은 원문 모드에서 한다. 번들 로딩 실패 시 기존 편집기(editor.js)로 폴백한다. 콜아웃은 아이콘 없이 회색 박스, 자식 블록이 박스 안에 들어간다.
