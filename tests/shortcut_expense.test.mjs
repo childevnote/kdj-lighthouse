@@ -454,4 +454,29 @@ check("토스 부가문구 교대 이름 배정", rows.length === 2 &&
   rows.find((x) => x.name === "교대커피").amount === 5400 &&
   rows.find((x) => x.name === "교대상점").amount === 7100, JSON.stringify(rows));
 
+
+// 부가 문구에 구분자가 없거나 전각 구분자로 읽혀도 다음 가맹점과 분리 (열 단위)
+const tossColumnNoteVariant = "12월 전체 카드 입·출금 " +
+  "14일 월요일 변형식당 Toss One 변형마트내포인트사용 변형커피 가짜은행 " +
+  "변형플래닛 Toss One " +
+  "-6,100원 -27,200원 -5,300원 -15,200원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnNoteVariant }, headers: auth3 });
+check("토스 부가문구 구분자 없음 열 단위 기록", r.status === 200 && r.data.parsed === 4 &&
+  r.data.created === 4 && r.data.diag && !!r.data.diag.segs, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE name LIKE '변형%'").all();
+check("토스 부가문구 구분자 없음 이름 배정", rows.length === 4 &&
+  rows.find((x) => x.name === "변형마트").amount === 27200 &&
+  rows.find((x) => x.name === "변형커피").amount === 5300, JSON.stringify(rows));
+
+// 연속 동일 이름·다른 금액은 이름 밀림 신호로 보고 두 번째 건 기록하지 않음
+const tossColumnDupName = "12월 전체 카드 입·출금 " +
+  "13일 일요일 중복식당 Toss One 중복식당 가짜은행 중복카페 Toss One " +
+  "-6,100원 -5,300원 -4,200원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnDupName }, headers: auth3 });
+check("토스 연속 동일 이름 가드", r.status === 200 && r.data.created === 2 &&
+  r.data.skipped >= 1, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE name LIKE '중복%'").all();
+check("토스 연속 동일 이름 행 없음", rows.length === 2 &&
+  !rows.find((x) => x.amount === 5300), JSON.stringify(rows));
+
 finish();

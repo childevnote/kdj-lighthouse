@@ -3125,7 +3125,6 @@ function parsePhotoExpenseOcr(text) {
     // 한 덩어리로 읽히기도 하므로, 부가 문구를 지운 뒤 구분자로 나눠
     // 마지막 이름 구간을 쓴다 (앞 가맹점 이름이 다음 건에 중복 기록 방지).
     const cleaned = s
-      .replace(/내\s*포인트\s*사용/g, " ")
     .replace(/(?<!\d)\d{1,2}:\d{2}(?!\d)/g, " ")
     .replace(/\d+\s*%/g, " ")
     .replace(/Toss\s*One|토스원/gi, " ")
@@ -3138,7 +3137,11 @@ function parsePhotoExpenseOcr(text) {
     .replace(/(?<![\d,])\d{1,2}(?![\d,:])/g, " ")
     .replace(/[·•]/g, " ")
     .replace(/\s+/g, " ").trim();
-    const parts = cleaned.split(/[|ㅣ]/).map((p) => p.trim()).filter(Boolean);
+    // 구분자가 OCR에서 전각 등으로 읽히거나 아예 빠져도, 부가 문구 자체를
+    // 경계로 나눠 마지막 이름 구간을 쓴다.
+    const parts = cleaned
+      .split(/[|ㅣ｜│¦]|(?:내\s*)?포인트\s*사용\S*/)
+      .map((p) => p.trim()).filter(Boolean);
     return parts.length ? parts[parts.length - 1] : "";
   };
   const labelRe = /(Toss\s*One|토스원|내\s*\S+\s*계좌|(?:토스뱅크\s*)?체크카드|\S+은행)/gi;
@@ -3152,8 +3155,10 @@ function parsePhotoExpenseOcr(text) {
         : /원/.test(m[0]) ? "A" : m[4] ? "M" : m[5] ? "n" : "t");
     }
   }
+  const segDiag = [];
   const tossDiag = (mode, uncertain = null) => ({
     mode, uncertain,
+    segs: segDiag.length ? segDiag.join(",") : null,
     dates: diagTokens.filter((x) => x === "D").length,
     labels: diagTokens.filter((x) => x === "L").length,
     neg_amounts: diagTokens.filter((x) => x === "a").length,
@@ -3165,9 +3170,15 @@ function parsePhotoExpenseOcr(text) {
     : /내\s*\S*\s*계좌/.test(chunk) ? "계좌이체"
     : /은행/.test(chunk) ? "계좌결제"
     : /포인트\s*사용/.test(chunk) ? "포인트" : "신용카드";
+  let lastToss = null;
   const pushToss = (day, chunk, amount) => {
     const name = cleanChunk(chunk);
     if (!validName(name) || !validAmount(amount)) { skipped++; return; }
+    // 이름 배정이 밀리면 앞 가맹점 이름이 다음 금액에 그대로 붙는다.
+    // 같은 날 연속 동일 이름·다른 금액은 밀림 신호로 보고 기록하지 않는다.
+    if (lastToss && lastToss.day === day && lastToss.name === name &&
+        lastToss.amount !== amount) { skipped++; return; }
+    lastToss = { day, name, amount };
     const method = methodOf(chunk, name);
     items.push({
       name, amount,
@@ -3221,13 +3232,16 @@ function parsePhotoExpenseOcr(text) {
         // 각각 항목으로 센다. 안 나누면 앞 이름이 다음 금액에 중복 기록되고
         // 항목 수·금액 수가 어긋난다. 마지막 구간만 현재 라벨을 갖는다.
         const nameParts = nameText
-          .replace(/내\s*포인트\s*사용/g, " ")
-          .split(/[|ㅣ]/).map((p) => p.trim()).filter(Boolean);
+          .split(/[|ㅣ｜│¦]|(?:내\s*)?포인트\s*사용\S*/)
+          .map((p) => p.trim()).filter(Boolean);
+        segDiag.push(
+          `${(nameText.match(/[가-힣A-Za-z][가-힣A-Za-z0-9()]*/g) || []).length}` +
+          `${/[|ㅣ｜│¦]/.test(nameText) ? "s" : ""}` +
+          `${/포인트\s*사용/.test(nameText) ? "p" : ""}:${nameParts.length}`);
         if (nameParts.length >= 2) {
-          for (const part of nameParts.slice(0, -1)) {
-            entries.push({ day: sec.day, chunk: part });
+          for (const part of nameParts) {
+            entries.push({ day: sec.day, chunk: `${part} ${lm[0]}` });
           }
-          entries.push({ day: sec.day, chunk: `${nameParts[nameParts.length - 1]} ${lm[0]}` });
         } else {
           entries.push({ day: sec.day, chunk: `${nameText} ${lm[0]}` });
         }
@@ -3504,7 +3518,8 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
     summary: `사진 지출 기록 ${created}건 · 중복 ${duplicate}건 (이름 교체 ${renamed}건 · 제외 ${skipped}건)` +
       (diag ? ` · 모드 ${diag.mode}${diag.uncertain ? ` · 불확실 ${diag.uncertain}` : ""}` +
         ` · 날짜 ${diag.dates} · 라벨 ${diag.labels} · 음수 ${diag.neg_amounts} · 양수 ${diag.pos_amounts}` +
-        ` · 패턴 ${diag.pattern}` : ""),
+        ` · 패턴 ${diag.pattern}` +
+        (diag.segs ? ` · 구간 ${diag.segs}` : "") : ""),
     before: null, after: null,
   }).catch(() => {});
   return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, skipped, total: items.length, diag });
@@ -3581,7 +3596,8 @@ async function handleShortcutExpense(request, env, db) {
             ` · 모드 ${photo.diag.mode}${photo.diag.uncertain ? ` · 불확실 ${photo.diag.uncertain}` : ""}` +
             ` · 날짜 ${photo.diag.dates} · 라벨 ${photo.diag.labels}` +
             ` · 음수 ${photo.diag.neg_amounts} · 양수 ${photo.diag.pos_amounts}` +
-            ` · 패턴 ${photo.diag.pattern}`,
+            ` · 패턴 ${photo.diag.pattern}` +
+            (photo.diag.segs ? ` · 구간 ${photo.diag.segs}` : ""),
           before: null, after: null,
         }).catch(() => {});
       }
