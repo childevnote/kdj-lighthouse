@@ -298,7 +298,7 @@ export async function renderHome() {
       loadReports(),
       api("/api/weather").catch(() => null),
     ])),
-    upcomingHtml(),
+    upcomingHtml(14, { foldable: true }),
   ];
   el.innerHTML = `
     ${pageHead("홈", "오늘 일정·날씨·뉴스와 자산 요약")}
@@ -319,7 +319,7 @@ export async function renderHome() {
       <div class="card"><div id="home-cal"></div></div>
       <div style="display:flex;flex-direction:column;gap:16px">
         <div class="card" id="home-day"></div>
-        ${card("다가오는 일정", "앞으로 2주", '<div id="home-upcoming">' + skeletonRows(3) + '</div>')}
+        ${card("다가오는 일정", "앞으로 2주", '<div id="home-upcoming">' + skeletonRows(4) + '</div>')}
       </div>
     </div>
     <div class="grid grid-2 stack">

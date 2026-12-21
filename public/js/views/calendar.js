@@ -298,23 +298,30 @@ function syncEventDone(id, done) {
 // 서버 응답을 기다리지 않고 로컬에서 즉시 다시 그린다 (낙관적 업데이트)
 let upcomingCache = null;
 let doneToggleSeq = 0;
+// 홈 다가오는 일정은 캘린더보다 길어지지 않게 기본 4개만 접어 보여준다
+const HOME_UPCOMING_SHOWN = 4;
+let homeUpcomingExpanded = false;
 
-function upcomingListHtml() {
+function upcomingListHtml(foldable = false) {
   const from = todayIso();
   const upcoming = (upcomingCache || [])
     .filter((e) => evEnd(e) >= from && !e.done).slice(0, 8);
-  return upcoming.length
-    ? `<div class="event-list">${upcoming.map(eventItem).join("")}</div>`
-    : '<p class="empty">다가오는 일정이 없습니다</p>';
+  if (!upcoming.length) return '<p class="empty">다가오는 일정이 없습니다</p>';
+  const shown = foldable && !homeUpcomingExpanded
+    ? upcoming.slice(0, HOME_UPCOMING_SHOWN) : upcoming;
+  const foldBtn = foldable && upcoming.length > HOME_UPCOMING_SHOWN
+    ? `<button type="button" class="btn fold-toggle" data-upcoming-fold aria-expanded="${homeUpcomingExpanded}">${
+        homeUpcomingExpanded ? "접기" : `펼치기 · 전체 ${upcoming.length}건 보기`}</button>`
+    : "";
+  return `<div class="event-list">${shown.map(eventItem).join("")}</div>${foldBtn}`;
 }
 
 function paintUpcomingLists() {
   if (!upcomingCache) return;
-  const html = upcomingListHtml();
-  for (const sel of ["#home-upcoming", "#cal-upcoming"]) {
-    const t = document.querySelector(sel);
-    if (t && t.isConnected) t.innerHTML = html;
-  }
+  const home = document.querySelector("#home-upcoming");
+  if (home && home.isConnected) home.innerHTML = upcomingListHtml(true);
+  const cal = document.querySelector("#cal-upcoming");
+  if (cal && cal.isConnected) cal.innerHTML = upcomingListHtml();
 }
 
 // 일정 추가/수정/삭제 낙관적 반영: 달력·오늘 카드·다가오는 일정·칸반을
@@ -405,6 +412,11 @@ export function initCalendarEvents() {
   });
 
   document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-upcoming-fold]")) {
+      homeUpcomingExpanded = !homeUpcomingExpanded;
+      paintUpcomingLists();
+      return;
+    }
     if (e.target.closest("[data-check-id]")) return;
     const add = e.target.closest("[data-add-day]");
     if (add) { openEventEditor(null, add.dataset.addDay); return; }
@@ -627,10 +639,11 @@ async function fetchUpcomingEvents(days = 14) {
   return events;
 }
 
-export async function upcomingHtml(days = 14) {
+export async function upcomingHtml(days = 14, { foldable = false } = {}) {
+  if (foldable) homeUpcomingExpanded = false;
   upcomingCache = await fetchUpcomingEvents(days);
   // 다가오는 일정에는 미완료만 (완료한 일정이 미완료로 남아 보이지 않게)
-  return upcomingListHtml();
+  return upcomingListHtml(foldable);
 }
 
 // ---------- 칸반 ----------

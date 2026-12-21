@@ -25,7 +25,7 @@ check("모든 객체 사본 갱신 (재렌더 시 되돌아감 방지)",
 
 // 낙관적 업데이트: 서버 응답 전에 로컬 캐시로 다가오는 일정을 즉시 다시 그림
 check("paintUpcomingLists가 홈·일정 목록 모두 갱신",
-  cal.includes('"#home-upcoming", "#cal-upcoming"') && cal.includes("function paintUpcomingLists()"));
+  cal.includes('document.querySelector("#home-upcoming")') && cal.includes('document.querySelector("#cal-upcoming")') && cal.includes("function paintUpcomingLists()"));
 check("토글 즉시 반영 (PATCH 전에 동기화+목록+칸반)",
   cal.indexOf("syncEventDone(id, done);") < cal.indexOf('apiWrite(`/api/events/${id}`, "PATCH", { done }') &&
   cal.includes("paintUpcomingLists();") && cal.includes("paintKanban(board)"));
@@ -39,5 +39,18 @@ check("옛 단일 항목만 갱신하던 코드 제거",
 // 홈은 오늘 카드와 다가오는 일정을 같은 화면에 함께 렌더 (버그 재현 조건)
 check("홈에 오늘 카드+다가오는 일정 동시 존재",
   home.includes('id="home-day"') && home.includes('id="home-upcoming"'));
+
+// 홈 다가오는 일정 접기: 기본 4개, 펼치기 버튼, 일정 화면은 접지 않음
+check("홈 다가오는 일정 기본 4개 접힘",
+  cal.includes("const HOME_UPCOMING_SHOWN = 4") &&
+  cal.includes("let homeUpcomingExpanded = false") &&
+  cal.includes("upcoming.slice(0, HOME_UPCOMING_SHOWN)"));
+check("펼치기/접기 버튼과 토글 핸들러",
+  cal.includes("data-upcoming-fold") && cal.includes("homeUpcomingExpanded = !homeUpcomingExpanded"));
+check("홈 진입 시 접힌 상태로 초기화",
+  cal.includes("if (foldable) homeUpcomingExpanded = false") &&
+  home.includes("upcomingHtml(14, { foldable: true })"));
+check("일정 화면 다가오는 일정은 접지 않음",
+  cal.includes("cal.innerHTML = upcomingListHtml();"));
 
 finish();
