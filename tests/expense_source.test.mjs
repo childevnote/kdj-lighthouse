@@ -1,4 +1,4 @@
-// 지출 기록 출처: 경로별 부여·수정 불가·기존 행 백필
+// 지출 기록 출처: 경로별 부여·수정 불가 (기존 행 백필은 2026-12-21 완료 후 제거)
 // 실행: node tests/expense_source.test.mjs
 import worker from "../public/_worker.js";
 import { createHmac } from "node:crypto";
@@ -21,40 +21,9 @@ async function call(method, path, body) {
   return { status: res.status, data: await res.json().catch(() => ({})) };
 }
 
-// ---- 기존 행 백필 (출처 도입 전 행 시뮬레이션) ----
-const insExp = sqlite.prepare(
-  `INSERT INTO expenses (user_id, name, paid_at, amount, actual, notion_url, source, created_at)
-   VALUES (1, ?, '2026-12-01T10:00', 1000, 1000, ?, NULL, ?)`);
-const insHist = sqlite.prepare(
-  `INSERT INTO history (user_id, created_at, actor, entity, entity_id, menu, title, action)
-   VALUES (1, ?, ?, ?, ?, '지출', '테스트', '생성')`);
-
-const legacy = {};
-legacy.migrated = insExp.run("이관건", "https://example.invalid/x", "2026-12-18 00:00:00").lastInsertRowid;
-legacy.sms = insExp.run("문자건", null, "2026-12-20 00:00:00").lastInsertRowid;
-insHist.run("2026-12-20T01:00:00.000Z", "단축어", "expenses", String(legacy.sms));
-legacy.photo = insExp.run("사진건", null, "2026-12-21 00:00:00").lastInsertRowid;
-insHist.run("2026-12-21T01:00:00.000Z", "단축어", "expenses", String(legacy.photo));
-insHist.run("2026-12-21T01:00:30.000Z", "단축어", "shortcut-expense", null);
-legacy.manual = insExp.run("수동건", null, "2026-12-20 00:00:00").lastInsertRowid;
-insHist.run("2026-12-20T02:00:00.000Z", "사용자", "expenses", String(legacy.manual));
-legacy.skill = insExp.run("스킬건", null, "2026-12-20 00:00:00").lastInsertRowid;
-insHist.run("2026-12-20T03:00:00.000Z", "스킬", "expenses", String(legacy.skill));
-legacy.oldNoHist = insExp.run("옛적재건", null, "2026-12-18 00:00:00").lastInsertRowid;
-legacy.newNoHist = insExp.run("새무기록건", null, "2026-12-21 00:00:00").lastInsertRowid;
-
 let r = await call("GET", "/api/expenses");
 check("목록 조회 200", r.status === 200);
 const srcOf = (id) => sqlite.prepare("SELECT source FROM expenses WHERE id = ?").get(id)?.source;
-check("백필 이관입력 (노션 링크)", srcOf(legacy.migrated) === "이관입력", srcOf(legacy.migrated));
-check("백필 자동입력 (단축어 문자)", srcOf(legacy.sms) === "자동입력", srcOf(legacy.sms));
-check("백필 사진입력 (사진 배치 근접)", srcOf(legacy.photo) === "사진입력", srcOf(legacy.photo));
-check("백필 수동입력 (사용자)", srcOf(legacy.manual) === "수동입력", srcOf(legacy.manual));
-check("백필 수동입력 (스킬)", srcOf(legacy.skill) === "수동입력", srcOf(legacy.skill));
-check("백필 이관입력 (기록 없는 옛 행)", srcOf(legacy.oldNoHist) === "이관입력", srcOf(legacy.oldNoHist));
-check("백필 수동입력 (기록 없는 새 행)", srcOf(legacy.newNoHist) === "수동입력", srcOf(legacy.newNoHist));
-check("목록 응답에 출처 포함",
-  r.data.expenses.every((e) => ["자동입력", "수동입력", "사진입력", "이관입력"].includes(e.source)));
 
 // ---- 신규 수동 등록 + 출처 수정 불가 ----
 r = await call("POST", "/api/expenses", {

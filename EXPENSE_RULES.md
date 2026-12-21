@@ -7,7 +7,7 @@
 ## 진입점
 
 - `POST /api/shortcut/expense` — 단축어 전용 토큰 인증
-  (`Authorization: Bearer <토큰>` 또는 `x-shortcut-token` 헤더).
+  (`Authorization: Bearer <토큰>` 헤더).
   토큰은 DB에 SHA-256 해시만 저장, 인증 실패는 시도 제한 후 401.
 - 본문 형식은 JSON `{ "text": "<OCR 텍스트 또는 승인 문자 원문>" }` 한 가지.
   그 외 형식(구조화 필드·text/plain 원문·text 없는 본문)은 422로 거부한다.
@@ -133,7 +133,7 @@
 ## 응답 형식
 
 - 사진 폼 성공:
-  `{ ok, format, parsed, created, duplicate, renamed, skipped, total, diag }`
+  `{ ok, format, parsed, created, duplicate, renamed, skipped, diag }`
   - format: `shinhan` | `kb` | `toss`
   - diag: 토큰 유형 순서 패턴 등 진단 (원문·값·이름 없음)
 - 사진 폼 0건: 422 `{ ok:false, format, parsed:0, created:0, duplicate:0,

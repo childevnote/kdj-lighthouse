@@ -3318,10 +3318,7 @@ async function verifyShortcutToken(request, db) {
   if (retryAfter) return tooManyAttempts(retryAfter);
   await ensureShortcutTokens(db);
   const header = request.headers.get("authorization") || "";
-  const altHeader = request.headers.get("x-shortcut-token") || "";
-  const presented = header.startsWith("Bearer ")
-    ? header.slice(7).trim()
-    : altHeader.trim();
+  const presented = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const row = await db.prepare(
     "SELECT token_hash FROM shortcut_tokens WHERE user_id = ?").bind(USER_ID).first();
   const ok = !!row && !!presented &&
@@ -3329,8 +3326,8 @@ async function verifyShortcutToken(request, db) {
   if (!ok) {
     // 사유 코드만 남긴다 (토큰 값·헤더 원문은 기록 금지). detail은
     // api_errors 메시지에 붙어 관리 페이지에서 구분할 수 있다.
-    const reason = !header && !altHeader ? "no_header"
-      : header && !header.startsWith("Bearer ") && !altHeader ? "bad_scheme"
+    const reason = !header ? "no_header"
+      : !header.startsWith("Bearer ") ? "bad_scheme"
       : !presented ? "empty_token"
       : /\s/.test(presented) ? "token_has_space"
       : !row ? "no_token_issued"
@@ -3350,64 +3347,31 @@ async function touchShortcutToken(db) {
 
 // 지출 기록 출처: 자동입력(문자 전달)/수동입력/사진입력/이관입력.
 // 사용자가 수정할 수 없고 표시만 한다 (PATCH/PUT 화이트리스트에 없음).
-const EXPENSE_SOURCES = new Set(["자동입력", "수동입력", "사진입력", "이관입력"]);
 const expenseSourceReadyByDb = new WeakMap();
 function ensureExpenseSource(db) {
   const cacheKey = db.__historyKey || db;
   let ready = expenseSourceReadyByDb.get(cacheKey);
   if (!ready) {
     ready = (async () => {
-      await ensureHistory(db);
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN source TEXT").run(); }
       catch { /* 이미 있음 */ }
-      // 기존 행 백필 (source가 비어 있는 행만, 멱등):
-      // 1) 노션 링크 있는 행 = 이관분
-      await db.prepare(
-        `UPDATE expenses SET source = '이관입력'
-         WHERE user_id = ? AND (source IS NULL OR source = '')
-           AND notion_url IS NOT NULL AND notion_url != ''`
-      ).bind(USER_ID).run();
-      // 2) 단축어 생성 + 사진 배치 기록(shortcut-expense)이 ±3분 안에 있으면 사진입력
-      await db.prepare(
-        `UPDATE expenses SET source = '사진입력'
-         WHERE user_id = ? AND (source IS NULL OR source = '')
-           AND EXISTS (SELECT 1 FROM history h
-             WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
-               AND h.entity_id = CAST(expenses.id AS TEXT)
-               AND h.action = '생성' AND h.actor = '단축어'
-               AND EXISTS (SELECT 1 FROM history p
-                 WHERE p.user_id = h.user_id AND p.entity = 'shortcut-expense'
-                   AND ABS(strftime('%s', p.created_at) - strftime('%s', h.created_at)) <= 180))`
-      ).bind(USER_ID).run();
-      // 3) 단축어 생성(문자 전달) = 자동입력
-      await db.prepare(
-        `UPDATE expenses SET source = '자동입력'
-         WHERE user_id = ? AND (source IS NULL OR source = '')
-           AND EXISTS (SELECT 1 FROM history h
-             WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
-               AND h.entity_id = CAST(expenses.id AS TEXT)
-               AND h.action = '생성' AND h.actor = '단축어')`
-      ).bind(USER_ID).run();
-      // 4) 사용자·스킬(el 수동 기록)·복원 생성 = 수동입력
-      await db.prepare(
-        `UPDATE expenses SET source = '수동입력'
-         WHERE user_id = ? AND (source IS NULL OR source = '')
-           AND EXISTS (SELECT 1 FROM history h
-             WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
-               AND h.entity_id = CAST(expenses.id AS TEXT)
-               AND h.action = '생성' AND h.actor IN ('사용자', '스킬', '복원'))`
-      ).bind(USER_ID).run();
-      // 5) 생성 기록 없는 행: 사이트 이관(2026-12-18) 이전 적재분은 이관입력, 이후는 수동입력
-      await db.prepare(
-        `UPDATE expenses SET source = CASE
-           WHEN created_at < '2026-12-19' THEN '이관입력' ELSE '수동입력' END
-         WHERE user_id = ? AND (source IS NULL OR source = '')`
-      ).bind(USER_ID).run();
     })().catch((e) => { expenseSourceReadyByDb.delete(cacheKey); throw e; });
     expenseSourceReadyByDb.set(cacheKey, ready);
   }
   return ready;
 }
+
+// 진단 요약 문자열 (원문·값·이름 없음). 성공·실패 기록이 같은 형식을 쓴다.
+const photoDiagSummary = (diag) => diag
+  ? ` · 모드 ${diag.mode}${diag.uncertain ? ` · 불확실 ${diag.uncertain}` : ""}` +
+    ` · 날짜 ${diag.dates} · 라벨 ${diag.labels} · 음수 ${diag.neg_amounts} · 양수 ${diag.pos_amounts}` +
+    ` · 패턴 ${diag.pattern}` + (diag.segs ? ` · 구간 ${diag.segs}` : "")
+  : "";
+const tossPointZeroSummary = (tp) =>
+  `혜택 반영 0건 · 제외 ${tp.skipped}건 ` +
+  `(귀속불가 ${tp.skipped_reasons.unattributable} · 포인트결제 ${tp.skipped_reasons.point_payment} · ` +
+  `금액없음 ${tp.skipped_reasons.no_amount} · 가맹점없음 ${tp.skipped_reasons.no_merchant} · 날짜없음 ${tp.skipped_reasons.no_date}) ` +
+  `제목 ${tp.diag?.titles ?? "?"} · 금액토큰 ${tp.diag?.amounts ?? "?"} · 맨숫자 ${tp.diag?.bare_numbers ?? "?"} · 패턴 ${tp.diag?.pattern || ""}`;
 
 // 사진 OCR 지출 일괄 기록. 중복 규칙 (사용자 지시 2026-12-21):
 // 날짜/가격이 같으면 같은 건으로 친다 (이름은 비교하지 않음).
@@ -3519,13 +3483,10 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
     actor: "단축어", entity: "shortcut-expense", entityId: null,
     menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
     summary: `사진 지출 기록 ${created}건 · 중복 ${duplicate}건 (이름 교체 ${renamed}건 · 제외 ${skipped}건)` +
-      (diag ? ` · 모드 ${diag.mode}${diag.uncertain ? ` · 불확실 ${diag.uncertain}` : ""}` +
-        ` · 날짜 ${diag.dates} · 라벨 ${diag.labels} · 음수 ${diag.neg_amounts} · 양수 ${diag.pos_amounts}` +
-        ` · 패턴 ${diag.pattern}` +
-        (diag.segs ? ` · 구간 ${diag.segs}` : "") : ""),
+      photoDiagSummary(diag),
     before: null, after: null,
   }).catch(() => {});
-  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, skipped, total: items.length, diag });
+  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, skipped, diag });
 }
 
 // 단축어 본문은 JSON { "text": "..." } 한 가지 형식만 받는다.
@@ -3556,13 +3517,11 @@ async function handleShortcutExpense(request, env, db) {
       await recordHistory(db, {
         actor: "단축어", entity: "shortcut-benefit", entityId: null,
         menu: "지출", title: "단축어 혜택 반영", action: "수정",
-        summary: `혜택 반영 0건 · 제외 ${tossPoint.skipped}건 ` +
-          `(귀속불가 ${tossPoint.skipped_reasons.unattributable} · 포인트결제 ${tossPoint.skipped_reasons.point_payment} · ` +
-          `금액없음 ${tossPoint.skipped_reasons.no_amount} · 가맹점없음 ${tossPoint.skipped_reasons.no_merchant} · 날짜없음 ${tossPoint.skipped_reasons.no_date}) ` +
-          `제목 ${tossPoint.diag?.titles ?? "?"} · 금액토큰 ${tossPoint.diag?.amounts ?? "?"} · 맨숫자 ${tossPoint.diag?.bare_numbers ?? "?"} · 패턴 ${tossPoint.diag?.pattern || ""}`,
+        summary: tossPointZeroSummary(tossPoint),
         before: null, after: null,
       }).catch(() => {});
     }
+    await touchShortcutToken(db);
     const result = await applyBenefitItems(db, tossPoint.items);
     return json({ ok: true, format: "toss-point", parsed: tossPoint.items.length,
       ...result, skipped: result.skipped + tossPoint.skipped,
@@ -3582,11 +3541,7 @@ async function handleShortcutExpense(request, env, db) {
         actor: "단축어", entity: "shortcut-expense", entityId: null,
         menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
         summary: `사진 지출 기록 0건 · 제외 ${photo.skipped || 0}건` +
-          ` · 모드 ${photo.diag.mode}${photo.diag.uncertain ? ` · 불확실 ${photo.diag.uncertain}` : ""}` +
-          ` · 날짜 ${photo.diag.dates} · 라벨 ${photo.diag.labels}` +
-          ` · 음수 ${photo.diag.neg_amounts} · 양수 ${photo.diag.pos_amounts}` +
-          ` · 패턴 ${photo.diag.pattern}` +
-          (photo.diag.segs ? ` · 구간 ${photo.diag.segs}` : ""),
+          photoDiagSummary(photo.diag),
         before: null, after: null,
       }).catch(() => {});
     }
@@ -3905,10 +3860,7 @@ async function handleShortcutBenefit(request, env, db) {
     await recordHistory(db, {
       actor: "단축어", entity: "shortcut-benefit", entityId: null,
       menu: "지출", title: "단축어 혜택 반영", action: "수정",
-      summary: `혜택 반영 0건 · 제외 ${tossPoint.skipped}건 ` +
-        `(귀속불가 ${tossPoint.skipped_reasons.unattributable} · 포인트결제 ${tossPoint.skipped_reasons.point_payment} · ` +
-        `금액없음 ${tossPoint.skipped_reasons.no_amount} · 가맹점없음 ${tossPoint.skipped_reasons.no_merchant} · 날짜없음 ${tossPoint.skipped_reasons.no_date}) ` +
-        `제목 ${tossPoint.diag?.titles ?? "?"} · 금액토큰 ${tossPoint.diag?.amounts ?? "?"} · 맨숫자 ${tossPoint.diag?.bare_numbers ?? "?"} · 패턴 ${tossPoint.diag?.pattern || ""}`,
+      summary: tossPointZeroSummary(tossPoint),
       before: null, after: null,
     }).catch(() => {});
     return json({ ok: true, format: "toss-point", parsed: 0, applied: 0,
@@ -4011,7 +3963,6 @@ async function applyBenefitItems(db, items) {
     }
     applied++;
   }
-  await touchShortcutToken(db);
   // 요약 기록은 개수만 남긴다 (행 단위 기록은 위 recordRowChange)
   await recordHistory(db, {
     actor: "단축어", entity: "shortcut-benefit", entityId: null,

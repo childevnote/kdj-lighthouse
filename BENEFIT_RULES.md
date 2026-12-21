@@ -7,7 +7,7 @@
 ## 진입점
 
 - `POST /api/shortcut/benefit` — 단축어 전용 토큰 인증
-  (`Authorization: Bearer <토큰>` 또는 `x-shortcut-token` 헤더).
+  (`Authorization: Bearer <토큰>` 헤더).
 - `POST /api/shortcut/expense`로 보내도 토스 포인트 내역 폼이면
   자동으로 혜택 반영으로 라우팅된다 (단축어 하나로 가능).
 - 본문 형식은 JSON `{ "text": "<혜택 화면 OCR 텍스트>" }` 한 가지.
