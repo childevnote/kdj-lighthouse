@@ -19,8 +19,8 @@ export const num = (n, d = 2) =>
   n == null ? "-" : Number(n).toLocaleString("ko-KR", { maximumFractionDigits: d });
 
 export const PALETTE = [
-  "#111827", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#db2777",
-  "#0891b2", "#65a30d", "#dc2626", "#4f46e5", "#0d9488", "#9333ea",
+  "#111827", "#1e40af", "#166534", "#92400e", "#5b21b6", "#9d174d",
+  "#155e75", "#3f6212", "#991b1b", "#3730a3", "#115e59", "#6b21a8",
 ];
 export const colorOf = (i) => PALETTE[i % PALETTE.length];
 

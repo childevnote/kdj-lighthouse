@@ -198,7 +198,7 @@ export function donutChart(items, { centerLabel = "", centerValue = "", clickKey
 }
 
 // ---------- 막대 차트 (지출 일별 · 관리 통계 공용) ----------
-const BAR_COLORS = ["#2563eb", "#16a34a", "#111827", "#d97706", "#7c3aed", "#0891b2"];
+const BAR_COLORS = ["#1e40af", "#166534", "#111827", "#92400e", "#5b21b6", "#155e75"];
 export function barChart(items, { height = 200, colorFn = (i) => BAR_COLORS[i % BAR_COLORS.length], labelStep = null, tipFn = (d) => [d.label + "일", won(d.value)] } = {}) {
   if (!items.length) return '<p class="empty">아직 데이터가 없습니다</p>';
   const id = "bc" + (++chartSeq);

@@ -121,10 +121,10 @@ export async function renderStocks() {
     ${pageHead("주식", "보유 종목·비중과 수익률", stockTabsHtml("stocks"))}
     ${summaryCards(s, reports, fx, fxMode, indices)}
     <h2 class="section-title">USD/KRW</h2>
-    ${card("기준환율 추이", "리포트 기록 기준", lineChart(fxSeries, { fmt: (v) => num(v, 0) + "원", color: "#d97706", height: 200 }))}
+    ${card("기준환율 추이", "리포트 기록 기준", lineChart(fxSeries, { fmt: (v) => num(v, 0) + "원", color: "#92400e", height: 200 }))}
     <div class="grid grid-2 stack">
       ${card("총평가금", "총수익률 리포트 기준", lineChart(reportSeries(reports, "total_eval_krw"), { fmt: (v) => wonShort(v) + "원" }))}
-      ${card("총수익률", "환율 고려", lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#2563eb", zeroLine: true }))}
+      ${card("총수익률", "환율 고려", lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#1e40af", zeroLine: true }))}
     </div>
     <div class="grid grid-3 stack">
       ${card("비중", "종목별 평가 비중", donutChart(held.map((h) => ({ label: h.name, value: h.eval_krw || 0 })), { centerLabel: "총평가금", centerValue: wonShort(total) + "원" }))}

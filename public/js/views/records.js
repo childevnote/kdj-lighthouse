@@ -211,7 +211,7 @@ export async function renderReports() {
   el.innerHTML = `
     ${pageHead("리포트", "일별 포트폴리오 리포트", stockTabsHtml("reports"))}
     <div class="grid grid-2">
-      ${card("총수익률 추이", "환율 고려", lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#2563eb", zeroLine: true }))}
+      ${card("총수익률 추이", "환율 고려", lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#1e40af", zeroLine: true }))}
       ${card("총평가금 추이", "총수익률 리포트 기준", lineChart(reportSeries(reports, "total_eval_krw"), { fmt: (v) => wonShort(v) + "원" }))}
     </div>
     <h2 class="section-title">리포트 목록</h2>

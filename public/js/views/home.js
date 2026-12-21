@@ -324,7 +324,7 @@ export async function renderHome() {
     </div>
     <div class="grid grid-2 stack">
       ${card("총평가금 추이", "총수익률 리포트 기준", lineChart(reportSeries(reports, "total_eval_krw"), { fmt: (v) => wonShort(v) + "원" }))}
-      ${card("총수익률 추이", "환율 고려", lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#2563eb", zeroLine: true }))}
+      ${card("총수익률 추이", "환율 고려", lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#1e40af", zeroLine: true }))}
     </div>`;
   mountLineCharts(el);
   // 뉴스·예산 카드는 홈 로딩을 막지 않게 비동기로 채운다

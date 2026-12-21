@@ -27,6 +27,13 @@ const EXPENSE_METHODS = {
 const EXPENSE_SOURCES = {
   "자동입력": "blue", "수동입력": "gray", "사진입력": "purple", "이관입력": "brown",
 };
+// 지출 도넛은 일정 분류 색상과 별개로 진한 톤 사용 (UI_RULES 색상 규칙)
+const DEEP_TAG_FG = {
+  default: "#57534e", gray: "#57534e", brown: "#7c4a2d", orange: "#9a3412",
+  yellow: "#854d0e", green: "#166534", blue: "#1e40af", purple: "#5b21b6",
+  pink: "#9d174d", red: "#991b1b",
+};
+const deepColor = (name) => DEEP_TAG_FG[name] || NOTION_TAG_FG[name] || DEEP_TAG_FG.default;
 const expTag = (v, map) => (v ? `<span class="badge tag-${map[v] || "default"}">${esc(v)}</span>` : "");
 const expMonthOf = (e) => String(e.paid_at || "").slice(0, 7);
 
@@ -122,13 +129,13 @@ export async function renderExpenses() {
   const dailyLimit = isCurMonth && dayLeft > 0 && remain != null ? remain / dayLeft : null;
 
   const catItems = Object.entries(byCategory).map(([label, value]) => ({
-    label, value, color: NOTION_TAG_FG[EXPENSE_CATEGORIES[label] || "default"],
+    label, value, color: deepColor(EXPENSE_CATEGORIES[label] || "default"),
   }));
   // 도넛은 양수 조각만 그리므로(택시처럼 혜택 차감 후 음수인 유형 제외)
   // 중심값도 조각 합계와 맞춘다. 총실지출 자체는 totalNet이 정본이다.
   const catDonutTotal = catItems.reduce((sum, d) => sum + Math.max(d.value, 0), 0);
   const methodItems = Object.entries(byMethod).map(([label, value]) => ({
-    label, value, color: NOTION_TAG_FG[EXPENSE_METHODS[label] || "default"],
+    label, value, color: deepColor(EXPENSE_METHODS[label] || "default"),
   }));
   const monthlyNet = months.map((m) => ({ x: m, y: monthlyTotals.get(m) || 0 }));
   const monthOptions = months.slice().reverse().map((m) =>
@@ -179,7 +186,7 @@ export async function renderExpenses() {
     </div>
     <div class="grid grid-2 stack">
       ${card("일별 지출", `${expenseMonth} · 실지출`, barChart(daily))}
-      ${card("월별 총실지출 추이", monthBudget == null ? "혜택 차감 후" : "혜택 차감 후 · 예산 " + wonShort(monthBudget) + "원", lineChart(monthlyNet, { fmt: (v) => wonShort(v) + "원", color: "#e11d48" }))}
+      ${card("월별 총실지출 추이", monthBudget == null ? "혜택 차감 후" : "혜택 차감 후 · 예산 " + wonShort(monthBudget) + "원", lineChart(monthlyNet, { fmt: (v) => wonShort(v) + "원", color: "#9f1239" }))}
     </div>
     <h2 class="section-title" id="exp-table-title"></h2>
     <div class="filters">
