@@ -1010,22 +1010,10 @@ export function createBlockEditor(container, initialBody,
       children.forEach((c) => parent.appendChild(renderBlock(c)));
 
     if (b.tag === "callout") {
-      const iconAttr = b.attrs.match(/icon="([^"]*)"/);
-      const icon = iconAttr ? iconAttr[1] : "💡"; // icon=""이면 아이콘 없음
+      // 콜아웃은 아이콘 없이 표시한다 (icon 속성이 있어도 렌더링하지 않음)
       const bg = (b.attrs.match(/color="(#[0-9a-fA-F]{3,8})"/) || [])[1];
       main.innerHTML = `<div class="md-callout" ${bg ? `style="background-color:${bg}"` : ""}>
-        ${icon ? `<button type="button" class="md-callout-icon blk-callout-icon" title="아이콘 변경 (비우면 제거)">${esc(icon)}</button>` : ""}
         <div class="md-callout-body blk-children"></div></div>`;
-      const iconBtn = $(".blk-callout-icon", main);
-      if (iconBtn) iconBtn.addEventListener("click", async () => {
-        const next = await showPrompt("콜아웃 아이콘 (이모지, 비우면 제거)", icon);
-        if (next == null) return;
-        b.attrs = b.attrs.replace(/\s*icon="[^"]*"/, "") + ` icon="${next.trim()}"`;
-        b.open = `<callout${b.attrs}>`;
-        markDirty(b);
-        rerenderBlock(b);
-        notify();
-      });
       renderChildren($(".blk-children", main), b.children);
     } else if (b.tag === "toggle") {
       const [first, ...rest] = b.children;

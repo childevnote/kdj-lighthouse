@@ -272,4 +272,54 @@ rows = sqlite.prepare("SELECT name FROM expenses WHERE substr(paid_at,1,10)='202
 check("토스 매칭 순서", rows.map((x) => x.name).join(",") === "사진첫째,사진둘째,사진셋째",
   JSON.stringify(rows));
 
+// KB 계좌 내역 형식: 잔액 오인 금지, 입금·카드대금·자산이동 제외, 종류 판정
+const kb = "가짜계좌 전체 " +
+  "12.20 가짜상대 -13,000원 11:59 90,000원 " +
+  "토스페이 -7,500원 18:25 82,500원 " +
+  "12.19 신한카드 -500,000원 20:11 582,500원 " +
+  "가짜적금 -100,000원 09:00 682,500원 " +
+  "가짜입금 50,000원 12:00 732,500원 " +
+  "12.18 가짜단체 -20,000원 23:13 712,500원 채우기 보내기";
+r = await call("POST", "/api/shortcut/expense", { body: { text: kb }, headers: auth3 });
+check("KB 사진 3건 기록(제외 3종)", r.status === 200 && r.data.format === "kb" &&
+  r.data.parsed === 3 && r.data.created === 3, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name IN ('가짜상대','토스페이','가짜단체') ORDER BY paid_at DESC").all();
+check("KB 행 내용(시간·종류·잔액 아님)", rows.length === 3 &&
+  rows.find((x) => x.name === "가짜상대").amount === 13000 &&
+  rows.find((x) => x.name === "가짜상대").method === "계좌이체" &&
+  rows.find((x) => x.name === "가짜상대").paid_at === "2026-12-20T11:59" &&
+  rows.find((x) => x.name === "토스페이").method === "토스페이" &&
+  rows.find((x) => x.name === "토스페이").paid_at === "2026-12-20T18:25" &&
+  rows.find((x) => x.name === "가짜단체").paid_at === "2026-12-18T23:13",
+  JSON.stringify(rows));
+r = await call("POST", "/api/shortcut/expense", { body: { text: kb }, headers: auth3 });
+check("KB 사진 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
+  JSON.stringify(r.data));
+
+// 폼 간 매칭: 토스(날짜만) 먼저 → 신한(시간) 나중이면 중복 생성 없이 시간 승격+이름 교체
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "12월", "14일 월요일", "토스쪽이름", "Toss One", "-9,900원",
+].join("\n") } });
+check("교차 매칭 토스 선행 생성", r.data.created === 1, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "카드이용내역(매출전표)", "총 1건",
+  "신한쪽이름", "9,900원", "2026.12.14 15:30 · 본인 123* · 일시불 · 신용",
+].join("\n") } });
+check("교차 매칭 신한 후행 중복+이름 교체", r.data.created === 0 && r.data.duplicate === 1 &&
+  r.data.renamed === 1, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE amount = 9900").all();
+check("시간 승격", rows.length === 1 && rows[0].name === "신한쪽이름" &&
+  rows[0].paid_at === "2026-12-14T15:30", JSON.stringify(rows));
+
+// KB 일반명(페이명)이 구체적인 가맹점명을 덮지 않음
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '구체가맹점', '2026-12-13T00:00', 7500, 7500, '기타', '계좌결제', '지출', '2026-12', '사진입력')`).run();
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "가짜계좌 전체 12.13 토스페이 -7,500원 10:00 90,000원 채우기 보내기" } });
+check("KB 일반명 중복 처리", r.data.created === 0 && r.data.duplicate === 1 && r.data.renamed === 0,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE amount = 7500 AND substr(paid_at,1,10) = '2026-12-13'").all();
+check("가맹점명 유지+시간 승격", rows.length === 1 && rows[0].name === "구체가맹점" &&
+  rows[0].paid_at === "2026-12-13T10:00", JSON.stringify(rows));
+
 finish();

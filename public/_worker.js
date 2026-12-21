@@ -2879,10 +2879,10 @@ function parseExpenseSms(text) {
 }
 
 
-// 사진 OCR 지출 파싱: 신한카드 카드이용내역 / 토스 전체 내역 화면.
+// 사진 OCR 지출 파싱: 신한카드 카드이용내역 / KB 계좌 내역 / 토스 전체 내역 화면.
 // 실제 iOS OCR은 줄 순서가 화면 레이아웃과 다르고 여러 항목이 한 줄로
 // 합쳐져 오므로, 줄 단위가 아니라 일시/날짜 앵커 기준 토큰 스트림으로 나눈다.
-// 반환: { format: "shinhan"|"toss"|null, items: [...] }
+// 반환: { format: "shinhan"|"kb"|"toss"|null, items: [...] }
 function parsePhotoExpenseOcr(text) {
   const flat = String(text || "").replace(/\s+/g, " ").trim();
   const pad = (n) => String(n).padStart(2, "0");
@@ -2980,6 +2980,94 @@ function parsePhotoExpenseOcr(text) {
       });
     }
     return { format: "shinhan", items };
+  }
+
+  // --- KB 계좌 내역 ---
+  // 행 구성: 날짜(MM.DD, 같은 날 후속 행은 생략) · 상대 이름 · 출금액(음수) ·
+  // 시간(HH:MM) · 잔액(양수). 입금은 양수 금액 + 잔액 순서라 제외하고,
+  // 잔액은 거래 금액으로 잡지 않는다. 토큰 스트림 상태 기계로 순서 변형을 흡수한다.
+  const kbDateRe = /(?<!\d)(\d{1,2})\.(\d{1,2})(?!\d)/g;
+  const kbDates = [...flat.matchAll(kbDateRe)];
+  const negAmtReKb = /[-−–—]\s*(?:\d{1,3}(?:,\d{3})+|\d+)\s*원/;
+  const isKb = (/채우기/.test(flat) && /보내기/.test(flat)) ||
+    (kbDates.length >= 2 && negAmtReKb.test(flat) && /(?<!\d)\d{1,2}:\d{2}(?!\d)/.test(flat));
+  if (isKb) {
+    const nowKb = kstNow();
+    const yearFor = (mo) => nowKb.getUTCFullYear() +
+      (mo === 12 && nowKb.getUTCMonth() === 0 ? -1
+        : mo === 1 && nowKb.getUTCMonth() === 11 ? 1 : 0);
+    // 제외: 카드 대금 출금(카드 지출과 이중), 자기 계좌 이동, 적금·청약·예금·증권 등 자산 이동
+    const KB_EXCLUDE = [
+      /신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드|BC카드|비씨카드|씨티카드|카드대금/,
+      /토뱅|토스뱅크|내\s*계좌|내계좌/,
+      /적금|청약|예금|ISA|증권|투자/,
+    ];
+    const kbMethod = (name) =>
+      /토스페이/.test(name) ? "토스페이"
+      : /카카오페이/.test(name) ? "카카오페이"
+      : /페이스페이/.test(name) ? "페이스페이"
+      : /페이코/.test(name) ? "페이코"
+      : /네이버페이/.test(name) ? "계좌결제"
+      : "계좌이체";
+    const tokenRe = /(?<!\d)(\d{1,2})\.(\d{1,2})(?!\d)|(?<!\d)(\d{1,2}):(\d{2})(?!\d)|([-−–—])\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원|(\d{1,3}(?:,\d{3})+|\d+)\s*원/g;
+    let curMo = null, curDay = null, pendingName = "", pendingTime = null;
+    let lastItem = null, expectBalance = false, swallowTime = false;
+    let prevEnd = 0;
+    const cleanKbText = (s) => s
+      .replace(/채우기|보내기/g, " ")
+      .replace(/(?<![가-힣])전체(?![가-힣])/g, " ")
+      .replace(/[·•|]/g, " ").replace(/\s+/g, " ").trim();
+    for (const tk of flat.matchAll(tokenRe)) {
+      const gap = cleanKbText(flat.slice(prevEnd, tk.index));
+      prevEnd = tk.index + tk[0].length;
+      if (gap) {
+        // 새 상대 이름이 시작되면 직전 행의 시간/잔액 대기는 끝난다
+        pendingName = pendingName ? `${pendingName} ${gap}` : gap;
+        lastItem = null; expectBalance = false; swallowTime = false;
+      }
+      if (tk[1] !== undefined) { // 날짜 MM.DD: 새 행 시작, 앞 텍스트(계좌명 등)는 버린다
+        const mo = Number(tk[1]), d = Number(tk[2]);
+        if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) { curMo = mo; curDay = d; }
+        pendingName = ""; pendingTime = null; lastItem = null;
+        expectBalance = false; swallowTime = false;
+      } else if (tk[3] !== undefined) { // 시간 HH:MM
+        const h = Number(tk[3]), mi = Number(tk[4]);
+        if (h > 23 || mi > 59) continue;
+        if (swallowTime) { swallowTime = false; continue; }
+        if (lastItem && !lastItem.time) lastItem.time = [h, mi];
+        else if (!pendingTime) pendingTime = [h, mi];
+      } else if (tk[5] !== undefined) { // 음수 금액 = 출금
+        const name = pendingName.trim();
+        pendingName = "";
+        expectBalance = true; swallowTime = false;
+        lastItem = null;
+        if (!name || curMo == null) { pendingTime = null; swallowTime = true; continue; }
+        if (KB_EXCLUDE.some((re) => re.test(name))) { pendingTime = null; swallowTime = true; continue; }
+        const item = {
+          name, amount: amtVal(tk[6]), method: kbMethod(name),
+          category: classifyExpense(name),
+          mo: curMo, day: curDay, time: pendingTime, dateOnly: false,
+        };
+        pendingTime = null;
+        items.push(item);
+        lastItem = item;
+      } else { // 양수 금액: 잔액이거나 입금
+        if (expectBalance) { expectBalance = false; continue; }
+        if (pendingName) { // 입금 행: 이름·시간·잔액까지 통째로 건너뛴다
+          pendingName = ""; pendingTime = null;
+          expectBalance = true; swallowTime = true; lastItem = null;
+        }
+      }
+    }
+    const kbItems = items.splice(0).map((it) => {
+      const [h, mi] = it.time || [0, 0];
+      return {
+        name: it.name, amount: it.amount, method: it.method, category: it.category,
+        paid_at: `${yearFor(it.mo)}-${pad(it.mo)}-${pad(it.day)}T${pad(h)}:${pad(mi)}`,
+        taxi: /택시|카카오\s*T/i.test(it.name), dateOnly: !it.time,
+      };
+    });
+    return { format: "kb", items: kbItems };
   }
 
   // --- 토스 전체 내역 ---
@@ -3150,33 +3238,51 @@ function ensureExpenseSource(db) {
 
 // 사진 OCR 지출 일괄 기록. 중복 규칙 (사용자 지시 2026-12-21):
 // 날짜/가격이 같으면 같은 건으로 친다 (이름은 비교하지 않음).
-// - 일시까지 있는 건(신한): 같은 분+금액 기존 행이 있으면 새 행을 만들지 않고
-//   기존 행 이름만 사진 속 이름으로 교체한다.
-// - 날짜만 있는 건(토스): 같은 날+금액 기존 행에 동일하게 이름만 교체한다.
+// - 일시까지 있는 건(신한·KB): 같은 분+금액 기존 행, 또는 시간 없이(00:00)
+//   기록된 같은 날+금액 행(토스 사진분)과 매칭한다. 후자는 실제 시간으로 승격한다.
+// - 날짜만 있는 건(토스): 같은 날+금액 기존 행과 매칭한다.
 // - 같은 날짜·금액이 여러 건이면 기존 행 등록순(id 오름차순)과 사진 등장
-//   순서를 1:1로 맞추고, 초과분만 새 행으로 기록한다.
-// 이름 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
+//   순서를 1:1로 맞추고(한 배치 안에서 같은 행을 두 번 쓰지 않음),
+//   초과분만 새 행으로 기록한다.
+// - 이름 교체: 사진 속 이름으로 바꾸되, 페이 이름 같은 일반명으로 구체적인
+//   가맹점명을 덮지 않는다 (KB 행의 상대 이름이 페이명인 경우 등).
+// 이름·시간 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
+const GENERIC_EXPENSE_NAMES = /^(토스페이|카카오페이|네이버페이|페이코|페이스페이|비바리퍼블리카|신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드)$/;
 async function handlePhotoExpenses(db, items, format) {
   let created = 0, duplicate = 0, renamed = 0;
-  const occurrence = new Map();
+  const consumed = new Set();
   for (const item of items) {
-    const stamp = item.dateOnly ? item.paid_at.slice(0, 10) : item.paid_at.slice(0, 16);
-    const key = [stamp, item.amount].join("|");
-    const idx = occurrence.get(key) || 0;
-    occurrence.set(key, idx + 1);
+    const date = item.paid_at.slice(0, 10);
     const rows = (await db.prepare(
       `SELECT * FROM expenses WHERE user_id = ? AND amount = ?
-         AND substr(paid_at, 1, ${item.dateOnly ? 10 : 16}) = ? ORDER BY id`
-    ).bind(USER_ID, item.amount, stamp).all()).results;
-    const match = rows[idx] || null;
+         AND substr(paid_at, 1, 10) = ? ORDER BY id`
+    ).bind(USER_ID, item.amount, date).all()).results
+      .filter((r) => !consumed.has(r.id));
+    let match = null;
+    if (!item.dateOnly) {
+      match = rows.find((r) => r.paid_at.slice(0, 16) === item.paid_at.slice(0, 16))
+        || rows.find((r) => r.paid_at.slice(11, 16) === "00:00")
+        || null;
+    } else {
+      match = rows[0] || null;
+    }
     if (match) {
+      consumed.add(match.id);
       duplicate++;
-      if (match.name !== item.name) {
-        await db.prepare("UPDATE expenses SET name = ? WHERE user_id = ? AND id = ?")
-          .bind(item.name, USER_ID, match.id).run();
+      const sets = [], binds = [];
+      const genericNew = GENERIC_EXPENSE_NAMES.test(item.name.trim());
+      const genericOld = GENERIC_EXPENSE_NAMES.test((match.name || "").trim());
+      if (match.name !== item.name && !(genericNew && !genericOld)) {
+        sets.push("name = ?"); binds.push(item.name); renamed++;
+      }
+      if (!item.dateOnly && match.paid_at.slice(11, 16) === "00:00") {
+        sets.push("paid_at = ?"); binds.push(item.paid_at);
+      }
+      if (sets.length) {
+        await db.prepare(`UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`)
+          .bind(...binds, USER_ID, match.id).run();
         const after = await fetchRowById(db, "expenses", match.id);
         if (after) await recordRowChange(db, "단축어", "expenses", match, after).catch(() => {});
-        renamed++;
       }
       continue;
     }
@@ -3191,7 +3297,10 @@ async function handlePhotoExpenses(db, items, format) {
     ).run();
     const row = res.meta?.last_row_id
       ? await fetchRowById(db, "expenses", res.meta.last_row_id) : null;
-    if (row) await recordRowChange(db, "단축어", "expenses", null, row).catch(() => {});
+    if (row) {
+      consumed.add(row.id); // 같은 배치의 다음 동일 건이 방금 만든 행과 매칭되지 않게
+      await recordRowChange(db, "단축어", "expenses", null, row).catch(() => {});
+    }
     created++;
   }
   await touchShortcutToken(db);

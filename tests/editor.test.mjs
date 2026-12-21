@@ -133,8 +133,9 @@ check("텍스트 색상 렌더링", colorHtml.includes("color:#d44c47"));
 check("배경 색상 렌더링", colorHtml.includes("background-color:#fbf3db"));
 check("위험 style 차단", !colorHtml.includes("position:fixed"));
 check("토글 제목 크기", renderMarkdown('<toggle heading="h2">\n제목\n\n내용\n</toggle>').includes("md-toggle-h2"));
-check("콜아웃 아이콘", renderMarkdown('<callout icon="⚠️">\n주의\n</callout>').includes("⚠️"));
-check("콜아웃 아이콘 없음", !renderMarkdown('<callout icon="">\n주의\n</callout>').includes("md-callout-icon"));
+check("콜아웃 아이콘 없음(속성 있어도)", !renderMarkdown('<callout icon="⚠️">\n주의\n</callout>').includes("⚠️") &&
+  !renderMarkdown('<callout icon="⚠️">\n주의\n</callout>').includes("md-callout-icon"));
+check("콜아웃 기본 전구 없음", !renderMarkdown('<callout>\n주의\n</callout>').includes("💡"));
 check("북마크 카드", renderMarkdown('<bookmark url="https://example.com/a" title="예시" />').includes("md-bookmark"));
 check("목차 자동 생성", renderMarkdown("# 하나\n\n<toc />\n\n## 둘").includes("md-toc-item"));
 check("수식 블록", renderMarkdown("$$\nE=mc^2\n$$").includes("md-math"));

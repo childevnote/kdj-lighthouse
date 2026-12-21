@@ -95,6 +95,7 @@ KDJ Lighthouse 화면 작업 시 반드시 지킬 것. 새 규칙이 정해지�
 - 새 UI는 공통 컴포넌트(`public/js/components.js`)를 우선 사용한다. 없으면 화면에 직접 만들지 말고 컴포넌트로 추가해서 쓴다.
 - 현재 컴포넌트: `card`, `statCard`, `statBlock`(라벨/숫자/설명/진행바), `progressBar`, `segTabs`, `filterChips`(필터 라디오 칩), `pageHead`(페이지 제목+설명), `showAlert`/`showConfirm`/`showPrompt`(공통 다이얼로그), `tag`, `fileName`(파일명 말줄임+확장자 유지), `detailRow`/`detailList`, `emptyState`, `skeletonRows`, 모달(`openGenericModal`/`openInfoModal`, 딤 포함).
 - 모바일 너비 규칙(min-width:0, 말줄임)은 컴포넌트 안에 내장한다. 화면 쪽에서 다시 막지 않는다.
+- 편집기 콜아웃은 아이콘 없이 표시한다. 새로 만들 때도, 기존 콜아웃에 icon 속성이 있어도 아이콘(전구 등)을 렌더링하지 않는다.
 
 ## 검증
 

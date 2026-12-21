@@ -204,10 +204,9 @@ const attrOf = (attrs, name) =>
 
 function mdCustomBlock(tag, attrs, inner) {
   if (tag === "callout") {
-    const iconAttr = attrs.match(/icon="([^"]*)"/);
-    const icon = iconAttr ? iconAttr[1] : "💡"; // icon=""이면 아이콘 없음
+    // 콜아웃은 아이콘 없이 표시한다 (icon 속성이 있어도 렌더링하지 않음)
     const bg = (attrs.match(/color="(#[0-9a-fA-F]{3,8})"/) || [])[1];
-    return `<div class="md-callout" ${bg ? `style="background-color:${bg}"` : ""}>${icon ? `<span class="md-callout-icon">${esc(icon)}</span>` : ""}<div class="md-callout-body">${mdBlocks(inner.trim())}</div></div>`;
+    return `<div class="md-callout" ${bg ? `style="background-color:${bg}"` : ""}><div class="md-callout-body">${mdBlocks(inner.trim())}</div></div>`;
   }
   if (tag === "toggle") {
     const lines = inner.trim().split("\n");
