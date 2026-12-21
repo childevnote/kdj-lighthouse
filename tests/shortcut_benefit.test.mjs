@@ -265,4 +265,38 @@ check("전부 제외 폼 진단 응답", r.status === 200 && r.data.format === "
   r.data.applied === 0 && r.data.skipped_reasons?.unattributable === 1,
   JSON.stringify(r.data));
 
+// 금액 열이 뒤에 몰려 읽힌 OCR 순서 + 지출 행 이름 부가 표기 매칭
+ins.run("가상국밥 | 내 포인트 사용", "2026-12-19T18:25", 27000, 27000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "전체", "12월", "20일",
+  "쓸 때마다 돌려받기", "쓸 때마다 돌려받기",
+  "12월", "19일",
+  "토스프라임 캐시백", "가상국밥",
+  "페이스페이 적립", "가상국밥",
+  "결제", "가상국밥",
+  "1원", "3원", "1,000원", "80원", "-3,000원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name LIKE '가상국밥%'").all();
+check("금액 열 몰림 OCR + 부가 표기 이름 매칭", r.status === 200 &&
+  r.data.applied === 2 && rows.length === 1 && rows[0].prime === 1080,
+  JSON.stringify(r.data));
+
+// 가맹점이 제목보다 먼저 읽힌 순서
+ins.run("가상냉면", "2026-12-19T12:00", 11000, 11000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일", "가상냉면", "토스프라임 캐시백", "440원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상냉면'").all();
+check("가맹점 선행 OCR 순서 반영", r.status === 200 && r.data.applied === 1 &&
+  rows[0].prime === 440, JSON.stringify(r.data));
+
+// 혜택 날짜가 결제 다음 날이어도 핵심 이름 유일 일치면 ±1일 매칭
+ins.run("가상죽집", "2026-12-18T20:00", 9000, 9000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일", "토스프라임 캐시백", "가상죽집", "360원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상죽집'").all();
+check("날짜 ±1일 유일 매칭 반영", r.status === 200 && r.data.applied === 1 &&
+  r.data.date_fallback === 1 && rows[0].prime === 360, JSON.stringify(r.data));
+
 finish();

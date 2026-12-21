@@ -3509,7 +3509,16 @@ function parseTossPointOcr(text) {
     else if (m.mo != null) { state.mo = m.mo; state.d = null; } // 월만 다시 나오면 새 날짜 그룹
     else if (m.d != null) { state.d = m.d; }
   };
-  titles.forEach((tm, ti) => {
+  // 1차: 제목별 구간·날짜·가맹점·구간 내 금액 수집.
+  // 금액 열이 한꺼번에 뒤에 몰려 읽히는 OCR 순서에서는 구간 내 금액이
+  // 비므로, 금액 배정은 2차에서 전역 순서로 보정한다.
+  const amountRe = /([-+−–—])?\s*(\d[\d,]*)\s*원/g;
+  const allAmounts = [...flat.matchAll(amountRe)].map((m) => ({
+    index: m.index,
+    negative: !!m[1] && m[1] !== "+",
+    value: Number(m[2].replace(/,/g, "")),
+  }));
+  const entries = titles.map((tm, ti) => {
     const title = tm[1].replace(/\s+/g, " ");
     const segStart = tm.index + tm[0].length;
     const segEnd = ti + 1 < titles.length ? titles[ti + 1].index : flat.length;
@@ -3527,25 +3536,50 @@ function parseTossPointOcr(text) {
         applyMarker(m); consumed.add(m);
       }
     }
-    if (/쓸\s*때마다/.test(title)) { skip("unattributable"); return; }
-    if (title === "결제") { skip("point_payment"); return; }
-    const am = seg.match(/([-+−–—])?\s*(\d[\d,]*)\s*원/);
-    if (!am || am[1] === "-" || am[1] === "−" || am[1] === "–" || am[1] === "—") {
-      skip("no_amount"); return;
+    let merchant = cleanMerchant(seg);
+    if (!merchant) {
+      // 가맹점이 제목보다 먼저 읽힌 순서: 직전 제목 구간 꼬리의 마지막
+      // 텍스트 조각을 가맹점 후보로 본다 (금액·날짜 제거 후).
+      const prevEnd = ti > 0 ? titles[ti - 1].index + titles[ti - 1][0].length : 0;
+      const before = cleanMerchant(flat.slice(prevEnd, tm.index));
+      const parts = before.split(" ").filter(Boolean);
+      merchant = parts.length ? parts[parts.length - 1] : "";
     }
-    const amount = Number(am[2].replace(/,/g, ""));
-    const merchant = cleanMerchant(seg);
-    if (!amount || amount <= 0) { skip("no_amount"); return; }
-    if (!merchant || merchant.length > 40 || !/[가-힣A-Za-z]/.test(merchant)) {
-      skip("no_merchant"); return;
-    }
-    if (state.mo == null || state.d == null) { skip("no_date"); return; }
-    let y = now.getUTCFullYear();
-    if (state.mo === 12 && now.getUTCMonth() === 0) y -= 1;
-    if (state.mo === 1 && now.getUTCMonth() === 11) y += 1;
-    const date = `${y}-${pad(state.mo)}-${pad(state.d)}`;
-    items.push({ date, merchant, amount, kind: "prime", component: title });
+    return {
+      title, merchant, mo: state.mo, d: state.d,
+      segAmounts: allAmounts.filter((a) => a.index >= segStart && a.index < segEnd),
+      amount: null,
+    };
   });
+  // 2차: 금액 배정. 제목 수와 금액 수가 같고 구간 배정이 어긋나 있으면
+  // (금액 열 몰림) 등장 순서대로 1:1 배정하고, 아니면 구간 첫 금액을 쓴다.
+  const segAssigned = entries.filter((e) => e.segAmounts.length === 1).length;
+  if (allAmounts.length === entries.length && segAssigned < entries.length) {
+    entries.forEach((e, i) => { e.amount = allAmounts[i]; });
+  } else {
+    const orphans = allAmounts.filter((a) =>
+      !entries.some((e) => e.segAmounts[0] === a));
+    for (const e of entries) {
+      e.amount = e.segAmounts[0] || orphans.shift() || null;
+    }
+  }
+  for (const e of entries) {
+    if (/쓸\s*때마다/.test(e.title)) { skip("unattributable"); continue; }
+    if (e.title === "결제") { skip("point_payment"); continue; }
+    if (!e.amount || e.amount.negative || e.amount.value <= 0) {
+      skip("no_amount"); continue;
+    }
+    const merchant = e.merchant;
+    if (!merchant || merchant.length > 40 || !/[가-힣A-Za-z]/.test(merchant)) {
+      skip("no_merchant"); continue;
+    }
+    if (e.mo == null || e.d == null) { skip("no_date"); continue; }
+    let y = now.getUTCFullYear();
+    if (e.mo === 12 && now.getUTCMonth() === 0) y -= 1;
+    if (e.mo === 1 && now.getUTCMonth() === 11) y += 1;
+    const date = `${y}-${pad(e.mo)}-${pad(e.d)}`;
+    items.push({ date, merchant, amount: e.amount.value, kind: "prime", component: e.title });
+  }
   return { isForm: true, items, skipped, skipped_reasons: skippedReasons };
 }
 
@@ -3647,6 +3681,15 @@ async function handleShortcutBenefit(request, env, db) {
   const tossPoint = parseTossPointOcr(text.slice(0, 20000));
   const items = tossPoint.isForm ? tossPoint.items : parseBenefitOcr(text.slice(0, 20000));
   if (tossPoint.isForm && !items.length) {
+    // 반영 0건이어도 개수 진단을 기록해 다음 실패 지점을 구분할 수 있게 한다.
+    await recordHistory(db, {
+      actor: "단축어", entity: "shortcut-benefit", entityId: null,
+      menu: "지출", title: "단축어 혜택 반영", action: "수정",
+      summary: `혜택 반영 0건 · 제외 ${tossPoint.skipped}건 ` +
+        `(귀속불가 ${tossPoint.skipped_reasons.unattributable} · 포인트결제 ${tossPoint.skipped_reasons.point_payment} · ` +
+        `금액없음 ${tossPoint.skipped_reasons.no_amount} · 가맹점없음 ${tossPoint.skipped_reasons.no_merchant} · 날짜없음 ${tossPoint.skipped_reasons.no_date})`,
+      before: null, after: null,
+    }).catch(() => {});
     return json({ ok: true, format: "toss-point", parsed: 0, applied: 0,
       skipped: tossPoint.skipped, unmatched: 0,
       skipped_reasons: tossPoint.skipped_reasons });
@@ -3674,7 +3717,7 @@ async function handleShortcutBenefit(request, env, db) {
 
 // 혜택 항목 적용 코어: 원장 멱등 + 구성요소 합산(필드는 원장 합계와 기존 값 중 큰 쪽)
 async function applyBenefitItems(db, items) {
-  let applied = 0, skipped = 0, unmatched = 0;
+  let applied = 0, skipped = 0, unmatched = 0, dateFallback = 0;
   const unmatchedReasons = { no_row_same_day: 0, merchant_mismatch: 0 };
   const seen = new Set();
   for (const item of items) {
@@ -3687,18 +3730,44 @@ async function applyBenefitItems(db, items) {
       "SELECT line_hash FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
     ).bind(USER_ID, hash).first();
     if (dup) { skipped++; continue; }
-    // 매칭: 날짜(일) + 가맹점 부분 일치. 정확 일치를 우선하고,
+    // 매칭: 날짜(일) + 가맹점 일치. 정확 일치 > 핵심 이름 일치
+    // (구분자 뒤 부가 표기 제거) > 부분 일치 순으로 우선하고,
     // 같은 가맹점·같은 날 행이 여럿이면 가장 먼저 기록된 행에 합산한다.
+    // 같은 날 매칭이 없으면 ±1일에서 핵심 이름이 정확히 맞는 행이
+    // 하나뿐일 때만 그 행으로 본다 (혜택 날짜와 결제 날짜 어긋남 흡수).
+    const coreOf = (s) => normalizeMerchant(
+      String(s || "").split(/[|·•・]/)[0]);
+    const target = normalizeMerchant(item.merchant);
+    const targetCore = coreOf(item.merchant);
+    const pickFrom = (rows, strict) => {
+      const scored = rows.map((r) => {
+        const rn = normalizeMerchant(r.name);
+        const rc = coreOf(r.name);
+        let score = 0;
+        if (rn && rn === target) score = 3;
+        else if (rc && targetCore && rc === targetCore) score = 2;
+        else if (!strict && rn && target && (rn.includes(target) || target.includes(rn))) score = 1;
+        return { r, score };
+      }).filter((x) => x.score > 0);
+      if (!scored.length) return null;
+      const best = Math.max(...scored.map((x) => x.score));
+      const top = scored.filter((x) => x.score === best);
+      if (strict && top.length !== 1) return null;
+      return top[0].r;
+    };
     const rows = (await db.prepare(
       "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 10) = ? ORDER BY id"
     ).bind(USER_ID, item.date).all()).results;
-    const target = normalizeMerchant(item.merchant);
-    const matched = rows.filter((r) => {
-      const rn = normalizeMerchant(r.name);
-      return rn && target && (rn.includes(target) || target.includes(rn));
-    });
-    const exact = matched.filter((r) => normalizeMerchant(r.name) === target);
-    const row = (exact.length ? exact : matched)[0];
+    let row = pickFrom(rows, false);
+    if (!row) {
+      const near = (await db.prepare(
+        `SELECT * FROM expenses WHERE user_id = ?
+          AND substr(paid_at, 1, 10) BETWEEN date(?, '-1 day') AND date(?, '+1 day')
+          ORDER BY id`
+      ).bind(USER_ID, item.date, item.date).all()).results;
+      row = pickFrom(near, true);
+      if (row) dateFallback++;
+    }
     if (!row) { unmatched++; unmatchedReasons[rows.length ? "merchant_mismatch" : "no_row_same_day"]++; continue; }
     await db.prepare(
       `INSERT INTO shortcut_benefit_lines (user_id, line_hash, expense_id, kind, amount, created_at)
@@ -3729,7 +3798,8 @@ async function applyBenefitItems(db, items) {
     summary: `혜택 반영 ${applied}건 · 중복 스킵 ${skipped}건 · 미매칭 ${unmatched}건`,
     before: null, after: null,
   }).catch(() => {});
-  return { applied, skipped, unmatched, unmatched_reasons: unmatchedReasons };
+  return { applied, skipped, unmatched, unmatched_reasons: unmatchedReasons,
+    date_fallback: dateFallback };
 }
 
 // 관리 페이지 토큰 발급/재발급/폐기 (로그인 세션 전용)
