@@ -351,7 +351,7 @@ globalThis.fetch = realFetch;
     home.includes("국내") && home.includes('"popular", label: "인기"') &&
     home.includes("/api/news?tab="));
   check("홈: 뉴스 비동기 + 실패 문구", home.includes("mountNews(el)") &&
-    home.includes("뉴스를 불러오지 못했어"));
+    home.includes("뉴스를 불러오지 못했습니다"));
   check("홈: 뉴스 탭 프리페치 + 재시도", home.includes("requestIdleCallback") &&
     home.includes("fetchTab"));
   check("홈: 뉴스 제목 이스케이프", home.includes("esc(it.title)") && home.includes('rel="noopener noreferrer"'));

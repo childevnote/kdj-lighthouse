@@ -59,7 +59,7 @@ function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result).split(",")[1] || "");
-    r.onerror = () => reject(new Error("파일을 읽지 못했어"));
+    r.onerror = () => reject(new Error("파일을 읽지 못했습니다"));
     r.readAsDataURL(blob);
   });
 }
@@ -72,8 +72,8 @@ function loadLib(src, globalName) {
     s.src = src;
     s.onload = () => (window[globalName]
       ? resolve(window[globalName])
-      : reject(new Error("변환 라이브러리를 불러오지 못했어")));
-    s.onerror = () => reject(new Error("변환 라이브러리를 불러오지 못했어"));
+      : reject(new Error("변환 라이브러리를 불러오지 못했습니다")));
+    s.onerror = () => reject(new Error("변환 라이브러리를 불러오지 못했습니다"));
     document.head.appendChild(s);
   });
   return libPromises[src];
@@ -104,8 +104,8 @@ function postFile(payload, onProgress) {
       if (xhr.status >= 200 && xhr.status < 300) { onProgress?.(100); resolve(data); }
       else reject(new Error(data.error || `업로드 실패 (${xhr.status})`));
     };
-    xhr.onerror = () => reject(new Error("네트워크 오류로 업로드하지 못했어"));
-    xhr.onabort = () => reject(new Error("업로드가 중단됐어"));
+    xhr.onerror = () => reject(new Error("네트워크 오류로 업로드하지 못했습니다"));
+    xhr.onabort = () => reject(new Error("업로드가 중단되었습니다"));
     xhr.send(body);
   });
 }
@@ -134,7 +134,7 @@ async function uploadConverted(file, onStatus, convert, origLabel) {
   try {
     blob = await convert(file);
   } catch {
-    throw new Error(`${file.name}: ${origLabel} 변환에 실패했어`);
+    throw new Error(`${file.name}: ${origLabel} 변환에 실패했습니다`);
   }
   if (blob.size > IMAGE_MAX_BYTES) {
     throw new Error(`${file.name}: 변환본이 ${mb(blob.size)}라 상한 ${mb(IMAGE_MAX_BYTES)}를 넘어서 못 올려`);
@@ -234,15 +234,15 @@ const RECORDER_MIMES = [
 // 캔버스 캡처 + MediaRecorder로 실시간 재인코딩한다.
 // 오디오는 WebAudio로 캡처해 스피커로는 나가지 않게 한다.
 async function optimizeVideo(file, meta, onStatus) {
-  if (typeof MediaRecorder === "undefined") throw new Error("이 브라우저는 동영상 최적화를 지원하지 않아");
+  if (typeof MediaRecorder === "undefined") throw new Error("이 브라우저는 동영상 최적화를 지원하지 않습니다");
   const mimeType = RECORDER_MIMES.find((m) => MediaRecorder.isTypeSupported(m));
-  if (!mimeType) throw new Error("이 브라우저는 동영상 최적화를 지원하지 않아");
+  if (!mimeType) throw new Error("이 브라우저는 동영상 최적화를 지원하지 않습니다");
 
   const { width, height } = videoTargetSize(meta.width, meta.height);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  if (typeof canvas.captureStream !== "function") throw new Error("이 브라우저는 동영상 최적화를 지원하지 않아");
+  if (typeof canvas.captureStream !== "function") throw new Error("이 브라우저는 동영상 최적화를 지원하지 않습니다");
   const ctx = canvas.getContext("2d");
 
   const url = URL.createObjectURL(file);
@@ -276,12 +276,12 @@ async function optimizeVideo(file, meta, onStatus) {
   try {
     await new Promise((resolve, reject) => {
       video.onloadedmetadata = resolve;
-      video.onerror = () => reject(new Error("동영상을 읽지 못했어"));
+      video.onerror = () => reject(new Error("동영상을 읽지 못했습니다"));
     });
     await audioCtx?.resume().catch(() => {});
     const done = new Promise((resolve, reject) => {
       recorder.onstop = resolve;
-      recorder.onerror = () => reject(new Error("동영상 최적화에 실패했어"));
+      recorder.onerror = () => reject(new Error("동영상 최적화에 실패했습니다"));
     });
     let raf = 0;
     let lastPct = -1;
@@ -309,7 +309,7 @@ async function optimizeVideo(file, meta, onStatus) {
     await Promise.race([
       new Promise((resolve) => { video.onended = resolve; }),
       new Promise((_, reject) => setTimeout(
-        () => reject(new Error("동영상 최적화가 너무 오래 걸려 중단했어")),
+        () => reject(new Error("동영상 최적화가 너무 오래 걸려 중단했습니다")),
         Math.max(30_000, (meta.duration || 60) * 1000 + 20_000))),
     ]);
     cancelAnimationFrame(raf);
@@ -323,7 +323,7 @@ async function optimizeVideo(file, meta, onStatus) {
   }
   const type = mimeType.split(";")[0];
   const blob = new Blob(chunks, { type });
-  if (!blob.size) throw new Error("동영상 최적화 결과가 비어 있어");
+  if (!blob.size) throw new Error("동영상 최적화 결과가 비어 있습니다");
   status(onStatus, `${file.name} 동영상 최적화 완료 (${mb(file.size)} → ${mb(blob.size)})`, "optimize", 100);
   return { blob, mime: type, ext: type === "video/mp4" ? "mp4" : "webm" };
 }
@@ -362,7 +362,7 @@ async function uploadVideo(file, name, videoMime, onStatus) {
   const playable = blob !== file || meta.playable;
   return playable
     ? [`<video src="/api/files/${r.id}" controls preload="metadata"></video>`]
-    : [`[🎬 ${name} 다운로드](/api/files/${r.id}) (브라우저에서 바로 재생이 안 되는 형식이라 다운로드해서 봐야 해)`];
+    : [`[🎬 ${name} 다운로드](/api/files/${r.id}) (브라우저에서 바로 재생이 안 되는 형식이라 다운로드해서 보셔야 합니다)`];
 }
 
 // 파일 1개를 업로드하고 본문에 넣을 마크다운 줄들을 반환한다.
@@ -401,7 +401,7 @@ export async function uploadMediaFile(file, onStatus = () => {}) {
       return [`<pdf src="/api/files/${r.id}" title="${name.replace(/"/g, "")}" />`];
     return [`[📎 ${name}](/api/files/${r.id})`];
   }
-  throw new Error(`${name}: 지원하지 않는 형식이야 (${file.type || ext || "알 수 없음"})`);
+  throw new Error(`${name}: 지원하지 않는 형식입니다 (${file.type || ext || "알 수 없음"})`);
 }
 
 export function pickMediaFiles(accept) {

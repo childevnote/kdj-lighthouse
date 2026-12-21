@@ -50,7 +50,7 @@ check("SW: API·인증·로그인 캐시 개입 금지",
   sw.includes('url.pathname.startsWith("/auth/")') &&
   sw.includes('url.pathname === "/login"'));
 check("SW: 네트워크 우선 + 오프라인 안내 + 옛 캐시 정리",
-  sw.includes("await fetch(req)") && sw.includes("오프라인이에요") &&
+  sw.includes("await fetch(req)") && sw.includes("오프라인입니다") &&
   sw.includes("caches.delete(k)") && sw.includes("skipWaiting"));
 check("app.js: 서비스워커 등록 + 재방문 시 업데이트 확인",
   app.includes('navigator.serviceWorker.register("/sw.js")') &&

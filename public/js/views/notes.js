@@ -217,7 +217,7 @@ function paintSelBar(kind, el, st, base) {
       apiWrite(`/api/notes/${id}`, "DELETE", null, { silent: true })));
     const failed = results.filter((r) => r.status === "rejected").length;
     if (failed) {
-      showAlert(`${failed}개 삭제에 실패했어요. 목록을 다시 불러옵니다.`);
+      showAlert(`${failed}개 삭제에 실패했습니다. 목록을 다시 불러옵니다.`);
       st.list = null; st.results = null; st.resultsQuery = null;
       renderNotes(kind);
     } else {
@@ -482,7 +482,7 @@ async function renderNoteDetail(kind, el, st, token) {
     if (!dirty) return !failed;
     const payload = collect();
     if (!payload.title) {
-      setStatus("제목을 입력하면 저장돼요", true);
+      setStatus("제목을 입력하면 저장됩니다", true);
       return false;
     }
     dirty = false;
@@ -535,7 +535,7 @@ async function renderNoteDetail(kind, el, st, token) {
     if (activeNoteSaver !== saver) return true;
     if (!saver.isDirty()) { activeNoteSaver = null; return true; }
     if (await flush()) { activeNoteSaver = null; return true; }
-    if (await showConfirm("저장하지 못한 변경이 있어요. 그래도 나갈까요?", { okLabel: "나가기" })) {
+    if (await showConfirm("저장하지 못한 변경이 있습니다. 그래도 나가시겠습니까?", { okLabel: "나가기" })) {
       activeNoteSaver = null;
       return true;
     }
@@ -579,7 +579,7 @@ async function renderNoteDetail(kind, el, st, token) {
 
   $('[data-role="note-back"]', el).addEventListener("click", async () => {
     if (saver.isDirty() && !(await flush())) {
-      if (!await showConfirm("저장하지 못한 변경이 있어요. 그래도 나갈까요?", { okLabel: "나가기" })) return;
+      if (!await showConfirm("저장하지 못한 변경이 있습니다. 그래도 나가시겠습니까?", { okLabel: "나가기" })) return;
     }
     if (activeNoteSaver === saver) activeNoteSaver = null;
     setLeaveGuard(null);

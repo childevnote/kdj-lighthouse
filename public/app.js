@@ -288,7 +288,7 @@ async function show(view, opts = {}) {
     rendered.delete(view);
     delete el.dataset.init;
     reportClientError(e, `view:${view}`);
-    el.innerHTML = `<div class="card"><p class="empty">불러오지 못했어. 잠시 후 다시 시도해줘.</p>
+    el.innerHTML = `<div class="card"><p class="empty">불러오지 못했습니다. 잠시 후 다시 시도해 주세요.</p>
       <p style="text-align:center"><button class="btn" data-view-retry>다시 시도</button></p></div>`;
     el.querySelector("[data-view-retry]")?.addEventListener("click", () => show(view));
   } finally {

@@ -10,7 +10,7 @@ const OFFLINE_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8"
 <style>body{font-family:-apple-system,"Segoe UI",sans-serif;display:flex;min-height:100dvh;align-items:center;justify-content:center;margin:0;background:#111;color:#f2f2f2;padding:24px;box-sizing:border-box;text-align:center}
 h1{font-size:20px;margin:0 0 8px}p{color:#a8adb3;font-size:14px;margin:0 0 20px;line-height:1.6}
 button{min-height:48px;padding:12px 24px;border:0;border-radius:8px;background:#f2f2f2;color:#111;font-size:15px;font-weight:700}</style>
-</head><body><div><h1>오프라인이에요</h1><p>네트워크에 연결되면 다시 불러올 수 있어요.</p>
+</head><body><div><h1>오프라인입니다</h1><p>네트워크에 연결되면 다시 불러올 수 있습니다.</p>
 <button onclick="location.reload()">다시 시도</button></div></body></html>`;
 
 self.addEventListener("install", (e) => {

@@ -125,7 +125,7 @@ function relTime(isoStr) {
 
 const safeNewsLink = (u) => /^https?:\/\//i.test(String(u || "")) ? u : "#";
 function newsListHtml(items) {
-  if (!items?.length) return `<div class="stat-sub">표시할 뉴스가 없어</div>`;
+  if (!items?.length) return `<div class="stat-sub">표시할 뉴스가 없습니다</div>`;
   return `<ul class="news-list">${items.map((it, i) => `
     <li><a class="news-item" href="${esc(safeNewsLink(it.link))}" target="_blank" rel="noopener noreferrer"
       ${it.summary ? `data-news-idx="${i}"` : ""}>
@@ -214,7 +214,7 @@ function mountNews(el) {
       }
     } catch {
       if (current === tab && body.isConnected) {
-        body.innerHTML = `<div class="stat-sub">뉴스를 불러오지 못했어</div>`;
+        body.innerHTML = `<div class="stat-sub">뉴스를 불러오지 못했습니다</div>`;
       }
     }
   };
@@ -287,7 +287,7 @@ async function mountBudget(el) {
         })}
       </div>`;
   } catch {
-    if (body.isConnected) body.innerHTML = `<div class="stat-sub">지출 데이터를 불러오지 못했어</div>`;
+    if (body.isConnected) body.innerHTML = `<div class="stat-sub">지출 데이터를 불러오지 못했습니다</div>`;
   }
 }
 
