@@ -2897,6 +2897,16 @@ function parsePhotoExpenseOcr(text) {
   const validAmount = (a) => Number.isFinite(a) && a > 0 && a <= 50000000;
   const AMT = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\s*원|\\d{1,3}(?:,\\d{3})+";
   const amtVal = (s) => Number(s.replace(/[^\d]/g, ""));
+  // 이름 정리: 상태바 잔재(시간·퍼센트·기호 나열)와 한자 단독 토큰이
+  // 이름 앞에 붙어 읽히는 OCR 쓰레기를 걷어낸다. 정상 이름은 건드리지 않는다.
+  const cleanOcrName = (name) => {
+    let toks = String(name || "").split(/\s+/).filter(Boolean)
+      .filter((t) => !/%/.test(t) && !/^[\u3400-\u9fff]$/.test(t) &&
+        !/^[^\p{L}\p{N}]+$/u.test(t));
+    while (toks.length > 1 && (/^\d{1,2}:\d{2}$/.test(toks[0]) ||
+        /^\d+$/.test(toks[0]))) toks.shift();
+    return toks.join(" ").replace(/^[^가-힣A-Za-z0-9(]+/, "").trim();
+  };
 
   // --- 신한카드 카드이용내역 ---
   // 실제 OCR 순서: 가맹점 → 일시 → 본인/일시불/신용 라벨 → 금액 → 다음 가맹점 …
@@ -2905,7 +2915,18 @@ function parsePhotoExpenseOcr(text) {
   const dts = [...flat.matchAll(dtRe)];
   const isShinhan = flat.includes("카드이용내역") || flat.includes("매출전표") ||
     (dts.length >= 1 && /일시불|할부/.test(flat));
-  if (isShinhan && !dts.length) return { format: "shinhan", items, skipped };
+  const shinhanDiag = (mode) => {
+    const toks = [];
+    const re = /(\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}\s+\d{1,2}:\d{2})|(본인\s*\d+\*?|일시불|할부|신용|체크|자동납부)|((?:\d{1,3}(?:,\d{3})+|\d+)\s*원|\d{1,3}(?:,\d{3})+)|(\d+\s*%)|(?<!\d)(\d{1,2}:\d{2})(?!\d)|([\u3400-\u9fff])|(\S+)/g;
+    for (const m of flat.matchAll(re)) {
+      toks.push(m[1] ? "D" : m[2] ? "L" : m[3] ? "A" : m[4] ? "%" : m[5] ? "t" : m[6] ? "H" : "n");
+    }
+    return { mode, dates: dts.length,
+      labels: (flat.match(/일시불|할부/g) || []).length,
+      neg_amounts: 0, pos_amounts: toks.filter((x) => x === "A").length,
+      pattern: toks.join("").slice(0, 400) };
+  };
+  if (isShinhan && !dts.length) return { format: "shinhan", items, skipped, diag: shinhanDiag("none") };
   if (isShinhan && dts.length) {
     const stripLabels = (s) => s
       .replace(/본인\s*\d+\*?/g, " ")
@@ -2982,7 +3003,7 @@ function parsePhotoExpenseOcr(text) {
       });
     }
     for (const p of parsed) {
-      const name = (p.name || "").replace(/^[\s·•|]+|[\s·•|]+$/g, "").trim();
+      const name = cleanOcrName((p.name || "").replace(/^[\s·•|]+|[\s·•|]+$/g, "").trim());
       if (!validName(name) || !validAmount(p.amount) || p.cancel) { skipped++; continue; }
       if (p.mo < 1 || p.mo > 12 || p.d < 1 || p.d > 31 || p.h > 23 || p.mi > 59) { skipped++; continue; }
       const method = p.check ? "계좌이체"
@@ -2993,7 +3014,9 @@ function parsePhotoExpenseOcr(text) {
         taxi: /택시|카카오\s*T/i.test(name), dateOnly: false,
       });
     }
-    return { format: "shinhan", items, skipped };
+    const diag = shinhanDiag(orderA ? "A" : "B");
+    diag.segs = parsed.map((p) => (p.name || "").split(/\s+/).filter(Boolean).length).join(",");
+    return { format: "shinhan", items, skipped, diag };
   }
 
   // --- KB 계좌 내역 ---
@@ -3399,6 +3422,14 @@ function ensureExpenseSource(db) {
 // - 이름 교체: 사진 속 이름으로 바꾸되, 페이 이름 같은 일반명으로 구체적인
 //   가맹점명을 덮지 않는다 (KB 행의 상대 이름이 페이명인 경우 등).
 // 이름·시간 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
+// 깨진 이름 판정: 퍼센트·@·한자·기호 덩어리가 섞인 OCR 이름은
+// 기존의 멀쩡한 이름을 덮지 않는다.
+const isBrokenExpenseName = (name) => {
+  const n = String(name || "").trim();
+  return !n || /%|@|[\u3400-\u9fff]/.test(n) ||
+    /(?:^|\s)[^\p{L}\p{N}\s]{2,}(?:\s|$)/u.test(n) ||
+    !/[가-힣A-Za-z]/.test(n);
+};
 const GENERIC_EXPENSE_NAMES = /^(토스페이|카카오페이|네이버페이|페이코|페이스페이|비바리퍼블리카|신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드)$/;
 async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) {
   let created = 0, duplicate = 0, renamed = 0;
@@ -3450,7 +3481,10 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
       const sets = [], binds = [];
       const genericNew = GENERIC_EXPENSE_NAMES.test(item.name.trim());
       const genericOld = GENERIC_EXPENSE_NAMES.test((match.name || "").trim());
-      if (match.name !== item.name && !(genericNew && !genericOld)) {
+      const brokenNew = isBrokenExpenseName(item.name);
+      const brokenOld = isBrokenExpenseName(match.name);
+      if (match.name !== item.name && !(genericNew && !genericOld) &&
+          !(brokenNew && !brokenOld)) {
         sets.push("name = ?"); binds.push(item.name); renamed++;
       }
       if (!item.dateOnly && match.paid_at.slice(11, 16) === "00:00") {

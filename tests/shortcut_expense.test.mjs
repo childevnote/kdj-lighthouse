@@ -216,6 +216,27 @@ r = await call("POST", "/api/shortcut/expense", { body: { text: shinhanReal }, h
 check("신한 실제 OCR 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
   JSON.stringify(r.data));
 
+// 신한 이름 정리: 상태바 잔재·한자 단독 접두 제거, diag 패턴 포함
+const shinhanDirty = "15:05 ....@ 80% 카드이용내역(매출전표) 총 2건 " +
+  "日 ....@ 80% < 가짜상태바상점 2026.12.22 09:00 · 본인 123* · 일시불 · 신용 4,400원 " +
+  "是 가짜한자상점 2026.12.22 10:00 · 본인 123* · 일시불 · 신용 5,500원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: shinhanDirty }, headers: auth3 });
+check("신한 이름 쓰레기 제거", r.status === 200 && r.data.created === 2 &&
+  !!r.data.diag?.pattern, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name FROM expenses WHERE substr(paid_at,1,10)='2026-12-22' ORDER BY paid_at").all();
+check("신한 정리된 이름", rows.map((x) => x.name).join(",") === "가짜상태바상점,가짜한자상점",
+  JSON.stringify(rows));
+
+// 깨진 이름은 기존의 멀쩡한 이름을 덮지 않음
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '좋은이름상점', '2026-12-23T12:00', 6600, 6600, '기타', '신용카드', '지출', '2026-12', '수동입력')`).run();
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 총 1건 깨진@이름상점 2026.12.23 12:00 · 본인 123* · 일시불 · 신용 6,600원" } });
+check("깨진 이름 교체 안 함", r.data.created === 0 && r.data.duplicate === 1 && r.data.renamed === 0,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name FROM expenses WHERE paid_at='2026-12-23T12:00'").all();
+check("좋은 이름 유지", rows.length === 1 && rows[0].name === "좋은이름상점", JSON.stringify(rows));
+
 // 토스 실제 OCR: 줄 합침 + 유니코드 마이너스 + 달력 합계 + 첫 구분 앞 항목
 const tossReal = "12월 전체 카드 입·출금 투자 페이·기타 일 월 화 수 목 금 토 " +
   "20 21 22 23 24 25 26 -11,000원 " +
