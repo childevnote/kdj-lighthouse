@@ -799,6 +799,35 @@ export async function renderAdmin() {
     </div>`
   );
 
+  // 성능 실측: 기준선(최적화 전 비인증 실측)과 이번 로드 실측 비교.
+  // 측정 조건이 달라 절대 비교는 아니고, 방향 확인용이다.
+  const perf = d.perf || {};
+  const base = perf.baseline || {};
+  const nav = performance.getEntriesByType?.("navigation")?.[0];
+  const navTtfb = nav && nav.responseStart > 0
+    ? Math.round(nav.responseStart - nav.requestStart) : null;
+  const fontRes = (performance.getEntriesByType?.("resource") || [])
+    .filter((x) => /pretendard/i.test(x.name));
+  const fontBytes = fontRes.reduce((s, x) => s + (x.transferSize || 0), 0);
+  const perfRow = (name, before, now) => `
+    <div class="legend-row"><span class="name">${esc(name)}</span>
+      <span class="amt">${esc(before)} → <b>${esc(now)}</b></span></div>`;
+  const perfHtml = card(
+    "성능 실측",
+    `기준선 ${esc(base.measured_at || "-")} 최적화 전 비인증 실측 · 현재는 이번 로드 실측 (조건이 달라 방향 확인용)`,
+    `<div class="legend" style="gap:12px">
+      ${perfRow("문서 TTFB", (base.root_ttfb_ms ?? "-") + "ms (홈 302)",
+        navTtfb == null ? "측정 불가" : navTtfb + "ms (이번 문서)")}
+      ${perfRow("API 왕복", "기준선 없음", pingMs + "ms (통계+핑)")}
+      ${perfRow("DB 응답", "기준선 없음",
+        (perf.current?.db_ms ?? h.db_ms) + "ms (핑) · 통계 집계 " + (perf.current?.stats_ms ?? "-") + "ms")}
+      ${perfRow("워커 크기", fmtBytes(base.worker_bytes_before), fmtBytes(base.worker_bytes_after))}
+      ${perfRow("폰트", fmtBytes(base.font_bytes) + " 자체 서빙 " + (base.font_ms ?? "-") + "ms",
+        fontBytes > 0 ? fmtBytes(fontBytes) + " CDN 서브셋 (이번 로드 전송량)" : "CDN 서브셋 (캐시됨)")}
+      ${perfRow("홈 초기 API", (base.home_api_count ?? "-") + "개 병렬", "병렬 유지")}
+    </div>`
+  );
+
   // 에러 원인 정리: api_errors를 종류별로 묶은 그룹 + 해석 (서버가 분류해 내려줌)
   const errSummary = d.error_summary || { total_30d: 0, total_7d: 0, groups: [] };
   const errGroups = errSummary.groups || [];
@@ -864,6 +893,7 @@ export async function renderAdmin() {
         `노트 ${num(totalNotes, 0)}건 · 본문 ${num(totalChars, 0)}자 · 파일 ${fmtBytes(fileMenu?.bytes)}`)}
       ${statCard("응답 지연", pingMs + "ms", "관리 통계+핑 왕복 기준")}
     </div>
+    <div class="stack">${perfHtml}</div>
     <div class="stack">${quotaHtml}</div>
     <div class="grid grid-2 stack">
       ${card("헬스체크", "서버 " + new Date(d.server_time).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }) + " KST", `

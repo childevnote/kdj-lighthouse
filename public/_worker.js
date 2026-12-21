@@ -5512,6 +5512,18 @@ const CF_LIMITS = {
   workers_cpu_ms_per_request: 10,
 };
 
+// 최적화 실측 기준선 (2026-12-21 최적화 전 비인증 실측, OPTIMIZATION_AUDIT.md)
+const PERF_BASELINE = {
+  measured_at: "2026-12-21",
+  home_api_count: 7,          // 홈 초기 API, 병렬 호출 (직렬 워터폴 없음)
+  root_ttfb_ms: 280,          // / 302 응답
+  login_ttfb_ms: 420,         // /login
+  font_ms: 500,               // 자체 서빙 폰트
+  font_bytes: 517 * 1024,
+  worker_bytes_before: 1062177,
+  worker_bytes_after: 278293, // 폰트 CDN 전환 후
+};
+
 const kstNow = () => new Date(Date.now() + KST_OFFSET_MS);
 
 // 알려진 경로만 그룹으로 남기고 나머지는 other로 묶는다 (가짜 경로로 행 부풀리기 방지)
@@ -5641,6 +5653,7 @@ async function adminStats(env, request) {
   const utcToday = new Date().toISOString().slice(0, 10);
 
   // 모든 독립 집계 쿼리를 병렬 실행 + 12개 테이블 행수는 단일 스칼라 서브쿼리로 통합
+  const tStats = Date.now();
   const [
     totals,
     byGroup,
@@ -5750,6 +5763,11 @@ async function adminStats(env, request) {
   return {
     server_time: new Date().toISOString(),
     health: { db_ok: dbOk, db_ms: dbMs, session_exp: sess?.exp ?? null },
+    // 성능 실측: 기준선(최적화 전)과 이번 요청의 서버 실측값
+    perf: {
+      baseline: PERF_BASELINE,
+      current: { db_ms: dbMs, stats_ms: Date.now() - tStats },
+    },
     requests: {
       counting_since: counting?.since ?? null,
       today: totals?.today ?? 0,
