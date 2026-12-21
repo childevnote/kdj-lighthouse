@@ -350,4 +350,29 @@ check("KB 잔액 오인 방지", r.status === 200 && r.data.created === 1 && r.d
 rows = sqlite.prepare("SELECT * FROM expenses WHERE amount = 99000").all();
 check("KB 잔액 기록 없음", rows.length === 0, JSON.stringify(rows));
 
+
+// 토스 열 단위 OCR: 이름·라벨 열 먼저, 금액 열 뒤에 몰림 (이름 합침·금액 밀림 방지)
+const tossColumn = "09:23 71% 12월 전체 카드 입·출금 투자 페이·기타 일 월 화 수 목 금 토 " +
+  "20 21 22 23 24 25 26 -8,000원 +1,000원 -9,000원 " +
+  "내 계좌 이체 자유적금 → 가짜뱅크 통장 " +
+  "20일 일요일 열송금상대 내 가짜 계좌 " +
+  "19일 토요일 열식당 Toss One 열카페 Toss One 열마트 | 내 포인트 사용 가짜은행 " +
+  "열커피 가짜은행 열플래닛 Toss One " +
+  "100,001원 -8,000원 -6,500원 -5,600원 -27,100원 31,000원 -5,100원 10,000원 -15,000원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumn }, headers: auth3 });
+check("토스 열 단위 OCR 건별 기록", r.status === 200 && r.data.format === "toss" &&
+  r.data.parsed === 6 && r.data.created === 6, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount, method, paid_at FROM expenses WHERE name LIKE '열%' ORDER BY paid_at DESC, amount DESC").all();
+check("토스 열 단위 행 내용(맨 아래 포함·금액 안 밀림)", rows.length === 6 &&
+  rows.find((x) => x.name === "열송금상대").amount === 8000 &&
+  rows.find((x) => x.name === "열송금상대").paid_at.startsWith("2026-12-20") &&
+  rows.find((x) => x.name === "열식당").amount === 6500 &&
+  rows.find((x) => x.name === "열마트").amount === 27100 &&
+  rows.find((x) => x.name === "열마트").method === "계좌결제" &&
+  rows.find((x) => x.name === "열커피").amount === 5100 &&
+  rows.find((x) => x.name === "열플래닛").amount === 15000, JSON.stringify(rows));
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumn }, headers: auth3 });
+check("토스 열 단위 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 6,
+  JSON.stringify(r.data));
+
 finish();

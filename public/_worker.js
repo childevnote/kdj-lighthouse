@@ -3133,6 +3133,110 @@ function parsePhotoExpenseOcr(text) {
     .replace(/(?<![\d,])\d{1,2}(?![\d,:])/g, " ")
     .replace(/[·•]/g, " ")
     .replace(/\s+/g, " ").trim();
+  const labelRe = /(Toss\s*One|토스원|내\s*\S+\s*계좌|(?:토스뱅크\s*)?체크카드|\S+은행)/gi;
+  const methodOf = (chunk, name) => /Toss\s*One|토스원/i.test(chunk) ? "신용카드"
+    : /체크카드/.test(chunk) ? "계좌이체"
+    : /내\s*\S*\s*계좌/.test(chunk) ? "계좌이체"
+    : /은행/.test(chunk) ? "계좌결제"
+    : /포인트\s*사용/.test(chunk) ? "포인트" : "신용카드";
+  const pushToss = (day, chunk, amount) => {
+    const name = cleanChunk(chunk);
+    if (!validName(name) || !validAmount(amount)) { skipped++; return; }
+    const method = methodOf(chunk, name);
+    items.push({
+      name, amount,
+      method: name.includes("비바리퍼블리카") ? "토스페이" : method,
+      category: classifyExpense(name),
+      paid_at: `${year}-${pad(month)}-${pad(day)}T00:00`,
+      taxi: /택시|카카오\s*T/i.test(name), dateOnly: true,
+    });
+  };
+
+  // 열 단위 OCR 감지: 이름·라벨 열이 먼저 나오고 금액 열이 뒤에 몰리면
+  // 한 덩어리에 라벨이 여러 개 들어가고, 뒤쪽 금액들은 앞 텍스트가 비어 있다.
+  // 이 경우 교대 순서로 읽으면 이름이 합쳐지고 금액이 한 칸씩 밀린다.
+  let columnMode = false;
+  {
+    const amtRe = /([-−–—])?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/g;
+    let prevEnd = 0;
+    for (const am of flat.matchAll(amtRe)) {
+      const chunk = flat.slice(prevEnd, am.index);
+      prevEnd = am.index + am[0].length;
+      // 달력 합계 때문에 빈 덩어리 음수가 생기는 교대 순서와 구분하기 위해
+      // 한 덩어리에 라벨이 2개 이상 들어간 경우만 열 단위로 판정한다.
+      if ((chunk.match(labelRe) || []).length >= 2) columnMode = true;
+    }
+  }
+
+  if (columnMode) {
+    // 항목(이름+라벨)을 날짜 구간별로 수집하고, 금액은 마지막 라벨 뒤에
+    // 몰린 금액 열에서 순서대로 1:1 배정한다. 달력 합계·캐시백 부가 금액은
+    // 라벨 열 안에 있어 금액 열에 섞이지 않는다.
+    const entries = [];
+    let lastLabelEnd = -1;
+    sections.forEach((sec, secIdx) => {
+      if (sec.day < 1 || sec.day > 31) return;
+      const text = sec.text.replace(/([-−–—])?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/g, " ");
+      let prevEnd = 0, found = 0;
+      for (const lm of text.matchAll(labelRe)) {
+        found++;
+        let nameText = text.slice(prevEnd, lm.index);
+        prevEnd = lm.index + lm[0].length;
+        // 자기 계좌 이체 항목이 다음 항목 이름 앞에 붙어 읽힌 경우 분리해
+        // 금액 배정 순서만 소비하고 기록에서는 제외한다.
+        const own = nameText.match(/내\s*계좌\s*이체/);
+        if (own) {
+          entries.push({ day: sec.day, chunk: "내 계좌 이체", exclude: true });
+          nameText = nameText.slice(own.index + own[0].length);
+        }
+        entries.push({ day: sec.day, chunk: `${nameText} ${lm[0]}` });
+      }
+      const trailing = text.slice(prevEnd);
+      if (/내\s*계좌\s*이체/.test(trailing) ||
+          (secIdx === 0 && !found && cleanChunk(trailing))) {
+        entries.push({ day: sec.day, chunk: trailing,
+          exclude: /내\s*계좌\s*이체/.test(trailing) });
+      }
+    });
+    for (const lm of flat.matchAll(labelRe)) {
+      lastLabelEnd = Math.max(lastLabelEnd, lm.index + lm[0].length);
+    }
+    const amounts = [...flat.matchAll(/([-−–—])?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/g)]
+      .filter((am) => am.index >= lastLabelEnd &&
+        !/캐시백|적립/.test(flat.slice(Math.max(0, am.index - 12), am.index)))
+      .map((am) => ({ neg: !!am[1], value: amtVal(am[2]) }));
+    // 취소선 원금액(양수)은 최종금액(음수) 바로 뒤에 온다. 항목 수보다
+    // 금액이 많을 때만 초과분만큼 골라 제외해 입금 항목과 구분한다.
+    let excess = amounts.length - entries.length;
+    const usable = [];
+    for (const a of amounts) {
+      const prev = usable[usable.length - 1];
+      if (excess > 0 && !a.neg && prev && prev.neg && a.value > prev.value) {
+        excess--; skipped++; continue;
+      }
+      usable.push(a);
+    }
+    if (excess > 0) {
+      for (let i = usable.length - 1; i > 0 && excess > 0; i--) {
+        if (!usable[i].neg && usable[i - 1].neg) {
+          usable.splice(i, 1); excess--; skipped++;
+        }
+      }
+    }
+    entries.forEach((e, i) => {
+      const a = usable[i];
+      if (!a) { skipped++; return; } // 금액이 잘린 항목
+      if (e.exclude || /내\s*계좌\s*이체/.test(e.chunk)) { skipped++; return; }
+      if (!a.neg) { skipped++; return; } // 입금
+      if (/캐시백|적립금|포인트\s*적립/.test(e.chunk) &&
+          !cleanChunk(e.chunk.replace(/캐시백|적립금|포인트\s*적립/g, " "))) {
+        skipped++; return;
+      }
+      pushToss(e.day, e.chunk.replace(/캐시백|적립금/g, " "), a.value);
+    });
+    return { format: "toss", items, skipped };
+  }
+
   for (const sec of sections) {
     if (sec.day < 1 || sec.day > 31) continue;
     // 모든 금액 토큰(양/음)을 경계로 순회. 음수만 지출, 양수는 입금/취소선 원금액.
@@ -3144,21 +3248,7 @@ function parsePhotoExpenseOcr(text) {
       if (!am[1]) continue; // 양수: 입금 또는 취소선 원금액
       if (/내\s*계좌\s*이체/.test(chunk)) { skipped++; continue; } // 자기 계좌 간 이체
       if (/캐시백|적립금|포인트\s*적립/.test(chunk)) { skipped++; continue; } // 부가 금액 줄
-      const name = cleanChunk(chunk);
-      // 이름 없는 음수 금액: 달력 날짜별 합계, 취소선 원금액(마이너스 오인),
-      // 잘린 항목의 금액만 읽힌 경우 — 없는 기록을 만들지 않는다.
-      if (!validName(name) || !validAmount(amtVal(am[2]))) { skipped++; continue; }
-      const method = /Toss\s*One|토스원/i.test(chunk) ? "신용카드"
-        : /내\s*\S*\s*계좌/.test(chunk) ? "계좌이체"
-        : /은행/.test(chunk) ? "계좌결제"
-        : /포인트\s*사용/.test(chunk) ? "포인트" : "신용카드";
-      items.push({
-        name, amount: amtVal(am[2]),
-        method: name.includes("비바리퍼블리카") ? "토스페이" : method,
-        category: classifyExpense(name),
-        paid_at: `${year}-${pad(month)}-${pad(sec.day)}T00:00`,
-        taxi: /택시|카카오\s*T/i.test(name), dateOnly: true,
-      });
+      pushToss(sec.day, chunk, amtVal(am[2]));
     }
   }
   return { format: "toss", items, skipped };
