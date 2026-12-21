@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   notion_url TEXT,
   source TEXT,                     -- 기록 출처: 자동입력/수동입력/사진입력/이관입력 (읽기 전용)
   name_locked INTEGER NOT NULL DEFAULT 0, -- 수동 수정 이름 잠금 (사진 입력이 덮지 않음)
+  name_aliases TEXT,               -- 수동 수정 전 원래 이름 JSON 배열 (혜택 매칭용 별칭)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (user_id, notion_url)

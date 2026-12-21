@@ -59,5 +59,8 @@ const lockOf = (id) => sqlite.prepare("SELECT name_locked FROM expenses WHERE id
 check("PUT 이름 수정 시 이름 잠금", lockOf(newId) === 1, String(lockOf(newId)));
 check("소급 잠금: 수동 수정 이름 유지 행", lockOf(retroId) === 1, String(lockOf(retroId)));
 check("소급 제외: 사진 이름으로 이미 덮인 행", lockOf(overwrittenId) === 0, String(lockOf(overwrittenId)));
+const aliasOf = (id) => sqlite.prepare("SELECT name_aliases FROM expenses WHERE id = ?").get(id)?.name_aliases;
+check("별칭 소급: 수정 전 이름 보관", JSON.parse(aliasOf(retroId) || "[]").includes("옛이름"), aliasOf(retroId));
+check("PUT 수정 전 이름 별칭 보관", JSON.parse(aliasOf(newId) || "[]").includes("신규수동"), aliasOf(newId));
 
 finish();

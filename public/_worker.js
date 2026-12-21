@@ -893,7 +893,7 @@ const ENTITY_COLUMNS = {
   notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "created_at", "updated_at"],
   expenses: ["id", "user_id", "name", "paid_at", "amount", "actual", "card_discount", "prime",
     "total_spend_cum", "total_actual_cum", "month_perf_cum", "month_benefit_cum",
-    "category", "method", "io", "month", "notion_url", "source", "name_locked", "created_at", "updated_at"],
+    "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "created_at", "updated_at"],
   events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url"],
   holdings: ["id", "user_id", "name", "ticker", "market", "account", "qty", "avg_price",
     "currency", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate", "updated_at"],
@@ -940,7 +940,7 @@ const HISTORY_FIELD_LABELS = {
   title: "제목", body: "본문", date: "날짜", end_date: "종료일", meta: "메타",
   name: "이름", paid_at: "결제일시", amount: "금액", actual: "실지출",
   card_discount: "카드 할인", prime: "프라임 적립", category: "분류",
-  method: "결제수단", io: "지출/수익", source: "기록 출처", name_locked: "이름 잠금", done: "완료", priority: "중요도",
+  method: "결제수단", io: "지출/수익", source: "기록 출처", name_locked: "이름 잠금", name_aliases: "이름 별칭", done: "완료", priority: "중요도",
   focus: "집중", qty: "수량", avg_price: "평균매수가", current_price: "현재가",
   eval_krw: "평가금액", return_rate: "수익률", target_weight: "목표비중",
   total_eval_krw: "총평가", principal_krw: "원금", fx_rate: "환율",
@@ -1084,6 +1084,9 @@ function inverseDescs(row, current, batchId) {
       // 이름 잠금 도입 전 스냅샷 복원 시 현재 행의 잠금을 유지한다
       if (row.entity === "expenses" && !("name_locked" in before) && current?.name_locked) {
         cols.push("name_locked"); vals.name_locked = current.name_locked;
+      }
+      if (row.entity === "expenses" && !("name_aliases" in before) && current?.name_aliases) {
+        cols.push("name_aliases"); vals.name_aliases = current.name_aliases;
       }
       descs.push({
         sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
@@ -3353,6 +3356,20 @@ async function touchShortcutToken(db) {
 
 // 지출 기록 출처: 자동입력(문자 전달)/수동입력/사진입력/이관입력.
 // 사용자가 수정할 수 없고 표시만 한다 (PATCH/PUT 화이트리스트에 없음).
+// 수동 수정 전 원래 이름(A)은 별칭으로 보관한다. 혜택 사진은 A 이름으로
+// 오므로 혜택 매칭에서 현재 이름(B)과 별칭을 함께 본다.
+const parseNameAliases = (row) => {
+  try {
+    const v = JSON.parse(row?.name_aliases || "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()) : [];
+  } catch { return []; }
+};
+const withNameAlias = (row, oldName, newName) => {
+  const list = parseNameAliases(row);
+  const old = String(oldName || "").trim();
+  if (old && old !== String(newName || "").trim() && !list.includes(old)) list.push(old);
+  return JSON.stringify(list.filter((x) => x !== String(newName || "").trim()));
+};
 const expenseSourceReadyByDb = new WeakMap();
 function ensureExpenseSource(db) {
   const cacheKey = db.__historyKey || db;
@@ -3362,6 +3379,8 @@ function ensureExpenseSource(db) {
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN source TEXT").run(); }
       catch { /* 이미 있음 */ }
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_locked INTEGER NOT NULL DEFAULT 0").run(); }
+      catch { /* 이미 있음 */ }
+      try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_aliases TEXT").run(); }
       catch { /* 이미 있음 */ }
       // 소급 잠금 (1회): 변경 기록에서 사용자가 이름을 바꾼 건 중
       // 현재 이름이 그 수정 결과와 같은 행만 잠근다. 이후 사진 입력으로
@@ -3392,6 +3411,49 @@ function ensureExpenseSource(db) {
           ).bind(USER_ID).run();
           await db.prepare(
             "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_lock_backfilled', '1')"
+          ).bind(USER_ID).run();
+        }
+      } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
+      // 별칭 소급 (1회): 잠금 소급과 같은 기준으로, 현재 이름이 마지막
+      // 수동 수정 결과와 같은 행에 수정 전 이름들을 별칭으로 채운다.
+      try {
+        const flag = await db.prepare(
+          "SELECT value FROM settings WHERE user_id = ? AND key = 'name_alias_backfilled'"
+        ).bind(USER_ID).first();
+        if (!flag) {
+          await ensureHistory(db);
+          const hist = (await db.prepare(
+            `SELECT entity_id, before_json, after_json FROM history
+              WHERE user_id = ? AND entity = 'expenses' AND actor = '사용자'
+                AND action = '수정' ORDER BY id`
+          ).bind(USER_ID).all()).results;
+          const byRow = new Map();
+          for (const h of hist) {
+            let before, after;
+            try { before = JSON.parse(h.before_json || "null"); after = JSON.parse(h.after_json || "null"); }
+            catch { continue; }
+            if (!before?.name || !after?.name || before.name === after.name) continue;
+            const id = Number(h.entity_id);
+            if (!byRow.has(id)) byRow.set(id, { olds: [], latest: null });
+            const rec = byRow.get(id);
+            if (!rec.olds.includes(before.name)) rec.olds.push(before.name);
+            rec.latest = after.name;
+          }
+          for (const [id, rec] of byRow) {
+            const row = await fetchRowById(db, "expenses", id);
+            if (!row || row.name !== rec.latest) continue;
+            let aliases = row.name_aliases;
+            for (const old of rec.olds) {
+              aliases = withNameAlias({ name_aliases: aliases }, old, row.name);
+            }
+            if (aliases !== row.name_aliases) {
+              await db.prepare(
+                "UPDATE expenses SET name_aliases = ? WHERE user_id = ? AND id = ?"
+              ).bind(aliases, USER_ID, id).run();
+            }
+          }
+          await db.prepare(
+            "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_alias_backfilled', '1')"
           ).bind(USER_ID).run();
         }
       } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
@@ -3895,6 +3957,7 @@ async function handleShortcutBenefit(request, env, db) {
   const denied = await verifyShortcutToken(request, db);
   if (denied) return denied;
   await touchShortcutToken(db);
+  await ensureExpenseSource(db); // 이름 별칭 컬럼·소급 보장 후 매칭
   await ensureBenefitLedger(db);
   const text = await parseShortcutText(request);
   if (text === null) {
@@ -4017,7 +4080,7 @@ async function applyBenefitItems(db, items) {
         ).bind(USER_ID, hash).run();
       }
     }
-    // 매칭: 날짜(일) + 가맹점 일치. 정확 일치 > 핵심 이름 일치
+    // 매칭: 날짜(일) + 가맹점 일치 (현재 이름·수동 수정 전 별칭 모두). 정확 일치 > 핵심 이름 일치
     // (구분자 뒤 부가 표기 제거) > 부분 일치 순으로 우선하고,
     // 같은 가맹점·같은 날 행이 여럿이면 가장 먼저 기록된 행에 합산한다.
     // 같은 날 매칭이 없으면 ±1일에서 핵심 이름이 정확히 맞는 행이
@@ -4028,12 +4091,17 @@ async function applyBenefitItems(db, items) {
     const targetCore = coreOf(item.merchant);
     const pickFrom = (rows, strict) => {
       const scored = rows.map((r) => {
-        const rn = normalizeMerchant(r.name);
-        const rc = coreOf(r.name);
+        // 현재 이름 + 수동 수정 전 별칭(A)을 함께 본다
         let score = 0;
-        if (rn && rn === target) score = 3;
-        else if (rc && targetCore && rc === targetCore) score = 2;
-        else if (!strict && rn && target && (rn.includes(target) || target.includes(rn))) score = 1;
+        for (const nm of [r.name, ...parseNameAliases(r)]) {
+          const rn = normalizeMerchant(nm);
+          const rc = coreOf(nm);
+          if (rn && rn === target) score = Math.max(score, 3);
+          else if (rc && targetCore && rc === targetCore) score = Math.max(score, 2);
+          else if (!strict && rn && target && (rn.includes(target) || target.includes(rn))) {
+            score = Math.max(score, 1);
+          }
+        }
         return { r, score };
       }).filter((x) => x.score > 0);
       if (!scored.length) return null;
@@ -4230,6 +4298,8 @@ async function handleExpenses(request, db, url, segs, actor) {
       if (actor === "사용자" && before && "name" in b &&
           String(b.name || "").trim() !== before.name) {
         sets.push("name_locked = 1");
+        sets.push("name_aliases = ?");
+        binds.push(withNameAlias(before, before.name, String(b.name || "").trim()));
       }
       sets.push("updated_at = datetime('now')");
       binds.push(USER_ID, id);
@@ -4247,13 +4317,14 @@ async function handleExpenses(request, db, url, segs, actor) {
       const res = await db.prepare(
         `UPDATE expenses SET name = ?, paid_at = ?, amount = ?, actual = ?,
           card_discount = ?, prime = ?, category = ?, method = ?, io = ?, month = ?,
-          ${lockName ? "name_locked = 1," : ""}
+          ${lockName ? "name_locked = 1, name_aliases = ?," : ""}
           updated_at = datetime('now')
          WHERE user_id = ? AND id = ?`
       ).bind(
         b.name.trim(), b.paid_at || null, numOrNull(b.amount), numOrNull(b.actual),
         numOrNull(b.card_discount), numOrNull(b.prime), b.category || null,
         b.method || null, b.io || "지출", b.paid_at ? b.paid_at.slice(0, 7) : null,
+        ...(lockName ? [withNameAlias(before, before.name, b.name.trim())] : []),
         USER_ID, id
       ).run();
       if (before) await recordRowChange(db, actor, "expenses", before, await fetchRowById(db, "expenses", id));

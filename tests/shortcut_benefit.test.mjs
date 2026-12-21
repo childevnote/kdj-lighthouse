@@ -400,4 +400,15 @@ check("기존 이중 기록 재전송 시 정리·재계산", r.status === 200 &
   rows[0].prime === 790 && lineCount === 2,
   JSON.stringify({ data: r.data, prime: rows[0].prime, lineCount }));
 
+// 별칭 매칭: 수동 변경 전 이름(A)으로 온 혜택이 현재 이름(B) 행에 반영
+sqlite.prepare(`INSERT INTO expenses (user_id, name, name_locked, name_aliases, paid_at, amount, actual, card_discount, prime, category, method, io, month)
+  VALUES (1, '바꾼이름가게', 1, ?, '2026-12-14T12:00', 9000, 9000, 0, 0, '기타', '신용카드', '지출', '2026-12')`)
+  .run(JSON.stringify(["원래이름가게"]));
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 14일", "토스프라임 캐시백", "원래이름가게", "360원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '바꾼이름가게'").all();
+check("별칭(A)으로 혜택 매칭", r.status === 200 && r.data.applied === 1 && rows[0].prime === 360,
+  JSON.stringify({ data: r.data, prime: rows[0]?.prime }));
+
 finish();
