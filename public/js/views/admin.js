@@ -809,24 +809,79 @@ export async function renderAdmin() {
   const fontRes = (performance.getEntriesByType?.("resource") || [])
     .filter((x) => /pretendard/i.test(x.name));
   const fontBytes = fontRes.reduce((s, x) => s + (x.transferSize || 0), 0);
-  const perfRow = (name, before, now) => `
-    <div class="legend-row"><span class="name">${esc(name)}</span>
-      <span class="amt">${esc(before)} → <b>${esc(now)}</b></span></div>`;
-  const perfHtml = card(
-    "성능 실측",
-    `기준선 ${esc(base.measured_at || "-")} 최적화 전 비인증 실측 · 현재는 이번 로드 실측 (조건이 달라 방향 확인용)`,
-    `<div class="legend" style="gap:12px">
-      ${perfRow("문서 TTFB", (base.root_ttfb_ms ?? "-") + "ms (홈 302)",
-        navTtfb == null ? "측정 불가" : navTtfb + "ms (이번 문서)")}
-      ${perfRow("API 왕복", "기준선 없음", pingMs + "ms (통계+핑)")}
-      ${perfRow("DB 응답", "기준선 없음",
-        (perf.current?.db_ms ?? h.db_ms) + "ms (핑) · 통계 집계 " + (perf.current?.stats_ms ?? "-") + "ms")}
-      ${perfRow("워커 크기", fmtBytes(base.worker_bytes_before), fmtBytes(base.worker_bytes_after))}
-      ${perfRow("폰트", fmtBytes(base.font_bytes) + " 자체 서빙 " + (base.font_ms ?? "-") + "ms",
-        fontBytes > 0 ? fmtBytes(fontBytes) + " CDN 서브셋 (이번 로드 전송량)" : "CDN 서브셋 (캐시됨)")}
-      ${perfRow("홈 초기 API", (base.home_api_count ?? "-") + "개 병렬", "병렬 유지")}
-    </div>`
-  );
+  const pctDelta = (now, before) =>
+    now == null || !before ? null : Math.round(((before - now) / before) * 100);
+  const perfBadge = (text, ok = false) =>
+    `<span class="badge perf-badge${ok ? " perf-badge-ok" : ""}">${esc(text)}</span>`;
+  const perfTile = ({ label, badge, value, unit = "", sub, footLeft, footRight, ratio = null }) => `
+    <div class="perf-tile">
+      <div class="perf-tile-head"><span class="stat-label">${esc(label)}</span>${badge}</div>
+      <div class="perf-value">${esc(value)}${unit ? `<span class="perf-unit">${esc(unit)}</span>` : ""}</div>
+      <p class="perf-sub">${esc(sub)}</p>
+      <div class="perf-foot">
+        <span>${esc(footLeft)}</span><span class="perf-foot-right">${esc(footRight)}</span>
+      </div>
+      ${ratio == null ? "" : `<div class="perf-track"><div class="perf-fill" style="transform:scaleX(${Math.min(Math.max(ratio, 0.02), 1).toFixed(4)})"></div></div>`}
+    </div>`;
+  const ttfbDelta = pctDelta(navTtfb, base.root_ttfb_ms);
+  const workerDelta = pctDelta(base.worker_bytes_after, base.worker_bytes_before);
+  const dbMs = perf.current?.db_ms ?? h.db_ms;
+  const perfHtml = `
+    <section class="card perf-card" aria-label="성능 실측">
+      <div class="perf-head">
+        <div class="perf-title-wrap">
+          <h3 class="card-title">성능 실측</h3>
+          ${perfBadge("이번 로드 실측", true)}
+        </div>
+        <span class="badge perf-baseline">기준선 ${esc(base.measured_at || "-")} 조건 안내</span>
+      </div>
+      <p class="card-desc perf-desc">기준선은 최적화 전 비인증 실측, 현재는 이번 로드 실측입니다. 조건이 달라 방향 확인용입니다.</p>
+      <div class="perf-grid">
+        ${perfTile({
+          label: "문서 TTFB",
+          badge: perfBadge(ttfbDelta == null ? "측정 불가" : ttfbDelta >= 0 ? `↓ ${ttfbDelta}% 개선` : `↑ ${-ttfbDelta}%`, ttfbDelta > 0),
+          value: navTtfb == null ? "-" : String(navTtfb), unit: "ms",
+          sub: "이번 문서 기준",
+          footLeft: `기준 ${base.root_ttfb_ms ?? "-"}ms (홈 302)`,
+          footRight: navTtfb == null || base.root_ttfb_ms == null ? "" : `${navTtfb - base.root_ttfb_ms > 0 ? "+" : ""}${navTtfb - base.root_ttfb_ms}ms`,
+          ratio: navTtfb != null && base.root_ttfb_ms ? navTtfb / base.root_ttfb_ms : null,
+        })}
+        ${perfTile({
+          label: "API 왕복", badge: perfBadge("신규 실측"),
+          value: String(pingMs), unit: "ms", sub: "통계 + 핑 합산",
+          footLeft: "기준선 없음", footRight: "이번 로드",
+        })}
+        ${perfTile({
+          label: "DB 응답", badge: perfBadge("신규 실측"),
+          value: String(dbMs ?? "-"), unit: "ms",
+          sub: `핑 ${dbMs ?? "-"}ms · 통계 집계 ${perf.current?.stats_ms ?? "-"}ms`,
+          footLeft: "기준선 없음", footRight: "서버 실측",
+        })}
+        ${perfTile({
+          label: "워커 크기",
+          badge: perfBadge(workerDelta == null ? "경량화" : `↓ ${workerDelta}% 경량화`, workerDelta > 0),
+          value: fmtBytes(base.worker_bytes_after).replace(/KB|MB|B$/, ""),
+          unit: fmtBytes(base.worker_bytes_after).match(/KB|MB|B$/)?.[0] || "",
+          sub: "폰트·아이콘 분리 후",
+          footLeft: `기준 ${fmtBytes(base.worker_bytes_before)} → ${fmtBytes(base.worker_bytes_after)}`,
+          footRight: base.worker_bytes_before && base.worker_bytes_after
+            ? `${((base.worker_bytes_after / base.worker_bytes_before) * 100).toFixed(1)}% 수준` : "",
+          ratio: base.worker_bytes_before && base.worker_bytes_after
+            ? base.worker_bytes_after / base.worker_bytes_before : null,
+        })}
+        ${perfTile({
+          label: "폰트", badge: perfBadge(fontBytes > 0 ? "CDN 전송" : "캐시됨", true),
+          value: "CDN 서브셋", sub: fontBytes > 0 ? `이번 로드 ${fmtBytes(fontBytes)} 전송` : "브라우저 캐시 사용",
+          footLeft: `기준 ${fmtBytes(base.font_bytes)} 자체 서빙 ${base.font_ms ?? "-"}ms`,
+          footRight: "최적화 완료",
+        })}
+        ${perfTile({
+          label: "홈 초기 API", badge: perfBadge("구조 유지"),
+          value: "병렬 유지", sub: `초기 ${base.home_api_count ?? "-"}개 요청 병렬 처리`,
+          footLeft: `기준 ${base.home_api_count ?? "-"}개 병렬`, footRight: "동일 구조",
+        })}
+      </div>
+    </section>`;
 
   // 에러 원인 정리: api_errors를 종류별로 묶은 그룹 + 해석 (서버가 분류해 내려줌)
   const errSummary = d.error_summary || { total_30d: 0, total_7d: 0, groups: [] };

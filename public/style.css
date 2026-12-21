@@ -340,6 +340,45 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 }
 .badge .dot { width: 6px; height: 6px; border-radius: 999px; }
 
+/* 관리 성능 실측: KPI 타일 그리드 (큰 숫자·개선 뱃지·기준선 바) */
+.perf-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
+.perf-title-wrap { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex-wrap: wrap; }
+.perf-badge { font-size: 11px; padding: 1px 8px; flex-shrink: 0; }
+.perf-badge-ok { background: var(--ok-bg); color: var(--ok); }
+.perf-baseline { font-size: 11.5px; }
+.perf-desc { margin-top: var(--sp-2); }
+.perf-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); margin-top: var(--sp-4); }
+.perf-tile {
+  min-width: 0; display: flex; flex-direction: column;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: var(--sp-4); background: var(--card);
+}
+.perf-tile-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
+.perf-tile-head .stat-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.perf-value {
+  font-size: 30px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15;
+  margin-top: var(--sp-3); font-variant-numeric: tabular-nums;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.perf-unit { font-size: 14px; font-weight: 700; color: var(--muted-foreground); margin-left: var(--sp-1); letter-spacing: 0; }
+.perf-sub { color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; margin: var(--sp-1) 0 0; overflow-wrap: anywhere; }
+.perf-foot {
+  display: flex; justify-content: space-between; gap: var(--sp-2);
+  margin-top: auto; padding-top: var(--sp-4);
+  color: var(--muted-foreground); font-size: 11.5px; font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.perf-foot span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.perf-foot-right { color: var(--ok); font-weight: 700; text-align: right; flex-shrink: 0; }
+.perf-track { height: 6px; border-radius: 999px; background: var(--muted); margin-top: var(--sp-2); overflow: hidden; }
+.perf-fill { height: 100%; border-radius: 999px; background: var(--ok); transform-origin: left; }
+@media (max-width: 1100px) { .perf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) {
+  .perf-grid { grid-template-columns: minmax(0, 1fr); }
+  .perf-value { font-size: 26px; }
+  .perf-tile { padding: var(--sp-3); }
+}
+
 /* ---------- 차트 ---------- */
 .chart-wrap { position: relative; }
 .chart-wrap svg { display: block; width: 100%; height: auto; }

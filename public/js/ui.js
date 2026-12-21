@@ -594,7 +594,8 @@ export function skeletonHtml(view) {
         ${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">${skelLine("90px", 16)}${skelLine("160px", 12, "margin-top:6px")}</div>${skelSeg(200)}</div>
           <div class="skel skel-chart" style="height:200px"></div>`)}
         <div style="margin-top:20px">${skeletonStats(4, "grid-4")}</div>
-        <div class="stack">${skelRowsCard(6)}</div>
+        <div class="stack">${skeletonCard(`${skelHead("90px")}<div class="perf-grid">${Array.from({ length: 6 }, () =>
+          `<div class="skel-card">${skelLine("45%", 12)}${skelLine("65%", 28, "margin-top:12px")}${skelLine("55%", 12, "margin-top:8px")}<div class="skel skel-bar"></div></div>`).join("")}</div>`)}</div>
         <div class="stack">${skelRowsCard(4)}</div>
         <div class="grid grid-2 stack">${skelRowsCard(5)}${skelRowsCard(4)}</div>
         <div class="stack">${skelRowsCard(4)}</div>

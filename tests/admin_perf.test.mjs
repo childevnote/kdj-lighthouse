@@ -43,7 +43,10 @@ check("현재값은 실측 API 사용 (navigation·resource timing)",
   admin.includes('getEntriesByType?.("resource")'));
 check("측정 조건 차이 명시 (과장 방지)",
   admin.includes("조건이 달라 방향 확인용"));
+check("KPI 타일 그리드 디자인 (큰 숫자·뱃지·기준선 바)",
+  admin.includes("perf-grid") && admin.includes("perf-tile") &&
+  admin.includes("perf-badge") && admin.includes("perf-fill"));
 check("스켈레톤에 성능 카드 자리",
-  skeletonHtml("admin").includes("skel-card"));
+  skeletonHtml("admin").includes("perf-grid"));
 
 finish();
