@@ -98,7 +98,8 @@ export async function renderExpenses() {
   const totalNet = cumNet;
   const remain = monthBudget == null ? null : monthBudget - totalNet;
   const remainRatio = monthBudget ? remain / monthBudget : 0;
-  const usedRatio = monthBudget ? Math.min(Math.max(totalNet / monthBudget, 0), 1) : 0;
+  const usedRatioRaw = monthBudget ? Math.max(totalNet / monthBudget, 0) : 0;
+  const usedRatio = Math.min(usedRatioRaw, 1); // 진행 바만 100%에서 멈추고 숫자(%)는 실제 비율 표시
   const dayLeft = isCurMonth ? daysInMonth - new Date().getDate() + 1 : 0;
   const dailyLimit = isCurMonth && dayLeft > 0 && remain != null ? remain / dayLeft : null;
 
@@ -139,7 +140,7 @@ export async function renderExpenses() {
           <div class="stat-sub">총실지출 ${won(totalNet)}${monthBudget == null ? " · 예산을 설정하면 남은 돈을 계산합니다" : ` · 남은 비율 ${(remainRatio * 100).toFixed(1)}%`}${dailyLimit != null ? ` · 하루 한도 ${won(dailyLimit)} (남은 ${dayLeft}일)` : ""}</div>
         </div>
         <div class="budget-side">
-          <div class="budget-pct">${monthBudget == null ? "—" : (usedRatio * 100).toFixed(0) + "%"}<span> 사용</span></div>
+          <div class="budget-pct">${monthBudget == null ? "—" : (usedRatioRaw * 100).toFixed(0) + "%"}<span> 사용</span></div>
           <button class="btn budget-edit-btn" id="exp-budget-edit">예산 수정</button>
         </div>
       </div>
