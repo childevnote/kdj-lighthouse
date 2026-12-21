@@ -17,9 +17,10 @@ check("index: apple 웹앱 메타(standalone·상태바·이름)",
   html.includes('name="apple-mobile-web-app-status-bar-style" content="black-translucent"') &&
   html.includes('name="apple-mobile-web-app-title" content="KDJ Lighthouse"') &&
   html.includes('name="mobile-web-app-capable" content="yes"'));
-check("index: 테마별 theme-color + 폰트 preload + 첫 페인트 배경",
+check("index: 테마별 theme-color + 폰트 CDN + 첫 페인트 배경",
   html.includes('media="(prefers-color-scheme: dark)" content="#111111"') &&
-  html.includes('rel="preload" href="/fonts/pretendard-variable.woff2"') &&
+  html.includes('href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"') &&
+  !html.includes("/fonts/pretendard-variable.woff2") &&
   html.includes("html.dark{background:#111111}"));
 check("index: viewport-fit=cover 유지, 확대 금지 속성 없음",
   html.includes("viewport-fit=cover") && !/maximum-scale|user-scalable/.test(html));

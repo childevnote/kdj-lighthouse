@@ -133,7 +133,9 @@
   통계 제외, req_stats+d1_usage를 batch 1회로 묶음.
 - P2: 아이콘 base64(54KB) 제거, public 정적 파일 + `_routes.json` 워커 우회 +
   `_headers` 캐시. 워커 1,062,177 → 1,008,359바이트.
-  폰트 base64(730KB)는 바이너리 푸시 제약(GitHub 텍스트 전용)으로 보류 —
-  정적 파일로 빼면 다음 GitHub 배포에서 폰트 파일이 사라진다. 자체 호스팅 유지.
+  폰트 base64(730KB)는 바이너리 푸시 제약(GitHub 텍스트 전용)으로 보류했다가
+  같은 날 사용자 결정으로 Pretendard 공식 CDN(jsDelivr) 동적 서브셋으로 전환.
+  워커 1,008,359 → 278,293바이트. CSP style-src/font-src에 cdn.jsdelivr.net 허용,
+  로딩 실패 시 시스템 폰트 폴백 유지.
 - editor 분리: editor.js(148KB) 동적 import, 노트 목록 진입 시 프리페치.
   초기 번들에서 편집기 제외.

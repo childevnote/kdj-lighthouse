@@ -50,7 +50,8 @@ async function call(path, headers = { cookie: SESSION_COOKIE }) {
   check("manifest public 1시간 재검증",
     manifest.cc === "public, max-age=3600, must-revalidate", manifest.cc);
   const font = await call("/fonts/pretendard-variable.woff2", {});
-  check("폰트 immutable 유지", font.cc === "public, max-age=31536000, immutable", font.cc);
+  check("자체 폰트 경로 제거 (CDN 전환, immutable 폰트 응답 없음)",
+    font.cc !== "public, max-age=31536000, immutable", font.cc);
   const icon = await call("/favicon.ico", {});
   check("아이콘 1일 유지", icon.cc === "public, max-age=86400", icon.cc);
 }

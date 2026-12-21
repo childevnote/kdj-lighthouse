@@ -112,26 +112,24 @@ const sessionCookie = (ver) => {
   check("정적 자산·봇성 404 통계 제외", after === before, `${before} -> ${after}`);
 }
 
-// 5. 폰트 자체 호스팅 + CSP jsDelivr 제거 + next 백슬래시 차단
+// 5. 폰트 CDN(jsDelivr 공식 동적 서브셋) + CSP 허용 + next 백슬래시 차단
 {
   const login = await call("GET", "/login");
   const csp = login.headers.get("content-security-policy") || "";
-  check("CSP에 jsDelivr 없음", !csp.includes("jsdelivr"));
-  check("로그인 페이지 자체 폰트 + next 백슬래시 차단",
-    login.text.includes("/fonts/pretendard-variable.woff2")
-    && !login.text.includes("jsdelivr")
+  check("CSP style-src/font-src에 jsDelivr 허용",
+    csp.includes("style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net")
+    && csp.includes("font-src 'self' data: https://cdn.jsdelivr.net"), csp);
+  check("로그인 페이지 폰트 CDN + 시스템 폰트 폴백 + next 백슬래시 차단",
+    login.text.includes("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css")
+    && !login.text.includes("/fonts/pretendard-variable.woff2")
+    && login.text.includes('font-family:"Pretendard Variable",Pretendard,-apple-system')
     && login.text.includes(String.raw`includes('\\')`));
-  const font = await worker.fetch(
-    new Request(HOST + "/fonts/pretendard-variable.woff2"), env, {});
-  const buf = await font.arrayBuffer();
-  check("폰트 서빙 200 woff2 (비인증 가능, 로그인 화면용)",
-    font.status === 200
-    && (font.headers.get("content-type") || "").includes("font/woff2")
-    && buf.byteLength > 100000, String(buf.byteLength));
   const indexHtml = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const styleCss = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
-  check("index/style 자체 폰트, jsDelivr 없음",
-    !indexHtml.includes("jsdelivr") && styleCss.includes("/fonts/pretendard-variable.woff2"));
+  check("index 폰트 CDN, style 자체 @font-face 없음 + 시스템 폰트 폴백 유지",
+    indexHtml.includes("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css")
+    && !styleCss.includes("/fonts/pretendard-variable.woff2")
+    && styleCss.includes('font-family: "Pretendard Variable", Pretendard, -apple-system'));
 }
 
 finish();

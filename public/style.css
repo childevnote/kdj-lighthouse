@@ -1,10 +1,4 @@
-@font-face {
-  font-family: "Pretendard Variable";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 45 930;
-  src: url(/fonts/pretendard-variable.woff2) format("woff2-variations");
-}
+/* Pretendard Variable: jsDelivr 공식 CDN 동적 서브셋 (index.html link). 로딩 실패 시 시스템 폰트 폴백. */
 /* KDJ Lighthouse — 운영 대시보드 톤: 화이트 배경, 흰 카드+얇은 테두리, 작은 radius, Pretendard */
 :root {
   --background: #f7f8f9;
