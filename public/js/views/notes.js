@@ -8,9 +8,16 @@ import {
   friendlyErrorMessage,
 } from "../core.js";
 import { skeletonNoteDoc, showAlert, showConfirm } from "../ui.js";
-import { createBlockEditor } from "../editor.js";
 import { scrollToBlockAnchor } from "../rich.js";
 import { segTabs, filterChips, pageHead } from "../components.js";
+
+// 편집기(148KB)는 노트 상세 진입 시에만 동적 로드한다 (초기 번들에서 분리).
+// 목록 진입 시 프리페치해 상세 전환 체감 지연을 없앤다.
+let editorModulePromise = null;
+export function prefetchEditor() {
+  editorModulePromise ??= import("../editor.js");
+  return editorModulePromise;
+}
 
 // 동기화 블록 정본: settings.sync_blocks { id: 본문 }
 let syncBlocksCache = null;
@@ -430,6 +437,7 @@ async function renderNoteDetail(kind, el, st, token) {
   let saving = null;
   let failed = false;
   let rawMode = false;
+  let editor = null; // 동적 로드 완료 후 할당 (로드 중 자동저장 가드)
   let timer = null;
   const statusEl = $('[data-role="nt-status"]', el);
   const setStatus = (text, isFail = false) => {
@@ -465,7 +473,7 @@ async function renderNoteDetail(kind, el, st, token) {
       title: $('[data-role="nt-title"]', el).value.trim(),
       date: $('[data-role="nt-date"]', el).value || null,
       meta,
-      body: rawMode ? $('[data-role="nt-body"]', el).value : editor.getBody(),
+      body: rawMode || !editor ? $('[data-role="nt-body"]', el).value || n?.body || "" : editor.getBody(),
     };
   };
   async function flush(opts = {}) {
@@ -535,7 +543,9 @@ async function renderNoteDetail(kind, el, st, token) {
   });
   statusEl.addEventListener("click", () => { if (failed) flush(); });
 
-  const editor = createBlockEditor($('[data-role="nt-editor"]', el), n?.body || "",
+  const { createBlockEditor } = await prefetchEditor();
+  if (!el.isConnected) return;
+  editor = createBlockEditor($('[data-role="nt-editor"]', el), n?.body || "",
     { toggleScope: n ? "note-" + n.id : null, onChange: scheduleSave,
       searchNotes: searchNotesForLink, loadSyncBlocks, saveSyncBlock });
   scrollToBlockAnchor(el);
@@ -552,13 +562,13 @@ async function renderNoteDetail(kind, el, st, token) {
     const ta = $('[data-role="nt-body"]', el);
     const edBox = $('[data-role="nt-editor"]', el);
     if (!rawMode) {
-      ta.value = editor.getBody();
+      ta.value = editor ? editor.getBody() : n?.body || "";
       ta.classList.remove("hidden");
       edBox.classList.add("hidden");
       e.target.textContent = "편집기";
       rawMode = true;
     } else {
-      editor.setBody(ta.value);
+      editor?.setBody(ta.value);
       ta.classList.add("hidden");
       edBox.classList.remove("hidden");
       e.target.textContent = "원문";
@@ -619,6 +629,7 @@ async function renderNoteDetail(kind, el, st, token) {
 }
 
 export async function renderNotes(kind) {
+  prefetchEditor(); // 상세 진입 전 편집기 프리페치
   const cfg = NOTE_CONFIG[kind];
   const el = $("#view-" + cfg.view);
   const st = noteState(kind);

@@ -15,7 +15,7 @@ const env = createEnv(sqlite, {
   ASSETS: {
     fetch: async (req) => {
       const path = new URL(req.url).pathname;
-      if (path === "/index.html" || /\.(js|css|png|webmanifest)$/.test(path)) {
+      if (path === "/index.html" || /\.(js|css|png|ico|webmanifest)$/.test(path)) {
         return new Response("STATIC", {
           status: 200,
           headers: { etag: '"abc123"', "cache-control": "public, max-age=0, must-revalidate" },

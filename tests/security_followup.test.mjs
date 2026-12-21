@@ -99,6 +99,19 @@ const sessionCookie = (ver) => {
   check("other 그룹으로 합산", other >= 2, String(other));
 }
 
+// 4b. 통계 제외: 정적 자산·봇성 404는 req_stats 기록 없음
+{
+  await new Promise((r) => setTimeout(r, 50)); // 이전 waitUntil 카운팅 정착
+  const before = sqlite.prepare("SELECT COALESCE(SUM(count),0) AS c FROM req_stats").get().c;
+  await call("GET", "/app.js", null, sessionCookie(2));
+  await call("GET", "/style.css", null, sessionCookie(2));
+  await call("GET", "/favicon.ico", null, sessionCookie(2));
+  await call("GET", "/api/unknown-thing", null, sessionCookie(2));
+  await new Promise((r) => setTimeout(r, 50));
+  const after = sqlite.prepare("SELECT COALESCE(SUM(count),0) AS c FROM req_stats").get().c;
+  check("정적 자산·봇성 404 통계 제외", after === before, `${before} -> ${after}`);
+}
+
 // 5. 폰트 자체 호스팅 + CSP jsDelivr 제거 + next 백슬래시 차단
 {
   const login = await call("GET", "/login");
