@@ -266,6 +266,31 @@ rows = sqlite.prepare("SELECT name, paid_at FROM expenses WHERE id=?").all(lockR
 check("수동 이름 유지+시간 승격", rows[0].name === "수동수정이름" && rows[0].paid_at === "2026-12-24T12:30",
   JSON.stringify(rows));
 
+// 수동 수정 필드 잠금: 결제일시 잠그면 시간 승격 안 함
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '시간잠금상점', '2026-12-25T00:00', 8800, 8800, '기타', '신용카드', '지출', '2026-12', '사진입력')`).run();
+const timeLockId = sqlite.prepare("SELECT id FROM expenses WHERE name='시간잠금상점'").get().id;
+r = await call("PATCH", `/api/expenses/${timeLockId}`, { headers: session, body: { paid_at: "2026-12-25T09:00" } });
+check("결제일시 수동 수정", r.status === 200, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 총 1건 시간잠금상점 2026.12.25 12:30 · 본인 123* · 일시불 · 신용 8,800원" } });
+rows = sqlite.prepare("SELECT paid_at FROM expenses WHERE id=?").all(timeLockId);
+check("잠긴 결제일시 사진 교체 안 함", r.data.created === 0 && rows[0].paid_at === "2026-12-25T09:00",
+  JSON.stringify({ data: r.data, rows }));
+
+// 금액 잠금: 사진 금액과 달라도 같은 건으로 보고 새 행 안 만들고 금액 유지
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '금액잠금상점', '2026-12-26T12:00', 9900, 9900, '기타', '신용카드', '지출', '2026-12', '사진입력')`).run();
+const amtLockId = sqlite.prepare("SELECT id FROM expenses WHERE name='금액잠금상점'").get().id;
+r = await call("PATCH", `/api/expenses/${amtLockId}`, { headers: session, body: { amount: 9000, category: "식비", method: "현금" } });
+check("금액·유형·종류 수동 수정", r.status === 200, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 총 1건 금액잠금상점 2026.12.26 12:00 · 본인 123* · 일시불 · 신용 9,900원" } });
+rows = sqlite.prepare("SELECT amount, category, method FROM expenses WHERE name='금액잠금상점'").all();
+check("잠긴 금액·유형·종류 유지+중복 처리", r.data.created === 0 && r.data.duplicate === 1 &&
+  rows.length === 1 && rows[0].amount === 9000 && rows[0].category === "식비" && rows[0].method === "현금",
+  JSON.stringify({ data: r.data, rows }));
+
 // 토스 실제 OCR: 줄 합침 + 유니코드 마이너스 + 달력 합계 + 첫 구분 앞 항목
 const tossReal = "12월 전체 카드 입·출금 투자 페이·기타 일 월 화 수 목 금 토 " +
   "20 21 22 23 24 25 26 -11,000원 " +

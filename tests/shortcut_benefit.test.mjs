@@ -411,4 +411,17 @@ rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '바꾼이름가게'"
 check("별칭(A)으로 혜택 매칭", r.status === 200 && r.data.applied === 1 && rows[0].prime === 360,
   JSON.stringify({ data: r.data, prime: rows[0]?.prime }));
 
+// 수동 수정 혜택 잠금: 혜택 반영 후 수동으로 바꾼 값은 재전송해도 안 바뀜
+ins.run("가상잠금가게", "2026-12-13T12:00", 10000, 10000, 0, 0);
+const lockBenefitText = ["12월 13일", "토스프라임 캐시백", "가상잠금가게", "400원"].join("\n");
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: lockBenefitText } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상잠금가게'").all();
+check("잠금 전 혜택 반영", r.status === 200 && rows[0].prime === 400, JSON.stringify(rows[0]));
+r = await call("PATCH", `/api/expenses/${rows[0].id}`, { headers: session, body: { prime: 123 } });
+check("혜택 수동 수정", r.status === 200, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: lockBenefitText } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상잠금가게'").all();
+check("잠긴 혜택 재전송 복원 안 함", r.status === 200 && r.data.applied === 0 &&
+  rows[0].prime === 123, JSON.stringify({ data: r.data, prime: rows[0].prime }));
+
 finish();

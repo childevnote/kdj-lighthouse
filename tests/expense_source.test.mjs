@@ -31,6 +31,17 @@ const insHist = sqlite.prepare(`INSERT INTO history (user_id, created_at, actor,
 insHist.run(String(retroId), JSON.stringify({ name: "옛이름" }), JSON.stringify({ name: "수동으로바꾼이름" }));
 insHist.run(String(overwrittenId), JSON.stringify({ name: "옛이름" }), JSON.stringify({ name: "수동으로바꾼이름" }));
 
+// 필드 잠금 소급: 금액·유형 수동 수정 유지 행만 잠금, 덮인 필드는 제외
+const retroFieldId = Number(sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '필드소급행', '2026-12-20T12:00', 2000, 2000, '식비', '신용카드', '지출', '2026-12', '사진입력')`).run().lastInsertRowid);
+insHist.run(String(retroFieldId),
+  JSON.stringify({ amount: 1000, category: "기타", method: "현금" }),
+  JSON.stringify({ amount: 2000, category: "식비", method: "신용카드" }));
+const overwrittenFieldId = Number(sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '필드덮인행', '2026-12-20T12:00', 3000, 3000, '기타', '신용카드', '지출', '2026-12', '사진입력')`).run().lastInsertRowid);
+insHist.run(String(overwrittenFieldId),
+  JSON.stringify({ amount: 1000 }), JSON.stringify({ amount: 2000 }));
+
 let r = await call("GET", "/api/expenses");
 check("목록 조회 200", r.status === 200);
 const srcOf = (id) => sqlite.prepare("SELECT source FROM expenses WHERE id = ?").get(id)?.source;
@@ -62,5 +73,16 @@ check("소급 제외: 사진 이름으로 이미 덮인 행", lockOf(overwritten
 const aliasOf = (id) => sqlite.prepare("SELECT name_aliases FROM expenses WHERE id = ?").get(id)?.name_aliases;
 check("별칭 소급: 수정 전 이름 보관", JSON.parse(aliasOf(retroId) || "[]").includes("옛이름"), aliasOf(retroId));
 check("PUT 수정 전 이름 별칭 보관", JSON.parse(aliasOf(newId) || "[]").includes("신규수동"), aliasOf(newId));
+
+const lockedOf = (id) => JSON.parse(sqlite.prepare(
+  "SELECT locked_fields FROM expenses WHERE id = ?").get(id)?.locked_fields || "[]");
+check("필드 잠금 소급: 금액·유형·종류", ["amount", "category", "method"]
+  .every((f) => lockedOf(retroFieldId).includes(f)), JSON.stringify(lockedOf(retroFieldId)));
+check("필드 잠금 소급 제외: 덮인 금액", !lockedOf(overwrittenFieldId).includes("amount"),
+  JSON.stringify(lockedOf(overwrittenFieldId)));
+check("PATCH/PUT 바꾼 필드만 잠금", ["name", "paid_at", "amount", "actual"]
+  .every((f) => lockedOf(newId).includes(f)) &&
+  !["category", "method", "io", "card_discount", "prime"]
+    .some((f) => lockedOf(newId).includes(f)), JSON.stringify(lockedOf(newId)));
 
 finish();

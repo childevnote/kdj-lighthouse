@@ -893,7 +893,7 @@ const ENTITY_COLUMNS = {
   notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "created_at", "updated_at"],
   expenses: ["id", "user_id", "name", "paid_at", "amount", "actual", "card_discount", "prime",
     "total_spend_cum", "total_actual_cum", "month_perf_cum", "month_benefit_cum",
-    "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "created_at", "updated_at"],
+    "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "locked_fields", "created_at", "updated_at"],
   events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url"],
   holdings: ["id", "user_id", "name", "ticker", "market", "account", "qty", "avg_price",
     "currency", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate", "updated_at"],
@@ -940,7 +940,7 @@ const HISTORY_FIELD_LABELS = {
   title: "제목", body: "본문", date: "날짜", end_date: "종료일", meta: "메타",
   name: "이름", paid_at: "결제일시", amount: "금액", actual: "실지출",
   card_discount: "카드 할인", prime: "프라임 적립", category: "분류",
-  method: "결제수단", io: "지출/수익", source: "기록 출처", name_locked: "이름 잠금", name_aliases: "이름 별칭", done: "완료", priority: "중요도",
+  method: "결제수단", io: "지출/수익", source: "기록 출처", name_locked: "이름 잠금", name_aliases: "이름 별칭", locked_fields: "수동 수정 잠금", done: "완료", priority: "중요도",
   focus: "집중", qty: "수량", avg_price: "평균매수가", current_price: "현재가",
   eval_krw: "평가금액", return_rate: "수익률", target_weight: "목표비중",
   total_eval_krw: "총평가", principal_krw: "원금", fx_rate: "환율",
@@ -1087,6 +1087,9 @@ function inverseDescs(row, current, batchId) {
       }
       if (row.entity === "expenses" && !("name_aliases" in before) && current?.name_aliases) {
         cols.push("name_aliases"); vals.name_aliases = current.name_aliases;
+      }
+      if (row.entity === "expenses" && !("locked_fields" in before) && current?.locked_fields) {
+        cols.push("locked_fields"); vals.locked_fields = current.locked_fields;
       }
       descs.push({
         sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
@@ -3370,6 +3373,29 @@ const withNameAlias = (row, oldName, newName) => {
   if (old && old !== String(newName || "").trim() && !list.includes(old)) list.push(old);
   return JSON.stringify(list.filter((x) => x !== String(newName || "").trim()));
 };
+// 수동 수정 필드 잠금: 사용자가 직접 바꾼 필드는 사진/혜택 호출이
+// 건드리지 않는다 (이름·결제일시·금액·실지출·할인·적립·유형·종류·지출수익).
+const EXPENSE_LOCKABLE_FIELDS = ["name", "paid_at", "amount", "actual",
+  "card_discount", "prime", "category", "method", "io"];
+const parseLockedFields = (row) => {
+  try {
+    const v = JSON.parse(row?.locked_fields || "[]");
+    return Array.isArray(v) ? v.filter((x) => EXPENSE_LOCKABLE_FIELDS.includes(x)) : [];
+  } catch { return []; }
+};
+const isFieldLocked = (row, field) =>
+  parseLockedFields(row).includes(field) || (field === "name" && !!row?.name_locked);
+const withLockedFields = (row, fields) => JSON.stringify(
+  [...new Set([...parseLockedFields(row),
+    ...(row?.name_locked ? ["name"] : []), ...fields])]
+    .filter((x) => EXPENSE_LOCKABLE_FIELDS.includes(x)));
+const expenseFieldEq = (field, a, b) => {
+  const numeric = ["amount", "actual", "card_discount", "prime"].includes(field);
+  const norm = (v) => (v === null || v === undefined || v === "")
+    ? (numeric ? 0 : null)
+    : numeric ? Number(v) : String(v).trim();
+  return norm(a) === norm(b);
+};
 const expenseSourceReadyByDb = new WeakMap();
 function ensureExpenseSource(db) {
   const cacheKey = db.__historyKey || db;
@@ -3381,6 +3407,8 @@ function ensureExpenseSource(db) {
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_locked INTEGER NOT NULL DEFAULT 0").run(); }
       catch { /* 이미 있음 */ }
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_aliases TEXT").run(); }
+      catch { /* 이미 있음 */ }
+      try { await db.prepare("ALTER TABLE expenses ADD COLUMN locked_fields TEXT").run(); }
       catch { /* 이미 있음 */ }
       // 소급 잠금 (1회): 변경 기록에서 사용자가 이름을 바꾼 건 중
       // 현재 이름이 그 수정 결과와 같은 행만 잠근다. 이후 사진 입력으로
@@ -3457,6 +3485,59 @@ function ensureExpenseSource(db) {
           ).bind(USER_ID).run();
         }
       } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
+      // 필드 잠금 소급 (1회): 변경 기록에서 사용자가 바꾼 필드 중 현재
+      // 값이 마지막 수동 수정 결과와 같은 필드만 잠근다. 이후 사진/혜택
+      // 호출로 값이 이미 바뀐 필드는 현재 값이 호출 결과라 잠그지 않는다.
+      try {
+        const flag = await db.prepare(
+          "SELECT value FROM settings WHERE user_id = ? AND key = 'field_locks_backfilled'"
+        ).bind(USER_ID).first();
+        if (!flag) {
+          await ensureHistory(db);
+          const hist = (await db.prepare(
+            `SELECT entity_id, before_json, after_json FROM history
+              WHERE user_id = ? AND entity = 'expenses' AND actor = '사용자'
+                AND action = '수정' ORDER BY id`
+          ).bind(USER_ID).all()).results;
+          const byRow = new Map(); // id -> field -> 마지막 수동 수정 결과값
+          for (const h of hist) {
+            let before, after;
+            try { before = JSON.parse(h.before_json || "null"); after = JSON.parse(h.after_json || "null"); }
+            catch { continue; }
+            if (!before || !after) continue;
+            const id = Number(h.entity_id);
+            for (const f of EXPENSE_LOCKABLE_FIELDS) {
+              if (!(f in before) || !(f in after)) continue;
+              if (expenseFieldEq(f, before[f], after[f])) continue;
+              if (!byRow.has(id)) byRow.set(id, {});
+              byRow.get(id)[f] = after[f];
+            }
+          }
+          const nameLockedRows = (await db.prepare(
+            "SELECT id FROM expenses WHERE user_id = ? AND COALESCE(name_locked, 0) = 1"
+          ).bind(USER_ID).all()).results;
+          for (const r of nameLockedRows) {
+            if (!byRow.has(r.id)) byRow.set(r.id, {});
+          }
+          for (const [id, latest] of byRow) {
+            const row = await fetchRowById(db, "expenses", id);
+            if (!row) continue;
+            const fields = Object.keys(latest)
+              .filter((f) => expenseFieldEq(f, row[f], latest[f]));
+            if (row.name_locked) fields.push("name");
+            if (!fields.length) continue;
+            const locked = withLockedFields(row, fields);
+            if (locked !== row.locked_fields) {
+              await db.prepare(
+                "UPDATE expenses SET locked_fields = ? WHERE user_id = ? AND id = ?"
+              ).bind(locked, USER_ID, id).run();
+            }
+          }
+          await db.prepare(
+            "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'field_locks_backfilled', '1')"
+          ).bind(USER_ID).run();
+        }
+      } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
     })().catch((e) => { expenseSourceReadyByDb.delete(cacheKey); throw e; });
     expenseSourceReadyByDb.set(cacheKey, ready);
   }
@@ -3504,13 +3585,30 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
   const coreName = (s) => String(s || "").split(/[|ㅣ]/)[0].trim();
   const timeOk = (item, r) => item.dateOnly
     || r.paid_at.slice(0, 16) === item.paid_at.slice(0, 16)
-    || r.paid_at.slice(11, 16) === "00:00";
+    || r.paid_at.slice(11, 16) === "00:00"
+    || r.paid_at.slice(0, 10) !== item.paid_at.slice(0, 10)
+    || Number(r.amount) !== Number(item.amount)
+    || isFieldLocked(r, "paid_at");
   const candidates = [];
   for (const item of items) {
-    candidates.push((await db.prepare(
-      `SELECT * FROM expenses WHERE user_id = ? AND amount = ?
-         AND substr(paid_at, 1, 10) = ? ORDER BY id`
-    ).bind(USER_ID, item.amount, item.paid_at.slice(0, 10)).all()).results);
+    // 금액/결제일시를 수동 수정한 행은 날짜+금액이 어긋나도 이름이 맞으면
+    // 같은 건으로 본다 (새 행 중복 생성 방지, 잠긴 필드는 아래서 안 건드림).
+    const rows = (await db.prepare(
+      `SELECT * FROM expenses WHERE user_id = ?
+         AND substr(paid_at, 1, 10) BETWEEN date(?, '-7 day') AND date(?, '+7 day')
+         AND (amount = ? OR substr(paid_at, 1, 10) = ?) ORDER BY id`
+    ).bind(USER_ID, item.paid_at.slice(0, 10), item.paid_at.slice(0, 10),
+      item.amount, item.paid_at.slice(0, 10)).all()).results;
+    candidates.push(rows.filter((r) => {
+      const sameDate = r.paid_at.slice(0, 10) === item.paid_at.slice(0, 10);
+      const sameAmount = Number(r.amount) === Number(item.amount);
+      if (sameDate && sameAmount) return true;
+      const nameOk = [r.name, ...parseNameAliases(r)]
+        .some((nm) => coreName(nm) === coreName(item.name));
+      return nameOk && ((sameDate && isFieldLocked(r, "amount")) ||
+        (sameAmount && isFieldLocked(r, "paid_at")) ||
+        (isFieldLocked(r, "amount") && isFieldLocked(r, "paid_at")));
+    }));
   }
   const consumed = new Set();
   const matches = new Array(items.length).fill(null);
@@ -3532,6 +3630,9 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
     if (!item.dateOnly) {
       match = rows.find((r) => r.paid_at.slice(0, 16) === item.paid_at.slice(0, 16))
         || rows.find((r) => r.paid_at.slice(11, 16) === "00:00")
+        || rows.find((r) => r.paid_at.slice(0, 10) !== item.paid_at.slice(0, 10)
+            || Number(r.amount) !== Number(item.amount)
+            || (isFieldLocked(r, "paid_at") && coreName(r.name) === coreName(item.name)))
         || null;
     } else {
       match = rows[0] || null;
@@ -3549,11 +3650,12 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
       const genericOld = GENERIC_EXPENSE_NAMES.test((match.name || "").trim());
       const brokenNew = isBrokenExpenseName(item.name);
       const brokenOld = isBrokenExpenseName(match.name);
-      if (!match.name_locked && match.name !== item.name && !(genericNew && !genericOld) &&
+      if (!isFieldLocked(match, "name") && match.name !== item.name && !(genericNew && !genericOld) &&
           !(brokenNew && !brokenOld)) {
         sets.push("name = ?"); binds.push(item.name); renamed++;
       }
-      if (!item.dateOnly && match.paid_at.slice(11, 16) === "00:00") {
+      if (!item.dateOnly && !isFieldLocked(match, "paid_at") &&
+          match.paid_at.slice(11, 16) === "00:00") {
         sets.push("paid_at = ?"); binds.push(item.paid_at);
       }
       if (sets.length) {
@@ -3659,11 +3761,12 @@ async function handleShortcutExpense(request, env, db) {
 
   // 중복 방지: 같은 금액 + 분 단위 일시 + 이름 전방 일치
   const dupRows = (await db.prepare(
-    "SELECT name FROM expenses WHERE user_id = ? AND amount = ? AND substr(paid_at, 1, 16) = ?"
-  ).bind(USER_ID, item.amount, item.paid_at.slice(0, 16)).all()).results;
+    "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 16) = ?"
+  ).bind(USER_ID, item.paid_at.slice(0, 16)).all()).results;
   const isDup = dupRows.some((r) => {
     const rn = r.name || "";
-    return item.name.startsWith(rn) || rn.startsWith(item.name);
+    return (item.name.startsWith(rn) || rn.startsWith(item.name)) &&
+      (Number(r.amount) === Number(item.amount) || isFieldLocked(r, "amount"));
   });
   if (isDup) return json({ ok: true, duplicate: true });
 
@@ -4006,6 +4109,8 @@ async function applyBenefitItems(db, items) {
   // 필드 재조정: 원장 합계와 기존 값 중 큰 쪽 (수동으로 올린 값은 내리지
   // 않고, 수동으로 0으로 되돌린 값은 원장 합계로 복원한다). 지출 금액 캡.
   const reconcile = async (row, kind, force = false) => {
+    // 수동 수정으로 잠긴 혜택 필드는 재전송 복원·강제 재계산보다 잠금이 우선.
+    if (isFieldLocked(row, kind === "discount" ? "card_discount" : "prime")) return false;
     const sumRow = await db.prepare(
       "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
     ).bind(USER_ID, row.id, kind).first();
@@ -4124,6 +4229,10 @@ async function applyBenefitItems(db, items) {
       if (row) dateFallback++;
     }
     if (!row) { unmatched++; unmatchedReasons[rows.length ? "merchant_mismatch" : "no_row_same_day"]++; continue; }
+    // 수동 수정으로 잠긴 혜택 필드는 원장 기록·정리·반영 모두 하지 않는다.
+    if (isFieldLocked(row, item.kind === "discount" ? "card_discount" : "prime")) {
+      skipped++; continue;
+    }
     // 행 기준 논리 중복: 날짜·표기·폼이 달라 해시가 달라도 같은 행·같은
     // 종류·같은 금액·같은(또는 미상/일반명) 구성요소는 한 번만 합산한다.
     // 기존 이중 기록이 있으면 여기서 정리하고 필드를 강제 재계산한다.
@@ -4294,6 +4403,18 @@ async function handleExpenses(request, db, url, segs, actor) {
       }
       if (!sets.length) return json({ error: "수정할 항목이 없습니다." }, 400);
       const before = await fetchRowById(db, "expenses", id);
+      // 사용자가 직접 바꾼 필드는 전부 잠가서 사진/혜택 호출이 덮지 않게 한다
+      if (actor === "사용자" && before) {
+        const stored = (f) => f === "name" ? String(b.name || "").trim()
+          : f === "paid_at" ? (b.paid_at || null)
+          : numFields.has(f) ? numOrNull(b[f]) : (b[f] || null);
+        const changed = fields.filter((f) => f in b &&
+          !expenseFieldEq(f, before[f], stored(f)));
+        if (changed.length) {
+          sets.push("locked_fields = ?");
+          binds.push(withLockedFields(before, changed));
+        }
+      }
       // 사용자가 이름을 직접 바꾸면 잠가서 사진 입력이 덮지 않게 한다
       if (actor === "사용자" && before && "name" in b &&
           String(b.name || "").trim() !== before.name) {
@@ -4314,10 +4435,22 @@ async function handleExpenses(request, db, url, segs, actor) {
       if (bad) return json({ error: bad }, 400);
       const before = await fetchRowById(db, "expenses", id);
       const lockName = actor === "사용자" && before && b.name.trim() !== before.name;
+      // 사용자가 직접 바꾼 필드는 전부 잠근다 (PUT은 전체 필드를 보내므로
+      // 실제로 값이 달라진 필드만 잠금 대상).
+      const putVals = {
+        name: b.name.trim(), paid_at: b.paid_at || null,
+        amount: numOrNull(b.amount), actual: numOrNull(b.actual),
+        card_discount: numOrNull(b.card_discount), prime: numOrNull(b.prime),
+        category: b.category || null, method: b.method || null, io: b.io || "지출",
+      };
+      const changedFields = actor === "사용자" && before
+        ? EXPENSE_LOCKABLE_FIELDS.filter((f) => !expenseFieldEq(f, before[f], putVals[f]))
+        : [];
       const res = await db.prepare(
         `UPDATE expenses SET name = ?, paid_at = ?, amount = ?, actual = ?,
           card_discount = ?, prime = ?, category = ?, method = ?, io = ?, month = ?,
           ${lockName ? "name_locked = 1, name_aliases = ?," : ""}
+          ${changedFields.length ? "locked_fields = ?," : ""}
           updated_at = datetime('now')
          WHERE user_id = ? AND id = ?`
       ).bind(
@@ -4325,6 +4458,7 @@ async function handleExpenses(request, db, url, segs, actor) {
         numOrNull(b.card_discount), numOrNull(b.prime), b.category || null,
         b.method || null, b.io || "지출", b.paid_at ? b.paid_at.slice(0, 7) : null,
         ...(lockName ? [withNameAlias(before, before.name, b.name.trim())] : []),
+        ...(changedFields.length ? [withLockedFields(before, changedFields)] : []),
         USER_ID, id
       ).run();
       if (before) await recordRowChange(db, actor, "expenses", before, await fetchRowById(db, "expenses", id));
