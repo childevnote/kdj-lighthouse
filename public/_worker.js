@@ -2887,7 +2887,14 @@ function parsePhotoExpenseOcr(text) {
   const flat = String(text || "").replace(/\s+/g, " ").trim();
   const pad = (n) => String(n).padStart(2, "0");
   const items = [];
-  if (!flat) return { format: null, items };
+  let skipped = 0; // 제외·불확실이라 기록하지 않은 후보 수 (응답 진단용)
+  if (!flat) return { format: null, items, skipped };
+  // 이름 검증: 글자 없는 잔재(상태바 시간·달력 숫자·기호), 너무 긴 덩어리
+  // (여러 가맹점이 합쳐진 OCR), 합계/잔액/캐시백 같은 부가 줄은 기록하지 않는다.
+  const validName = (name) => !!name && name.length <= 40 &&
+    /[가-힣A-Za-z]/.test(name) &&
+    !/^(캐시백|적립|적립금|포인트\s*적립|합계|총액|잔액|조회|내역)$/.test(name.trim());
+  const validAmount = (a) => Number.isFinite(a) && a > 0 && a <= 50000000;
   const AMT = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\s*원|\\d{1,3}(?:,\\d{3})+";
   const amtVal = (s) => Number(s.replace(/[^\d]/g, ""));
 
@@ -2898,11 +2905,14 @@ function parsePhotoExpenseOcr(text) {
   const dts = [...flat.matchAll(dtRe)];
   const isShinhan = flat.includes("카드이용내역") || flat.includes("매출전표") ||
     (dts.length >= 1 && /일시불|할부/.test(flat));
-  if (isShinhan && !dts.length) return { format: "shinhan", items };
+  if (isShinhan && !dts.length) return { format: "shinhan", items, skipped };
   if (isShinhan && dts.length) {
     const stripLabels = (s) => s
       .replace(/본인\s*\d+\*?/g, " ")
       .replace(/일시불|할부|신용|체크/g, " ")
+      .replace(/총\s*\d+\s*건/g, " ")
+      .replace(/자동납부|신한슈퍼\s*SOL|분할납부|즉시결제|일부결제금액|이월약정\s*\(?리볼빙\)?/g, " ")
+      .replace(/(?<!\d)\d{1,2}:\d{2}(?!\d)/g, " ")
       .replace(/[·•|]/g, " ").replace(/\s+/g, " ").trim();
     const cleanHeader = (s) => stripLabels(s
       .replace(/카드이용내역\s*\(?매출전표\)?/g, " ")
@@ -2951,7 +2961,11 @@ function parsePhotoExpenseOcr(text) {
       const preAmts = [...pre.matchAll(new RegExp(AMT, "g"))];
       if (preAmts.length) {
         const last = preAmts[preAmts.length - 1];
-        parsed[0].amount = amtVal(last[0]);
+        // 금액이 하나뿐이고 그 뒤에 가맹점 텍스트가 이어지면 상단 합계로 보고
+        // 첫 건 금액으로 쓰지 않는다 (없는 기록 방지).
+        const afterAmt = pre.slice(last.index + last[0].length).trim();
+        if (preAmts.length === 1 && afterAmt) { parsed[0].amount = null; }
+        else parsed[0].amount = amtVal(last[0]);
         const before = preAmts.length > 1
           ? pre.slice(preAmts[0].index + preAmts[0][0].length, last.index)
           : pre.slice(0, last.index);
@@ -2969,8 +2983,8 @@ function parsePhotoExpenseOcr(text) {
     }
     for (const p of parsed) {
       const name = (p.name || "").replace(/^[\s·•|]+|[\s·•|]+$/g, "").trim();
-      if (!name || !p.amount || p.cancel) continue;
-      if (p.mo < 1 || p.mo > 12 || p.d < 1 || p.d > 31 || p.h > 23 || p.mi > 59) continue;
+      if (!validName(name) || !validAmount(p.amount) || p.cancel) { skipped++; continue; }
+      if (p.mo < 1 || p.mo > 12 || p.d < 1 || p.d > 31 || p.h > 23 || p.mi > 59) { skipped++; continue; }
       const method = p.check ? "계좌이체"
         : name.includes("비바리퍼블리카") ? "토스페이" : "신용카드";
       items.push({
@@ -2979,7 +2993,7 @@ function parsePhotoExpenseOcr(text) {
         taxi: /택시|카카오\s*T/i.test(name), dateOnly: false,
       });
     }
-    return { format: "shinhan", items };
+    return { format: "shinhan", items, skipped };
   }
 
   // --- KB 계좌 내역 ---
@@ -3027,7 +3041,8 @@ function parsePhotoExpenseOcr(text) {
       }
       if (tk[1] !== undefined) { // 날짜 MM.DD: 새 행 시작, 앞 텍스트(계좌명 등)는 버린다
         const mo = Number(tk[1]), d = Number(tk[2]);
-        if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) { curMo = mo; curDay = d; }
+        if (mo < 1 || mo > 12 || d < 1 || d > 31) continue; // 날짜 아닌 숫자 조합은 무시
+        curMo = mo; curDay = d;
         pendingName = ""; pendingTime = null; lastItem = null;
         expectBalance = false; swallowTime = false;
       } else if (tk[3] !== undefined) { // 시간 HH:MM
@@ -3041,8 +3056,12 @@ function parsePhotoExpenseOcr(text) {
         pendingName = "";
         expectBalance = true; swallowTime = false;
         lastItem = null;
-        if (!name || curMo == null) { pendingTime = null; swallowTime = true; continue; }
-        if (KB_EXCLUDE.some((re) => re.test(name))) { pendingTime = null; swallowTime = true; continue; }
+        if (!validName(name) || !validAmount(amtVal(tk[6])) || curMo == null) {
+          skipped++; pendingTime = null; swallowTime = true; continue;
+        }
+        if (KB_EXCLUDE.some((re) => re.test(name))) {
+          skipped++; pendingTime = null; swallowTime = true; continue;
+        }
         const item = {
           name, amount: amtVal(tk[6]), method: kbMethod(name),
           category: classifyExpense(name),
@@ -3054,6 +3073,7 @@ function parsePhotoExpenseOcr(text) {
       } else { // 양수 금액: 잔액이거나 입금
         if (expectBalance) { expectBalance = false; continue; }
         if (pendingName) { // 입금 행: 이름·시간·잔액까지 통째로 건너뛴다
+          skipped++;
           pendingName = ""; pendingTime = null;
           expectBalance = true; swallowTime = true; lastItem = null;
         }
@@ -3067,7 +3087,7 @@ function parsePhotoExpenseOcr(text) {
         taxi: /택시|카카오\s*T/i.test(it.name), dateOnly: !it.time,
       };
     });
-    return { format: "kb", items: kbItems };
+    return { format: "kb", items: kbItems, skipped };
   }
 
   // --- 토스 전체 내역 ---
@@ -3078,7 +3098,7 @@ function parsePhotoExpenseOcr(text) {
   const negAmtRe = /[-−–—]\s*(?:\d{1,3}(?:,\d{3})+|\d+)\s*원/;
   const isToss = days.length > 0 ||
     (/전체/.test(flat) && /카드/.test(flat) && negAmtRe.test(flat));
-  if (!isToss) return { format: null, items };
+  if (!isToss) return { format: null, items, skipped };
   const now = kstNow();
   let month = now.getUTCMonth() + 1, year = now.getUTCFullYear();
   const monthHeader = flat.slice(0, 200).match(/(\d{1,2})\s*월(?!\s*요일)/);
@@ -3101,6 +3121,8 @@ function parsePhotoExpenseOcr(text) {
   }
   const cleanChunk = (s) => s
     .split("|")[0]
+    .replace(/(?<!\d)\d{1,2}:\d{2}(?!\d)/g, " ")
+    .replace(/\d+\s*%/g, " ")
     .replace(/Toss\s*One|토스원/gi, " ")
     .replace(/내\s*\S*\s*계좌/g, " ")
     .replace(/\S*은행/g, " ")
@@ -3120,9 +3142,12 @@ function parsePhotoExpenseOcr(text) {
       const chunk = sec.text.slice(prevEnd, am.index);
       prevEnd = am.index + am[0].length;
       if (!am[1]) continue; // 양수: 입금 또는 취소선 원금액
-      if (/내\s*계좌\s*이체/.test(chunk)) continue; // 자기 계좌 간 이체
+      if (/내\s*계좌\s*이체/.test(chunk)) { skipped++; continue; } // 자기 계좌 간 이체
+      if (/캐시백|적립금|포인트\s*적립/.test(chunk)) { skipped++; continue; } // 부가 금액 줄
       const name = cleanChunk(chunk);
-      if (!name) continue;
+      // 이름 없는 음수 금액: 달력 날짜별 합계, 취소선 원금액(마이너스 오인),
+      // 잘린 항목의 금액만 읽힌 경우 — 없는 기록을 만들지 않는다.
+      if (!validName(name) || !validAmount(amtVal(am[2]))) { skipped++; continue; }
       const method = /Toss\s*One|토스원/i.test(chunk) ? "신용카드"
         : /내\s*\S*\s*계좌/.test(chunk) ? "계좌이체"
         : /은행/.test(chunk) ? "계좌결제"
@@ -3136,7 +3161,7 @@ function parsePhotoExpenseOcr(text) {
       });
     }
   }
-  return { format: "toss", items };
+  return { format: "toss", items, skipped };
 }
 
 // 단축어 토큰 검증. 실패하면 응답 객체, 성공하면 null.
@@ -3248,7 +3273,7 @@ function ensureExpenseSource(db) {
 //   가맹점명을 덮지 않는다 (KB 행의 상대 이름이 페이명인 경우 등).
 // 이름·시간 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
 const GENERIC_EXPENSE_NAMES = /^(토스페이|카카오페이|네이버페이|페이코|페이스페이|비바리퍼블리카|신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드)$/;
-async function handlePhotoExpenses(db, items, format) {
+async function handlePhotoExpenses(db, items, format, skipped = 0) {
   let created = 0, duplicate = 0, renamed = 0;
   const consumed = new Set();
   for (const item of items) {
@@ -3307,10 +3332,10 @@ async function handlePhotoExpenses(db, items, format) {
   await recordHistory(db, {
     actor: "단축어", entity: "shortcut-expense", entityId: null,
     menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
-    summary: `사진 지출 기록 ${created}건 · 중복 ${duplicate}건 (이름 교체 ${renamed}건)`,
+    summary: `사진 지출 기록 ${created}건 · 중복 ${duplicate}건 (이름 교체 ${renamed}건 · 제외 ${skipped}건)`,
     before: null, after: null,
   }).catch(() => {});
-  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, total: items.length });
+  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, skipped, total: items.length });
 }
 
 async function handleShortcutExpense(request, env, db) {
@@ -3350,12 +3375,13 @@ async function handleShortcutExpense(request, env, db) {
     // 사진 OCR(카드이용내역/토스 내역 화면)이면 건별로 나눠 기록한다.
     const photo = parsePhotoExpenseOcr(text.slice(0, 20000));
     if (photo.items.length) {
-      return handlePhotoExpenses(db, photo.items, photo.format);
+      return handlePhotoExpenses(db, photo.items, photo.format, photo.skipped || 0);
     }
     if (photo.format) {
       // 사진 화면으로 인식됐지만 한 건도 못 나눈 경우: 문자 파서로 떨어져
       // 전체가 한 행으로 합쳐지는 사고를 막고 진단 정보를 돌려준다.
-      return json({ ok: false, format: photo.format, parsed: 0,
+      return json({ ok: false, format: photo.format, parsed: 0, created: 0,
+        duplicate: 0, renamed: 0, skipped: photo.skipped || 0,
         error: "사진에서 지출 건을 나누지 못했습니다." }, 422);
     }
     const r = parseExpenseSms(text.slice(0, 2000));

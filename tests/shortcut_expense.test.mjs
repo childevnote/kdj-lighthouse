@@ -322,4 +322,32 @@ rows = sqlite.prepare("SELECT * FROM expenses WHERE amount = 7500 AND substr(pai
 check("가맹점명 유지+시간 승격", rows.length === 1 && rows[0].name === "구체가맹점" &&
   rows[0].paid_at === "2026-12-13T10:00", JSON.stringify(rows));
 
+// 오인식 가드: 없는 기록을 만들지 않고 skipped로 보고
+// 토스: 상태바 시간 + 달력 합계 + 캐시백 음수 오인 + 취소선 원금액 음수 오인
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "09:23 71% 12월 전체 카드 입·출금 투자 페이·기타 일 월 화 수 목 금 토 " +
+  "20 21 22 23 24 25 26 -24,000원 +1,500원 -20,000원 " +
+  "가짜충전 토스뱅크 체크카드 -20,000원 캐시백 -1,500원 " +
+  "19일 토요일 가짜식당2 가짜은행 -27,000원 -31,000원" } });
+check("토스 오인식 가드(달력합계·캐시백·취소선 제외)", r.status === 200 &&
+  r.data.created === 2 && r.data.skipped >= 4, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE amount IN (24000, 1500, 31000) AND substr(paid_at,1,7)='2026-12'").all();
+check("토스 가짜 기록 없음", rows.length === 0, JSON.stringify(rows));
+
+// 신한: 상단 합계만 있고 건 금액이 없으면 합계를 건 금액으로 쓰지 않음
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 777,777원 총 1건 가짜상점3 2026.12.10 09:00 · 본인 123* · 일시불 · 신용" } });
+check("신한 합계 오인 방지", r.status === 422 && r.data.parsed === 0 && r.data.skipped >= 1,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE amount = 777777").all();
+check("신한 합계 기록 없음", rows.length === 0, JSON.stringify(rows));
+
+// KB: 잔액에 마이너스가 붙어 읽혀도 이름 없는 음수는 기록하지 않음
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "가짜계좌 전체 12.09 가짜상대2 -11,000원 10:00 -99,000원 채우기 보내기" } });
+check("KB 잔액 오인 방지", r.status === 200 && r.data.created === 1 && r.data.skipped >= 1,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE amount = 99000").all();
+check("KB 잔액 기록 없음", rows.length === 0, JSON.stringify(rows));
+
 finish();
