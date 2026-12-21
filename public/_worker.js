@@ -3153,6 +3153,22 @@ function parsePhotoExpenseOcr(text) {
     .replace(/(?<![\d,])\d{1,2}(?![\d,:])/g, " ")
     .replace(/[·•]/g, " ")
     .replace(/\s+/g, " ").trim();
+  // 아이콘에 작게 써진 영문 글자를 OCR이 이름 앞에 붙여 읽는 경우 제거.
+  // 보수적으로: (1) 영문 토큰들 뒤에 영문+한글 결합 토큰(실제 이름 본체)이
+  // 오면 앞 영문은 아이콘 글자로 본다. (2) 소문자 영문 토큰 뒤에 한글
+  // 이름이 이어지면 아이콘 작은 글자로 본다. 대문자 브랜드+한글, 영문만인
+  // 이름은 건드리지 않는다.
+  const stripIconText = (s) => {
+    const toks = s.split(" ").filter(Boolean);
+    if (toks.length < 2) return s;
+    const idx = toks.findIndex((t, i) => i > 0 && /^[A-Za-z]+[가-힣]/.test(t));
+    if (idx > 0 && toks.slice(0, idx).every((t) => /^[A-Za-z]+$/.test(t)))
+      return toks.slice(idx).join(" ");
+    let i = 0;
+    while (i < toks.length - 1 && /^[a-z]+$/.test(toks[i]) &&
+           /[가-힣]/.test(toks.slice(i + 1).join(" "))) i++;
+    return i > 0 ? toks.slice(i).join(" ") : s;
+  };
   const methodOfLabel = (label) => /Toss\s*One|토스원/i.test(label) ? "신용카드"
     : /체크카드/.test(label) ? "계좌이체"
     : /내\s*\S*\s*계좌/.test(label) ? "계좌이체"
@@ -3192,7 +3208,7 @@ function parsePhotoExpenseOcr(text) {
       pending = "";
       const parts = nameText
         .split(/[|ㅣ｜│¦]|(?:내\s*)?포인트\s*사용\S*/)
-        .map((p) => cleanName(p)).filter(Boolean);
+        .map((p) => stripIconText(cleanName(p))).filter(Boolean);
       segDiag.push(
         `${(nameText.match(/[가-힣A-Za-z][가-힣A-Za-z0-9()]*/g) || []).length}` +
         `${/[|ㅣ｜│¦]/.test(nameText) ? "s" : ""}` +

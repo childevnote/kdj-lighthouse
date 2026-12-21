@@ -513,4 +513,22 @@ rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE name LIKE '중복
 check("토스 연속 동일 이름 행", rows.length === 3 &&
   rows.filter((x) => x.name === "중복식당").length === 2, JSON.stringify(rows));
 
+// 아이콘 작은 영문 글자가 이름 앞에 붙어 읽히면 제거 (정상 영문 이름은 유지)
+const tossIcon = "12월 전체 카드 입·출금 " +
+  "12일 토요일 AB planet AB플래닛 Toss One olive 가짜올리브 가짜은행 " +
+  "CU 가짜편의점 Toss One -15,100원 -8,200원 -3,300원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossIcon }, headers: auth3 });
+check("토스 아이콘 영문 제거 기록", r.status === 200 && r.data.created === 3,
+  JSON.stringify(r.data));
+rows = sqlite.prepare(
+  "SELECT name, amount FROM expenses WHERE name IN ('AB플래닛','가짜올리브','CU 가짜편의점')").all();
+check("토스 아이콘 영문 제거 이름", rows.length === 3 &&
+  rows.find((x) => x.name === "AB플래닛")?.amount === 15100 &&
+  rows.find((x) => x.name === "가짜올리브")?.amount === 8200 &&
+  rows.find((x) => x.name === "CU 가짜편의점")?.amount === 3300,
+  JSON.stringify(rows));
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossIcon }, headers: auth3 });
+check("토스 아이콘 영문 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
+  JSON.stringify(r.data));
+
 finish();
