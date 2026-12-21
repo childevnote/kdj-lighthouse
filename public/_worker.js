@@ -3224,8 +3224,10 @@ function parsePhotoExpenseOcr(text) {
     const a = amounts[i];
     const next = amounts[i + 1];
     const prev = usable[usable.length - 1];
-    if (!a.neg && next && !next.neg && a.value > next.value) {
-      usable.push({ expense: true, value: next.value }); // 원금액+최종금액 쌍
+    if (!a.neg && next && !next.neg && a.value !== next.value) {
+      // 취소선 원금액+최종금액 쌍. OCR 순서가 최종금액→원금액일 수도 있어
+      // 순서와 무관하게 작은 쪽(최종금액)을 지출로 본다.
+      usable.push({ expense: true, value: Math.min(a.value, next.value) });
       skipped++; i++;
     } else if (!a.neg && prev && prev.expense && a.value > prev.value) {
       skipped++; // 최종금액 뒤 취소선 원금액

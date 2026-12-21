@@ -418,6 +418,24 @@ r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnReal }
 check("토스 실측 패턴 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 6,
   JSON.stringify(r.data));
 
+// 실측 변형: 취소선 쌍이 최종금액→원금액 순서(양수 쌍 오름차순)로 읽힘.
+// 쌍 판정이 깨지면 양수 둘 다 입금으로 버려져 count_mismatch로 전부 제외됐음.
+const tossColumnRealRev = "14:06 80% +1,500원 12월 전체 카드 입·출금 투자 페이·기타 " +
+  "일 월 화 수 목 금 토 20 21 22 23 24 25 26 " +
+  "내 계좌 이체 자유적금 → 가짜뱅크 통장 " +
+  "20일 일요일 역송금상대 내 가짜 계좌 " +
+  "19일 토요일 역식당 Toss One 역카페 Toss One 역마트 | 내 포인트 사용 가짜은행 " +
+  "역커피 가짜은행 역플래닛 Toss One " +
+  "-8,200원 -6,700원 -5,800원 27,300원 31,200원 -5,300원 10,200원 -15,200원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnRealRev }, headers: auth3 });
+check("토스 취소선 역순 쌍 기록", r.status === 200 && r.data.parsed === 6 &&
+  r.data.created === 6, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE name LIKE '역%'").all();
+check("토스 취소선 역순 쌍 금액 배정", rows.length === 6 &&
+  rows.find((x) => x.name === "역마트").amount === 27300 &&
+  rows.find((x) => x.name === "역커피").amount === 5300 &&
+  rows.find((x) => x.name === "역플래닛").amount === 15200, JSON.stringify(rows));
+
 // 안전 모드: 열 단위인데 항목 수와 금액 수가 안 맞으면 전부 기록하지 않음
 const tossColumnMismatch = "12월 전체 카드 " +
   "18일 금요일 안전식당 Toss One 안전카페 Toss One 안전마트 가짜은행 " +
