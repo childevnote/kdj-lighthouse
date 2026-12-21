@@ -2826,7 +2826,6 @@ const EXPENSE_TYPE_RULES = [
   [["식당", "국수", "치킨", "피자", "햄버거", "분식", "한식", "중식", "일식", "식비",
     "쉐프", "가이오", "우아한형제들", "배민", "요기요", "쿠팡이츠", "용산들"], "식비"],
 ];
-const EXPENSE_METHODS = new Set(["페이코", "카카오페이", "신용카드", "현금", "포인트", "계좌이체", "계좌결제", "페이스페이", "토스페이"]);
 
 function classifyExpense(name) {
   for (const [kws, type] of EXPENSE_TYPE_RULES) {
@@ -3529,91 +3528,76 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
   return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, skipped, total: items.length, diag });
 }
 
+// 단축어 본문은 JSON { "text": "..." } 한 가지 형식만 받는다.
+async function parseShortcutText(request) {
+  const raw = await request.text().catch(() => "");
+  let parsed = null;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+      typeof parsed.text !== "string") return null;
+  return parsed.text;
+}
+
 async function handleShortcutExpense(request, env, db) {
   const denied = await verifyShortcutToken(request, db);
   if (denied) return denied;
   await ensureExpenseSource(db);
 
-  // 본문: JSON {text} | JSON 구조화 필드 | text/plain 문자 원문
-  const raw = await request.text().catch(() => "");
-  let item = null;
-  let parsed = null;
-  try { parsed = JSON.parse(raw); } catch { /* 원문 텍스트로 취급 */ }
-  if (parsed && typeof parsed === "object" && parsed.name && parsed.amount != null) {
-    const name = String(parsed.name).trim().slice(0, 200);
-    const amount = Number(parsed.amount);
-    if (!name || !Number.isFinite(amount) || amount <= 0) {
-      return json({ error: "이름과 금액이 필요합니다." }, 422);
-    }
-    const paidAt = parsed.paid_at && EVENT_DATE_RE.test(String(parsed.paid_at).slice(0, 16))
-      ? String(parsed.paid_at).slice(0, 16)
-      : kstNow().toISOString().slice(0, 16);
-    item = {
-      name, amount,
-      method: EXPENSE_METHODS.has(parsed.method) ? parsed.method : "신용카드",
-      category: parsed.category ? String(parsed.category).slice(0, 50) : classifyExpense(name),
-      paid_at: paidAt,
-      taxi: /택시|카카오\s*T/i.test(name),
-    };
-  } else {
-    let text = parsed && typeof parsed === "object" ? String(parsed.text || "") : raw;
-    if (parsed && typeof parsed === "object" && !text.trim()) {
-      const collect = (v) => typeof v === "string" ? [v]
-        : Array.isArray(v) ? v.flatMap(collect)
-        : v && typeof v === "object" ? Object.values(v).flatMap(collect) : [];
-      text = collect(parsed).join("\n");
-    }
-    // 토스 포인트 내역 폼이면 지출 기록이 아니라 프라임 적립 반영으로 보낸다.
-    const tossPoint = parseTossPointOcr(text.slice(0, 20000));
-    if (tossPoint.isForm) {
-      await ensureBenefitLedger(db);
-      if (!tossPoint.items.length) {
-        await recordHistory(db, {
-          actor: "단축어", entity: "shortcut-benefit", entityId: null,
-          menu: "지출", title: "단축어 혜택 반영", action: "수정",
-          summary: `혜택 반영 0건 · 제외 ${tossPoint.skipped}건 ` +
-            `(귀속불가 ${tossPoint.skipped_reasons.unattributable} · 포인트결제 ${tossPoint.skipped_reasons.point_payment} · ` +
-            `금액없음 ${tossPoint.skipped_reasons.no_amount} · 가맹점없음 ${tossPoint.skipped_reasons.no_merchant} · 날짜없음 ${tossPoint.skipped_reasons.no_date}) ` +
-            `제목 ${tossPoint.diag?.titles ?? "?"} · 금액토큰 ${tossPoint.diag?.amounts ?? "?"} · 맨숫자 ${tossPoint.diag?.bare_numbers ?? "?"} · 패턴 ${tossPoint.diag?.pattern || ""}`,
-          before: null, after: null,
-        }).catch(() => {});
-      }
-      const result = await applyBenefitItems(db, tossPoint.items);
-      return json({ ok: true, format: "toss-point", parsed: tossPoint.items.length,
-        ...result, skipped: result.skipped + tossPoint.skipped,
-        skipped_reasons: tossPoint.skipped_reasons, diag: tossPoint.diag });
-    }
-    // 사진 OCR(카드이용내역/토스 내역 화면)이면 건별로 나눠 기록한다.
-    const photo = parsePhotoExpenseOcr(text.slice(0, 20000));
-    if (photo.items.length) {
-      return handlePhotoExpenses(db, photo.items, photo.format, photo.skipped || 0, photo.diag || null);
-    }
-    if (photo.format) {
-      // 사진 화면으로 인식됐지만 한 건도 못 나눈 경우: 문자 파서로 떨어져
-      // 전체가 한 행으로 합쳐지는 사고를 막고 진단 정보를 돌려준다.
-      // 안전 모드로 전부 제외된 경우도 토큰 패턴을 변경 기록에 남긴다.
-      if (photo.diag) {
-        await recordHistory(db, {
-          actor: "단축어", entity: "shortcut-expense", entityId: null,
-          menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
-          summary: `사진 지출 기록 0건 · 제외 ${photo.skipped || 0}건` +
-            ` · 모드 ${photo.diag.mode}${photo.diag.uncertain ? ` · 불확실 ${photo.diag.uncertain}` : ""}` +
-            ` · 날짜 ${photo.diag.dates} · 라벨 ${photo.diag.labels}` +
-            ` · 음수 ${photo.diag.neg_amounts} · 양수 ${photo.diag.pos_amounts}` +
-            ` · 패턴 ${photo.diag.pattern}` +
-            (photo.diag.segs ? ` · 구간 ${photo.diag.segs}` : ""),
-          before: null, after: null,
-        }).catch(() => {});
-      }
-      return json({ ok: false, format: photo.format, parsed: 0, created: 0,
-        duplicate: 0, renamed: 0, skipped: photo.skipped || 0, diag: photo.diag || null,
-        error: "사진에서 지출 건을 나누지 못했습니다." }, 422);
-    }
-    const r = parseExpenseSms(text.slice(0, 2000));
-    if (r.skip) return json({ ok: true, skipped: r.skip });
-    if (r.fail) return json({ error: `문자 파싱 실패: ${r.fail}` }, 422);
-    item = r.item;
+  const text = await parseShortcutText(request);
+  if (text === null) {
+    return json({ error: '본문은 JSON { "text": "..." } 형식이어야 합니다.' }, 422);
   }
+  let item = null;
+  // 토스 포인트 내역 폼이면 지출 기록이 아니라 프라임 적립 반영으로 보낸다.
+  const tossPoint = parseTossPointOcr(text.slice(0, 20000));
+  if (tossPoint.isForm) {
+    await ensureBenefitLedger(db);
+    if (!tossPoint.items.length) {
+      await recordHistory(db, {
+        actor: "단축어", entity: "shortcut-benefit", entityId: null,
+        menu: "지출", title: "단축어 혜택 반영", action: "수정",
+        summary: `혜택 반영 0건 · 제외 ${tossPoint.skipped}건 ` +
+          `(귀속불가 ${tossPoint.skipped_reasons.unattributable} · 포인트결제 ${tossPoint.skipped_reasons.point_payment} · ` +
+          `금액없음 ${tossPoint.skipped_reasons.no_amount} · 가맹점없음 ${tossPoint.skipped_reasons.no_merchant} · 날짜없음 ${tossPoint.skipped_reasons.no_date}) ` +
+          `제목 ${tossPoint.diag?.titles ?? "?"} · 금액토큰 ${tossPoint.diag?.amounts ?? "?"} · 맨숫자 ${tossPoint.diag?.bare_numbers ?? "?"} · 패턴 ${tossPoint.diag?.pattern || ""}`,
+        before: null, after: null,
+      }).catch(() => {});
+    }
+    const result = await applyBenefitItems(db, tossPoint.items);
+    return json({ ok: true, format: "toss-point", parsed: tossPoint.items.length,
+      ...result, skipped: result.skipped + tossPoint.skipped,
+      skipped_reasons: tossPoint.skipped_reasons, diag: tossPoint.diag });
+  }
+  // 사진 OCR(카드이용내역/토스 내역 화면)이면 건별로 나눠 기록한다.
+  const photo = parsePhotoExpenseOcr(text.slice(0, 20000));
+  if (photo.items.length) {
+    return handlePhotoExpenses(db, photo.items, photo.format, photo.skipped || 0, photo.diag || null);
+  }
+  if (photo.format) {
+    // 사진 화면으로 인식됐지만 한 건도 못 나눈 경우: 문자 파서로 떨어져
+    // 전체가 한 행으로 합쳐지는 사고를 막고 진단 정보를 돌려준다.
+    // 안전 모드로 전부 제외된 경우도 토큰 패턴을 변경 기록에 남긴다.
+    if (photo.diag) {
+      await recordHistory(db, {
+        actor: "단축어", entity: "shortcut-expense", entityId: null,
+        menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
+        summary: `사진 지출 기록 0건 · 제외 ${photo.skipped || 0}건` +
+          ` · 모드 ${photo.diag.mode}${photo.diag.uncertain ? ` · 불확실 ${photo.diag.uncertain}` : ""}` +
+          ` · 날짜 ${photo.diag.dates} · 라벨 ${photo.diag.labels}` +
+          ` · 음수 ${photo.diag.neg_amounts} · 양수 ${photo.diag.pos_amounts}` +
+          ` · 패턴 ${photo.diag.pattern}` +
+          (photo.diag.segs ? ` · 구간 ${photo.diag.segs}` : ""),
+        before: null, after: null,
+      }).catch(() => {});
+    }
+    return json({ ok: false, format: photo.format, parsed: 0, created: 0,
+      duplicate: 0, renamed: 0, skipped: photo.skipped || 0, diag: photo.diag || null,
+      error: "사진에서 지출 건을 나누지 못했습니다." }, 422);
+  }
+  const r = parseExpenseSms(text.slice(0, 2000));
+  if (r.skip) return json({ ok: true, skipped: r.skip });
+  if (r.fail) return json({ error: `문자 파싱 실패: ${r.fail}` }, 422);
+  item = r.item;
 
   // 중복 방지: 같은 금액 + 분 단위 일시 + 이름 전방 일치
   const dupRows = (await db.prepare(
@@ -3910,26 +3894,10 @@ async function handleShortcutBenefit(request, env, db) {
   if (denied) return denied;
   await touchShortcutToken(db);
   await ensureBenefitLedger(db);
-  const raw = await request.text().catch(() => "");
-  let text = raw;
-  try {
-    const parsed = JSON.parse(raw);
-    if (typeof parsed === "string") text = parsed;
-    else if (parsed && typeof parsed === "object") {
-      const t = parsed.text;
-      text = Array.isArray(t) ? t.join("\n")
-        : t && typeof t === "object" ? Object.values(t).join("\n")
-        : String(t || "");
-      if (!text.trim()) {
-        // 단축어 본문 키가 text가 아니거나 값이 다른 필드에 실린 경우,
-        // 모든 문자열 값을 모아 파싱한다 (값 자체는 기록하지 않음).
-        const collect = (v) => typeof v === "string" ? [v]
-          : Array.isArray(v) ? v.flatMap(collect)
-          : v && typeof v === "object" ? Object.values(v).flatMap(collect) : [];
-        text = collect(parsed).join("\n");
-      }
-    }
-  } catch { /* 원문 텍스트로 취급 */ }
+  const text = await parseShortcutText(request);
+  if (text === null) {
+    return json({ error: '본문은 JSON { "text": "..." } 형식이어야 합니다.' }, 422);
+  }
   const tossPoint = parseTossPointOcr(text.slice(0, 20000));
   const items = tossPoint.isForm ? tossPoint.items : parseBenefitOcr(text.slice(0, 20000));
   if (tossPoint.isForm && !items.length) {
@@ -3949,7 +3917,7 @@ async function handleShortcutBenefit(request, env, db) {
   }
   if (!items.length) {
     // 값 없이 개수만 남겨 본문이 비었는지/형식이 다른지 구분한다.
-    const diag = `raw_len=${raw.length} len=${text.length} lines=${text.split(/\r?\n/).filter(Boolean).length}` +
+    const diag = `len=${text.length} lines=${text.split(/\r?\n/).filter(Boolean).length}` +
       ` dates=${(text.match(/\d{4}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}/g) || []).length}` +
       ` amounts=${(text.match(/\d[\d,]*\s*원/g) || []).length}` +
       ` kinds=${(text.match(/할인|캐시백|적립/g) || []).length}`;

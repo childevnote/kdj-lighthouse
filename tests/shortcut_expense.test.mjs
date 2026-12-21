@@ -70,14 +70,21 @@ r = await call("POST", "/api/shortcut/expense", { body: { text: sms }, headers: 
 check("같은 문자 재전송 중복 스킵", r.status === 200 && r.data.duplicate === true);
 check("행 수 유지", sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === 1);
 
-// text/plain 원문 + 체크카드 → 계좌이체
+// 체크카드 문자 → 계좌이체
 r = await call("POST", "/api/shortcut/expense", {
-  raw: "체크승인 3,000원 12/19 08:30 스타벅스 누적10,000원",
-  headers: { ...auth, "content-type": "text/plain" },
+  body: { text: "체크승인 3,000원 12/19 08:30 스타벅스 누적10,000원" },
+  headers: auth,
 });
 exp = sqlite.prepare("SELECT * FROM expenses ORDER BY id DESC LIMIT 1").get();
-check("text/plain + 체크카드 계좌이체", r.status === 200 && exp.method === "계좌이체" &&
+check("체크카드 계좌이체", r.status === 200 && exp.method === "계좌이체" &&
   exp.category === "커피전문점", JSON.stringify(exp));
+
+// text/plain 원문은 받지 않는다 (JSON {text}만)
+r = await call("POST", "/api/shortcut/expense", {
+  raw: "체크승인 3,500원 12/19 08:40 스타벅스 누적13,500원",
+  headers: { ...auth, "content-type": "text/plain" },
+});
+check("text/plain 거부 422", r.status === 422, JSON.stringify(r.data));
 
 // 가승인·취소 스킵
 r = await call("POST", "/api/shortcut/expense", {
@@ -96,14 +103,19 @@ r = await call("POST", "/api/shortcut/expense", {
 exp = sqlite.prepare("SELECT * FROM expenses ORDER BY id DESC LIMIT 1").get();
 check("택시 실결제 실지출 0", r.status === 200 && exp.actual === 0 && exp.category === "교통");
 
-// 구조화 필드
+// 구조화 필드·text 없는 본문은 받지 않는다 (다른 필드 수집 폴백 없음)
+const countBefore = sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c;
 r = await call("POST", "/api/shortcut/expense", {
   body: { name: "동네빵집", amount: 4500, paid_at: "2026-12-19T12:00", method: "현금" },
   headers: auth,
 });
-exp = sqlite.prepare("SELECT * FROM expenses ORDER BY id DESC LIMIT 1").get();
-check("구조화 필드 생성", r.status === 200 && exp.name === "동네빵집" && exp.method === "현금" &&
-  exp.category === "베이커리");
+check("구조화 필드 거부 422", r.status === 422, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/expense", {
+  body: { text: "", other: sms }, headers: auth,
+});
+check("text 비면 다른 필드 수집 안 함 422", r.status === 422 &&
+  sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === countBefore,
+  JSON.stringify(r.data));
 
 // 파싱 실패 422, 원문 미포함
 r = await call("POST", "/api/shortcut/expense", { body: { text: "그냥 잡담" }, headers: auth });

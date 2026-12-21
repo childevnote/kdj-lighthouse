@@ -110,18 +110,28 @@ r = await call("POST", "/api/shortcut/benefit", { body: { text: primeOcr }, head
 rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
 check("구성요소 합산", r.data.applied === 1 && rows[1].prime === 840, JSON.stringify(rows[1]));
 
-// 토스식 순서 (가맹점 → 날짜 → 금액+적립), text/plain
+// 토스식 순서 (가맹점 → 날짜 → 금액+적립)
 const tossOcr = [
   "가상편의점",
   "2026.12.18 · 토스프라임",
   "+240원 적립",
 ].join("\n");
 r = await call("POST", "/api/shortcut/benefit", {
-  raw: tossOcr, headers: { ...auth, "content-type": "text/plain" },
+  body: { text: tossOcr }, headers: auth,
 });
 rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
 check("토스식 적립 반영", r.status === 200 && r.data.applied === 1 && rows[0].prime === 240,
   JSON.stringify(r.data));
+
+// text/plain 원문·text 없는 본문은 받지 않는다 (JSON {text}만)
+r = await call("POST", "/api/shortcut/benefit", {
+  raw: tossOcr, headers: { ...auth, "content-type": "text/plain" },
+});
+check("혜택 text/plain 거부 422", r.status === 422, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/benefit", {
+  body: { text: "", other: tossOcr }, headers: auth,
+});
+check("혜택 text 비면 다른 필드 수집 안 함 422", r.status === 422, JSON.stringify(r.data));
 
 // 표기 변형 매칭: 지에스(GS)25 지점명 ↔ GS25, 괄호 병기 제거
 const variantOcr = [
@@ -140,7 +150,7 @@ check("한글 음차·괄호 병기·지점명 변형 매칭", r.status === 200 
 // 항목 없음 422, 원문 미포함, 개수 진단만
 r = await call("POST", "/api/shortcut/benefit", { body: { text: "그냥 잡담" }, headers: auth });
 check("항목 없음 422", r.status === 422 && !JSON.stringify(r.data).includes("잡담") &&
-  /benefit_parse_empty raw_len=\d+ len=5/.test(r.data.detail || ""), JSON.stringify(r.data));
+  /benefit_parse_empty len=5/.test(r.data.detail || ""), JSON.stringify(r.data));
 
 // 인증 실패 사유 코드 (값 미포함)
 r = await call("POST", "/api/shortcut/benefit", { body: { text: "x" } });
@@ -156,14 +166,14 @@ r = await call("POST", "/api/shortcut/benefit", {
 check("토큰 공백 사유", r.status === 401 &&
   r.data.detail === "shortcut_auth:token_has_space");
 
-// 줄바꿈 없는 한 줄 OCR + text 배열 본문도 파싱
+// 줄바꿈 없는 한 줄 OCR도 파싱
 const oneLine = "가상카드 토스페이 90원 > 3% 할인 2026.12.19거래 · GS25가상";
-r = await call("POST", "/api/shortcut/benefit", { body: { text: [oneLine] }, headers: auth });
+r = await call("POST", "/api/shortcut/benefit", { body: { text: oneLine }, headers: auth });
 rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
-check("한 줄 OCR·배열 본문 반영", r.status === 200 && r.data.applied === 1 &&
+check("한 줄 OCR 반영", r.status === 200 && r.data.applied === 1 &&
   rows[4].card_discount === 210, JSON.stringify(r.data));
 
-// text 키가 비고 다른 필드에 OCR이 실린 본문도 파싱
+// text 키가 비고 다른 필드에 OCR이 실린 본문은 받지 않는다
 const altKeyOcr = [
   "가상카드 일반가맹점 1% 할인 70원 >",
   "2026.12.19거래 · 더가상",
@@ -172,8 +182,8 @@ r = await call("POST", "/api/shortcut/benefit", {
   body: { text: "", extracted: altKeyOcr }, headers: auth,
 });
 rows = sqlite.prepare("SELECT * FROM expenses ORDER BY id").all();
-check("다른 필드 OCR 본문 반영", r.status === 200 && r.data.applied === 1 &&
-  rows[5].card_discount === 1570, JSON.stringify(r.data));
+check("다른 필드 OCR 본문 거부", r.status === 422 &&
+  rows[5].card_discount === 1500, JSON.stringify(r.data));
 
 // 격리: 단축어 토큰으로 다른 API 불가 유지
 r = await call("GET", "/api/expenses", { headers: auth });
