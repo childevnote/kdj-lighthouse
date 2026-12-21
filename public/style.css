@@ -1488,6 +1488,7 @@ html.dark .skel::after {
 }
 /* 긴 목록 접기: 기본 5건만 보이고 펼치기 버튼으로 전체 표시 */
 .fold-list.folded > .event-item:nth-child(n+6) { display: none; }
+.err-detail-wrap.folded tbody tr:nth-child(n+5) { display: none; }
 .fold-toggle { margin-top: var(--sp-3); min-height: 36px; }
 @media (max-width: 768px) {
   .admin-tabs button { min-height: 40px; padding: 6px 12px; }

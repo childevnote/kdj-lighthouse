@@ -58,7 +58,7 @@ check('편집기 안 입력칸은 선택 유지',
 // 배포 후 옛 JS 잔류 방지: SW 교체 시 새로고침
 check('SW 업데이트 시 새로고침',
   app.includes('navigator.serviceWorker.addEventListener("controllerchange"') &&
-  sw.includes('kdj-static-v3'));
+  sw.includes('kdj-static-v4'));
 
 check("표 툴바는 편집 중인 표에서만 (coarse CSS)",
   css.includes('.blk.blk-active:has(.blk-editing) .blk-table-tools'));

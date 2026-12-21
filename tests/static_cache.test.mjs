@@ -29,7 +29,7 @@ const { check, finish } = createChecker();
 
 async function call(path, headers = { cookie: SESSION_COOKIE }) {
   const res = await worker.fetch(new Request(HOST + path, { headers }), env, {});
-  return { status: res.status, cc: res.headers.get("cache-control"), etag: res.headers.get("etag") };
+  return { status: res.status, cc: res.headers.get("cache-control"), etag: res.headers.get("etag"), ct: res.headers.get("content-type") };
 }
 
 {
@@ -54,6 +54,8 @@ async function call(path, headers = { cookie: SESSION_COOKIE }) {
     font.cc !== "public, max-age=31536000, immutable", font.cc);
   const icon = await call("/favicon.ico", {});
   check("아이콘 1일 유지", icon.cc === "public, max-age=86400", icon.cc);
+  check("아이콘은 워커 내장 이미지로 서빙 (HTML fallback 아님)",
+    icon.ct === "image/x-icon" && img.ct === "image/png", icon.ct + "/" + img.ct);
 }
 
 {

@@ -91,9 +91,9 @@ function bindAdminTabs(el) {
 
 // ---------- 긴 목록 접기 (기본 5건만, 펼치기 버튼) ----------
 const FOLD_SHOWN = 5;
-const foldState = { hist: false, registry: false, files: false };
+const foldState = { hist: false, registry: false, files: false, err: false };
 const foldCls = (key) => `fold-list${foldState[key] ? "" : " folded"}`;
-const foldBtnHtml = (key, total, label) => total > FOLD_SHOWN
+const foldBtnHtml = (key, total, label, shown = FOLD_SHOWN) => total > shown
   ? `<button type="button" class="btn fold-toggle" data-fold="${key}" aria-expanded="${foldState[key]}">${
       foldState[key] ? "접기" : `펼치기 · ${label}`}</button>`
   : "";
@@ -980,7 +980,7 @@ export async function renderAdmin() {
             || '<p class="empty">아직 데이터가 없습니다</p>'}
         </div>`)}
       ${card("에러 추이 (최근 14일)", "4xx + 5xx · 시간·경로·상태코드별 상세", barChart(errDaily, barsCfg) + (errDetail.length ? `
-        <div class="table-wrap resp-table" style="margin-top:12px"><table>
+        <div class="table-wrap resp-table err-detail-wrap${foldState.err ? "" : " folded"}" style="margin-top:12px"><table>
           <thead><tr><th>시각</th><th>경로</th><th>메서드</th><th>상태</th><th>건수</th></tr></thead>
           <tbody>${errDetail.map((x) => `<tr>
             <td class="mono" data-label="시각">${esc(x.day.slice(5))} ${String(x.hour).padStart(2, "0")}시</td>
@@ -988,7 +988,8 @@ export async function renderAdmin() {
             <td data-label="메서드">${esc(x.method)}</td>
             <td data-label="상태"><span class="badge ${x.status_class === "5xx" ? "tag-red" : "tag-yellow"}">${esc(x.status_class)}</span></td>
             <td data-label="건수">${num(x.c, 0)}건</td></tr>`).join("")}</tbody>
-        </table></div>` : '<p class="empty" style="margin-top:12px">최근 14일 에러가 없습니다</p>'))}
+        </table></div>` + foldBtnHtml("err", errDetail.length, `전체 ${num(errDetail.length, 0)}건 보기`, 4)
+        : '<p class="empty" style="margin-top:12px">최근 14일 에러가 없습니다</p>'))}
     </div>
     `)}
     ${panel("data", `
@@ -1042,6 +1043,12 @@ export async function renderAdmin() {
       window.__kdjTheme?.set(b.dataset.themeMode);
       $$("#theme-mode button", el).forEach((x) => x.classList.toggle("active", x === b));
     }));
+  el.querySelector('[data-fold="err"]')?.addEventListener("click", (e) => {
+    foldState.err = !foldState.err;
+    el.querySelector(".err-detail-wrap")?.classList.toggle("folded", !foldState.err);
+    e.currentTarget.setAttribute("aria-expanded", String(foldState.err));
+    e.currentTarget.textContent = foldState.err ? "접기" : `펼치기 · 전체 ${num(errDetail.length, 0)}건 보기`;
+  });
   bindAdminTabs(el);
   bindTips(el);
   bindStorage();

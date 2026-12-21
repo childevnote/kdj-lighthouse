@@ -2,7 +2,7 @@
 // 원칙: API·인증·개인 데이터는 절대 캐시하지 않는다. 정적 파일만
 // 네트워크 우선으로 받아 배포 즉시 새 파일이 뜨고, 오프라인일 때만
 // 마지막으로 받은 정적 파일/안내 화면을 보여준다.
-const CACHE = "kdj-static-v3";
+const CACHE = "kdj-static-v4";
 
 const OFFLINE_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -38,7 +38,8 @@ self.addEventListener("fetch", (e) => {
     try {
       const res = await fetch(req);
       // 로그인 리다이렉트(302)·오류 응답은 캐시하지 않는다
-      if (res.ok && res.type === "basic") {
+      const isHtml = (res.headers.get("content-type") || "").includes("text/html");
+      if (res.ok && res.type === "basic" && (req.mode === "navigate" || !isHtml)) {
         const cache = await caches.open(CACHE);
         e.waitUntil(cache.put(req, res.clone()));
       }
