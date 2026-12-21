@@ -3376,10 +3376,21 @@ async function handleShortcutExpense(request, env, db) {
     const tossPoint = parseTossPointOcr(text.slice(0, 20000));
     if (tossPoint.isForm) {
       await ensureBenefitLedger(db);
+      if (!tossPoint.items.length) {
+        await recordHistory(db, {
+          actor: "단축어", entity: "shortcut-benefit", entityId: null,
+          menu: "지출", title: "단축어 혜택 반영", action: "수정",
+          summary: `혜택 반영 0건 · 제외 ${tossPoint.skipped}건 ` +
+            `(귀속불가 ${tossPoint.skipped_reasons.unattributable} · 포인트결제 ${tossPoint.skipped_reasons.point_payment} · ` +
+            `금액없음 ${tossPoint.skipped_reasons.no_amount} · 가맹점없음 ${tossPoint.skipped_reasons.no_merchant} · 날짜없음 ${tossPoint.skipped_reasons.no_date}) ` +
+            `제목 ${tossPoint.diag?.titles ?? "?"} · 금액토큰 ${tossPoint.diag?.amounts ?? "?"} · 맨숫자 ${tossPoint.diag?.bare_numbers ?? "?"} · 패턴 ${tossPoint.diag?.pattern || ""}`,
+          before: null, after: null,
+        }).catch(() => {});
+      }
       const result = await applyBenefitItems(db, tossPoint.items);
       return json({ ok: true, format: "toss-point", parsed: tossPoint.items.length,
         ...result, skipped: result.skipped + tossPoint.skipped,
-        skipped_reasons: tossPoint.skipped_reasons });
+        skipped_reasons: tossPoint.skipped_reasons, diag: tossPoint.diag });
     }
     // 사진 OCR(카드이용내역/토스 내역 화면)이면 건별로 나눠 기록한다.
     const photo = parsePhotoExpenseOcr(text.slice(0, 20000));
@@ -3498,6 +3509,7 @@ function parseTossPointOcr(text) {
     (m.d == null || (m.d >= 1 && m.d <= 31)));
   const cleanMerchant = (seg) => seg
     .replace(/[-+−–—]?\s*\d[\d,]*\s*원/g, " ")
+    .replace(/(?<![\d,:])\d{1,6}(?![\d,:])/g, " ")
     .replace(/\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}\s*월|\d{1,2}\s*일/g, " ")
     .replace(/\d{1,2}:\d{2}/g, " ")
     .replace(/포인트\s*잔액|잔액|포인트\s*내역|내역|전체/g, " ")
@@ -3512,12 +3524,21 @@ function parseTossPointOcr(text) {
   // 1차: 제목별 구간·날짜·가맹점·구간 내 금액 수집.
   // 금액 열이 한꺼번에 뒤에 몰려 읽히는 OCR 순서에서는 구간 내 금액이
   // 비므로, 금액 배정은 2차에서 전역 순서로 보정한다.
-  const amountRe = /([-+−–—])?\s*(\d[\d,]*)\s*원/g;
+  // 금액: 원 붙은 금액 + 원이 OCR에서 빠진 천단위 콤마 금액.
+  // 숫자 사이 공백(1, 097원)도 흡수한다.
+  const amountRe = /([-+−–—])?\s*(\d{1,3}(?:,\s?\d{3})+|\d[\d,]*)\s*원|([-+−–—])?\s*(\d{1,3}(?:,\s?\d{3})+)(?!\s*일)/g;
   const allAmounts = [...flat.matchAll(amountRe)].map((m) => ({
     index: m.index,
-    negative: !!m[1] && m[1] !== "+",
-    value: Number(m[2].replace(/,/g, "")),
+    end: m.index + m[0].length,
+    negative: !!((m[1] || m[3])) && (m[1] || m[3]) !== "+",
+    value: Number((m[2] || m[4]).replace(/[,\s]/g, "")),
   }));
+  // 원 없이 숫자만 읽힌 금액 후보 (날짜·시간·금액 토큰과 겹치지 않는 것)
+  const bareNumbers = [...flat.matchAll(/(?<![\d,:])(\d{1,6})(?![\d,:])/g)]
+    .map((m) => ({ index: m.index, end: m.index + m[0].length, value: Number(m[1]) }))
+    .filter((n) => n.value > 0 &&
+      !allAmounts.some((a) => n.index >= a.index && n.index < a.end) &&
+      !markers.some((mk) => n.index >= mk.index && n.index < mk.end));
   const entries = titles.map((tm, ti) => {
     const title = tm[1].replace(/\s+/g, " ");
     const segStart = tm.index + tm[0].length;
@@ -3546,7 +3567,7 @@ function parseTossPointOcr(text) {
       merchant = parts.length ? parts[parts.length - 1] : "";
     }
     return {
-      title, merchant, mo: state.mo, d: state.d,
+      title, merchant, mo: state.mo, d: state.d, segStart, segEnd,
       segAmounts: allAmounts.filter((a) => a.index >= segStart && a.index < segEnd),
       amount: null,
     };
@@ -3561,6 +3582,13 @@ function parseTossPointOcr(text) {
       !entries.some((e) => e.segAmounts[0] === a));
     for (const e of entries) {
       e.amount = e.segAmounts[0] || orphans.shift() || null;
+      if (!e.amount) {
+        // 구간 안에 원 없는 숫자만 있으면 그 숫자를 금액으로 본다
+        // (상태바 시간·배터리 등 구간 밖 숫자는 쓰지 않는다).
+        const segStart = e.segStart, segEnd = e.segEnd;
+        const bare = bareNumbers.find((n) => n.index >= segStart && n.index < segEnd);
+        if (bare) e.amount = { ...bare, negative: false };
+      }
     }
   }
   for (const e of entries) {
@@ -3580,7 +3608,26 @@ function parseTossPointOcr(text) {
     const date = `${y}-${pad(e.mo)}-${pad(e.d)}`;
     items.push({ date, merchant, amount: e.amount.value, kind: "prime", component: e.title });
   }
-  return { isForm: true, items, skipped, skipped_reasons: skippedReasons };
+  // 진단: 원문·값 없이 토큰 유형 순서만 남긴다.
+  // P=프라임캐시백 F=페이스페이적립 U=쓸때마다 X=결제 C=캐시백 E=적립
+  // M=월 D=일 A=금액+ a=금액- N=원없는숫자 t=텍스트
+  const diagTokens = [];
+  const scanRe = /(토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기|카드\s*캐시백|캐시백|적립|결제)|(\d{1,2})\s*월|(\d{1,2})\s*일|([-+−–—])?\s*(?:\d{1,3}(?:,\s?\d{3})+|\d[\d,]*)\s*원|([-+−–—])?\s*\d{1,3}(?:,\s?\d{3})+|(?<![\d,:])\d{1,6}(?![\d,:])|([가-힣A-Za-z][가-힣A-Za-z ]*)/g;
+  for (const m of flat.matchAll(scanRe)) {
+    if (m[1]) diagTokens.push(/토스프라임/.test(m[1]) ? "P" : /페이스페이/.test(m[1]) ? "F"
+      : /쓸/.test(m[1]) ? "U" : m[1] === "결제" ? "X" : /캐시백/.test(m[1]) ? "C" : "E");
+    else if (m[2]) diagTokens.push("M");
+    else if (m[3]) diagTokens.push("D");
+    else if (m[6]) diagTokens.push("t");
+    else if (/원/.test(m[0]) || m[0].includes(",")) diagTokens.push((m[4] || m[5]) && (m[4] || m[5]) !== "+" ? "a" : "A");
+    else diagTokens.push("N");
+  }
+  const diag = {
+    titles: titles.length, amounts: allAmounts.length,
+    bare_numbers: bareNumbers.length,
+    pattern: diagTokens.join("").slice(0, 300),
+  };
+  return { isForm: true, items, skipped, skipped_reasons: skippedReasons, diag };
 }
 
 // OCR 텍스트 → [{ date, merchant, amount, kind: "discount"|"prime" }]
@@ -3687,12 +3734,13 @@ async function handleShortcutBenefit(request, env, db) {
       menu: "지출", title: "단축어 혜택 반영", action: "수정",
       summary: `혜택 반영 0건 · 제외 ${tossPoint.skipped}건 ` +
         `(귀속불가 ${tossPoint.skipped_reasons.unattributable} · 포인트결제 ${tossPoint.skipped_reasons.point_payment} · ` +
-        `금액없음 ${tossPoint.skipped_reasons.no_amount} · 가맹점없음 ${tossPoint.skipped_reasons.no_merchant} · 날짜없음 ${tossPoint.skipped_reasons.no_date})`,
+        `금액없음 ${tossPoint.skipped_reasons.no_amount} · 가맹점없음 ${tossPoint.skipped_reasons.no_merchant} · 날짜없음 ${tossPoint.skipped_reasons.no_date}) ` +
+        `제목 ${tossPoint.diag?.titles ?? "?"} · 금액토큰 ${tossPoint.diag?.amounts ?? "?"} · 맨숫자 ${tossPoint.diag?.bare_numbers ?? "?"} · 패턴 ${tossPoint.diag?.pattern || ""}`,
       before: null, after: null,
     }).catch(() => {});
     return json({ ok: true, format: "toss-point", parsed: 0, applied: 0,
       skipped: tossPoint.skipped, unmatched: 0,
-      skipped_reasons: tossPoint.skipped_reasons });
+      skipped_reasons: tossPoint.skipped_reasons, diag: tossPoint.diag });
   }
   if (!items.length) {
     // 값 없이 개수만 남겨 본문이 비었는지/형식이 다른지 구분한다.
@@ -3710,7 +3758,7 @@ async function handleShortcutBenefit(request, env, db) {
   if (tossPoint.isForm) {
     return json({ ok: true, format: "toss-point", parsed: items.length,
       ...result, skipped: result.skipped + tossPoint.skipped,
-      skipped_reasons: tossPoint.skipped_reasons });
+      skipped_reasons: tossPoint.skipped_reasons, diag: tossPoint.diag });
   }
   return json({ ok: true, ...result });
 }

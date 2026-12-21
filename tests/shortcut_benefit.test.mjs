@@ -299,4 +299,21 @@ rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상죽집'").all(
 check("날짜 ±1일 유일 매칭 반영", r.status === 200 && r.data.applied === 1 &&
   r.data.date_fallback === 1 && rows[0].prime === 360, JSON.stringify(r.data));
 
+
+// 원이 OCR에서 빠진 금액: 천단위 콤마 금액 + 구간 안 맨숫자 금액
+ins.run("가상순대", "2026-12-19T18:25", 27000, 27000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "전체", "12월", "쓸 때마다 돌려받기", "1원", "20일",
+  "쓸 때마다 돌려받기", "3원",
+  "12월", "토스프라임 캐시백", "1, 097", "19일", "가상순대",
+  "페이스페이 적립", "84", "가상순대",
+  "결제", "-3,000원", "가상순대",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상순대'").all();
+check("원 빠진 금액 인식 반영", r.status === 200 && r.data.applied === 2 &&
+  rows[0].prime === 1181, JSON.stringify(r.data));
+check("진단 패턴에 값·가맹점 없음", typeof r.data.diag?.pattern === "string" &&
+  !/[가-힣0-9]/.test(r.data.diag.pattern) &&
+  r.data.diag.titles === 5, JSON.stringify(r.data.diag));
+
 finish();
