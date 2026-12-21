@@ -3378,7 +3378,8 @@ async function handleShortcutExpense(request, env, db) {
       await ensureBenefitLedger(db);
       const result = await applyBenefitItems(db, tossPoint.items);
       return json({ ok: true, format: "toss-point", parsed: tossPoint.items.length,
-        ...result, skipped: result.skipped + tossPoint.skipped });
+        ...result, skipped: result.skipped + tossPoint.skipped,
+        skipped_reasons: tossPoint.skipped_reasons });
     }
     // 사진 OCR(카드이용내역/토스 내역 화면)이면 건별로 나눠 기록한다.
     const photo = parsePhotoExpenseOcr(text.slice(0, 20000));
@@ -3476,43 +3477,76 @@ function parseTossPointOcr(text) {
   const flat = String(text || "").replace(/\s+/g, " ").trim();
   const items = [];
   let skipped = 0;
-  const isForm = /토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기/.test(flat) &&
-    /\d{1,2}\s*월\s*\d{1,2}\s*일/.test(flat);
-  if (!isForm) return { isForm: false, items, skipped };
+  const skippedReasons = { unattributable: 0, point_payment: 0, no_amount: 0, no_merchant: 0, no_date: 0 };
+  const skip = (reason) => { skipped++; skippedReasons[reason]++; };
+  // 날짜가 "12월 / 항목 / 금액 / 19일 / 가맹점"처럼 끼어 읽히는 OCR 순서가
+  // 있어 날짜 연속 표기를 요구하지 않는다. 제목 키워드 자체가 이 폼의 표식.
+  const isForm = /토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기/.test(flat);
+  if (!isForm) return { isForm: false, items, skipped, skipped_reasons: skippedReasons };
   const now = kstNow();
   const pad = (n) => String(n).padStart(2, "0");
-  const dateRe = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/g;
-  const dates = [...flat.matchAll(dateRe)];
   const titleRe = /(토스프라임\s*캐시백|페이스페이\s*적립|카드\s*캐시백|쓸\s*때마다\s*돌려받기|캐시백|적립|결제)/g;
-  dates.forEach((dm, di) => {
-    const mo = Number(dm[1]), d = Number(dm[2]);
-    if (mo < 1 || mo > 12 || d < 1 || d > 31) return;
-    let y = now.getUTCFullYear();
-    if (mo === 12 && now.getUTCMonth() === 0) y -= 1;
-    if (mo === 1 && now.getUTCMonth() === 11) y += 1;
-    const date = `${y}-${pad(mo)}-${pad(d)}`;
-    const sec = flat.slice(dm.index + dm[0].length,
-      di + 1 < dates.length ? dates[di + 1].index : flat.length);
-    const titles = [...sec.matchAll(titleRe)];
-    titles.forEach((tm, ti) => {
-      const title = tm[1].replace(/\s+/g, " ");
-      const seg = sec.slice(tm.index + tm[0].length,
-        ti + 1 < titles.length ? titles[ti + 1].index : sec.length);
-      const am = seg.match(/([-+−–—])?\s*(\d[\d,]*)\s*원/);
-      if (/쓸\s*때마다/.test(title) || title === "결제") { skipped++; return; }
-      if (!am || am[1] === "-" || am[1] === "−" || am[1] === "–" || am[1] === "—") {
-        skipped++; return;
+  const titles = [...flat.matchAll(titleRe)];
+  // 날짜 마커: 결합(12월 19일)·월만·일만. 제목 앞 마커는 그 항목 날짜,
+  // 구간 안 일 마커 뒤에 가맹점이 이어지면 끼어 읽힌 그 항목의 날짜다.
+  const markerRe = /(\d{1,2})\s*월\s*(\d{1,2})\s*일|(\d{1,2})\s*월|(\d{1,2})\s*일/g;
+  const markers = [...flat.matchAll(markerRe)].map((m) => ({
+    index: m.index, end: m.index + m[0].length,
+    mo: m[1] ? Number(m[1]) : m[3] ? Number(m[3]) : null,
+    d: m[2] ? Number(m[2]) : m[4] ? Number(m[4]) : null,
+  })).filter((m) => (m.mo == null || (m.mo >= 1 && m.mo <= 12)) &&
+    (m.d == null || (m.d >= 1 && m.d <= 31)));
+  const cleanMerchant = (seg) => seg
+    .replace(/[-+−–—]?\s*\d[\d,]*\s*원/g, " ")
+    .replace(/\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}\s*월|\d{1,2}\s*일/g, " ")
+    .replace(/\d{1,2}:\d{2}/g, " ")
+    .replace(/포인트\s*잔액|잔액|포인트\s*내역|내역|전체/g, " ")
+    .replace(/[·•|]/g, " ").replace(/\s+/g, " ").trim();
+  const state = { mo: null, d: null };
+  const consumed = new Set();
+  const applyMarker = (m) => {
+    if (m.mo != null && m.d != null) { state.mo = m.mo; state.d = m.d; }
+    else if (m.mo != null) { state.mo = m.mo; state.d = null; } // 월만 다시 나오면 새 날짜 그룹
+    else if (m.d != null) { state.d = m.d; }
+  };
+  titles.forEach((tm, ti) => {
+    const title = tm[1].replace(/\s+/g, " ");
+    const segStart = tm.index + tm[0].length;
+    const segEnd = ti + 1 < titles.length ? titles[ti + 1].index : flat.length;
+    const seg = flat.slice(segStart, segEnd);
+    // 제목 앞 날짜 마커 적용 (이전 구간 꼬리의 다음 날짜 마커 포함)
+    for (const m of markers) {
+      if (m.index < tm.index && !consumed.has(m)) { applyMarker(m); consumed.add(m); }
+    }
+    // 구간 안 마커: 뒤에 가맹점 텍스트가 이어지고 날짜가 미완성이면 이 항목 것,
+    // 구간 꼬리에 있으면 다음 항목 날짜라 소비하지 않는다.
+    for (const m of markers) {
+      if (m.index < segStart || m.index >= segEnd || consumed.has(m)) continue;
+      const after = cleanMerchant(flat.slice(m.end, segEnd));
+      if (after && (state.d == null || state.mo == null)) {
+        applyMarker(m); consumed.add(m);
       }
-      const amount = Number(am[2].replace(/,/g, ""));
-      const merchant = (seg.slice(0, am.index) + " " + seg.slice(am.index + am[0].length))
-        .replace(/포인트\s*잔액|잔액|내역|전체/g, " ")
-        .replace(/[·•|]/g, " ").replace(/\s+/g, " ").trim();
-      if (!amount || amount <= 0 || !merchant || merchant.length > 40 ||
-          !/[가-힣A-Za-z]/.test(merchant)) { skipped++; return; }
-      items.push({ date, merchant, amount, kind: "prime", component: title });
-    });
+    }
+    if (/쓸\s*때마다/.test(title)) { skip("unattributable"); return; }
+    if (title === "결제") { skip("point_payment"); return; }
+    const am = seg.match(/([-+−–—])?\s*(\d[\d,]*)\s*원/);
+    if (!am || am[1] === "-" || am[1] === "−" || am[1] === "–" || am[1] === "—") {
+      skip("no_amount"); return;
+    }
+    const amount = Number(am[2].replace(/,/g, ""));
+    const merchant = cleanMerchant(seg);
+    if (!amount || amount <= 0) { skip("no_amount"); return; }
+    if (!merchant || merchant.length > 40 || !/[가-힣A-Za-z]/.test(merchant)) {
+      skip("no_merchant"); return;
+    }
+    if (state.mo == null || state.d == null) { skip("no_date"); return; }
+    let y = now.getUTCFullYear();
+    if (state.mo === 12 && now.getUTCMonth() === 0) y -= 1;
+    if (state.mo === 1 && now.getUTCMonth() === 11) y += 1;
+    const date = `${y}-${pad(state.mo)}-${pad(state.d)}`;
+    items.push({ date, merchant, amount, kind: "prime", component: title });
   });
-  return { isForm: true, items, skipped };
+  return { isForm: true, items, skipped, skipped_reasons: skippedReasons };
 }
 
 // OCR 텍스트 → [{ date, merchant, amount, kind: "discount"|"prime" }]
@@ -3612,6 +3646,11 @@ async function handleShortcutBenefit(request, env, db) {
   } catch { /* 원문 텍스트로 취급 */ }
   const tossPoint = parseTossPointOcr(text.slice(0, 20000));
   const items = tossPoint.isForm ? tossPoint.items : parseBenefitOcr(text.slice(0, 20000));
+  if (tossPoint.isForm && !items.length) {
+    return json({ ok: true, format: "toss-point", parsed: 0, applied: 0,
+      skipped: tossPoint.skipped, unmatched: 0,
+      skipped_reasons: tossPoint.skipped_reasons });
+  }
   if (!items.length) {
     // 값 없이 개수만 남겨 본문이 비었는지/형식이 다른지 구분한다.
     const diag = `raw_len=${raw.length} len=${text.length} lines=${text.split(/\r?\n/).filter(Boolean).length}` +
@@ -3625,12 +3664,18 @@ async function handleShortcutBenefit(request, env, db) {
   }
 
   const result = await applyBenefitItems(db, items);
+  if (tossPoint.isForm) {
+    return json({ ok: true, format: "toss-point", parsed: items.length,
+      ...result, skipped: result.skipped + tossPoint.skipped,
+      skipped_reasons: tossPoint.skipped_reasons });
+  }
   return json({ ok: true, ...result });
 }
 
 // 혜택 항목 적용 코어: 원장 멱등 + 구성요소 합산(필드는 원장 합계와 기존 값 중 큰 쪽)
 async function applyBenefitItems(db, items) {
   let applied = 0, skipped = 0, unmatched = 0;
+  const unmatchedReasons = { no_row_same_day: 0, merchant_mismatch: 0 };
   const seen = new Set();
   for (const item of items) {
     const hash = await sha256Hex(
@@ -3654,7 +3699,7 @@ async function applyBenefitItems(db, items) {
     });
     const exact = matched.filter((r) => normalizeMerchant(r.name) === target);
     const row = (exact.length ? exact : matched)[0];
-    if (!row) { unmatched++; continue; }
+    if (!row) { unmatched++; unmatchedReasons[rows.length ? "merchant_mismatch" : "no_row_same_day"]++; continue; }
     await db.prepare(
       `INSERT INTO shortcut_benefit_lines (user_id, line_hash, expense_id, kind, amount, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`
@@ -3684,7 +3729,7 @@ async function applyBenefitItems(db, items) {
     summary: `혜택 반영 ${applied}건 · 중복 스킵 ${skipped}건 · 미매칭 ${unmatched}건`,
     before: null, after: null,
   }).catch(() => {});
-  return { applied, skipped, unmatched };
+  return { applied, skipped, unmatched, unmatched_reasons: unmatchedReasons };
 }
 
 // 관리 페이지 토큰 발급/재발급/폐기 (로그인 세션 전용)

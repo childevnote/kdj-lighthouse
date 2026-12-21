@@ -223,4 +223,46 @@ rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상분식'").all(
 check("혜택 엔드포인트 토스 포인트 폼", r.status === 200 && r.data.applied === 1 &&
   rows[0].prime === 360, JSON.stringify(r.data));
 
+
+// 실제 OCR 순서 변형: 날짜가 "12월 / 항목 / 금액 / 19일 / 가맹점"으로 끼어 읽힘
+ins.run("가상김밥", "2026-12-19T18:25", 20000, 20000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "전체",
+  "12월", "쓸 때마다 돌려받기", "1원", "20일",
+  "쓸 때마다 돌려받기", "3원",
+  "12월", "토스프라임 캐시백", "700원", "19일", "가상김밥",
+  "페이스페이 적립", "90원", "가상김밥",
+  "결제", "-2,000원", "가상김밥",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상김밥'").all();
+check("날짜 끼어 읽힌 OCR 순서 반영", r.status === 200 && r.data.applied === 2 &&
+  rows[0].prime === 790, JSON.stringify(r.data));
+
+// 금액이 가맹점보다 먼저 오는 순서 + 날짜 그룹 전환
+ins.run("가상떡볶이", "2026-12-18T12:00", 8000, 8000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일", "토스프라임 캐시백", "가상김밥", "10원",
+  "12월", "페이스페이 적립", "40원", "18일", "가상떡볶이",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상떡볶이'").all();
+check("날짜 그룹 전환 끼어읽기 반영", r.status === 200 && r.data.applied === 2 &&
+  rows[0].prime === 40, JSON.stringify(r.data));
+
+// 미매칭 사유 구분: 같은 날 행 없음 vs 가맹점 불일치
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일", "토스프라임 캐시백", "없는가게", "100원",
+  "12월 5일", "토스프라임 캐시백", "가상김밥", "100원",
+].join("\n") } });
+check("미매칭 사유 구분", r.status === 200 && r.data.unmatched === 2 &&
+  r.data.unmatched_reasons?.merchant_mismatch === 1 &&
+  r.data.unmatched_reasons?.no_row_same_day === 1, JSON.stringify(r.data));
+
+// 폼 인식됐으나 전부 제외(쓸 때마다)면 422가 아닌 진단 응답
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월", "쓸 때마다 돌려받기", "2원", "20일",
+].join("\n") } });
+check("전부 제외 폼 진단 응답", r.status === 200 && r.data.format === "toss-point" &&
+  r.data.applied === 0 && r.data.skipped_reasons?.unattributable === 1,
+  JSON.stringify(r.data));
+
 finish();
