@@ -2,7 +2,7 @@
 import {
   $, $$, esc, won, wonShort, pct, num, cls, api, apiWrite,
   loadSummary, loadHoldings, loadReports, loadSettings, updateSettingsCache,
-  reportSeries, listCountHtml,
+  reportSeries, pnlDiffByDate, signedWon, listCountHtml,
 } from "../core.js";
 import {
   card, statCard, sparkline, lineChart, mountLineCharts, donutChart,
@@ -61,12 +61,17 @@ function summaryCards(s, reports, fx, fxMode, indices) {
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
     .slice(-30)
     .map((x) => ({ x: x.date, y: x.total_eval_krw - x.principal_krw }));
+  const pnlDiff = r ? pnlDiffByDate(reports).get(r.date) : null;
+  const pnlSub = [
+    pnlDiff != null ? `전일대비 <span class="${cls(pnlDiff)}">${signedWon(pnlDiff)}</span>` : "",
+    r?.fx_pnl_krw != null ? `환차손익 ${won(r.fx_pnl_krw)}` : "",
+  ].filter(Boolean).join(" · ");
   return `<div class="grid grid-summary">
       ${statCard("총평가금", won(s.total_eval_krw), `보유 ${s.holdings_count}종목`, "",
         sparkline(evalPts, { color: trendColor(evalPts), fmt: (v) => won(v) }))}
       ${statCard(`총수익률${r ? " · " + esc(r.date) : ""}`, pct(r?.return_rate), `원금 ${won(r?.principal_krw)}`, cls(r?.return_rate),
         sparkline(ratePts, { color: trendColor(ratePts, true), fmt: (v) => pct(v), zeroLine: true }))}
-      ${statCard("총수익금", pnl == null ? "-" : (pnl > 0 ? "+" : "") + won(pnl), r?.fx_pnl_krw != null ? `환차손익 ${won(r.fx_pnl_krw)}` : "", cls(pnl),
+      ${statCard("총수익금", pnl == null ? "-" : (pnl > 0 ? "+" : "") + won(pnl), pnlSub, cls(pnl),
         sparkline(pnlPts, { color: trendColor(pnlPts, true), fmt: (v) => (v > 0 ? "+" : "") + won(v), zeroLine: true }))}
       ${fxCard(s, fx, fxMode)}
       ${indexCard("나스닥", indices?.nasdaq)}

@@ -1,7 +1,7 @@
 // 거래내역 · 리포트 뷰
 import {
   $, $$, api, esc, won, wonShort, pct, num, cls, colorOf,
-  loadReports, reportSeries, bindSearchInput, cleanSnippet,
+  loadReports, reportSeries, pnlDiffByDate, signedWon, bindSearchInput, cleanSnippet,
   navigateTo, getCurrentView, PAGE_SIZE, pagerHtml, bindPager, pageFromUrl, setPageUrl, clampPage, listCountHtml,
   friendlyErrorMessage,
 } from "../core.js";
@@ -222,21 +222,23 @@ export async function renderReports() {
   bindStockTabs(el);
   mountLineCharts(el);
 
+  const pnlDiffs = pnlDiffByDate(reports);
   const paintReports = (rows, total = mergedTotal) => {
     const tableBox = $("#report-table", el);
     tableBox.innerHTML = `
     ${listCountHtml(total, { label: reportQuery ? "검색 결과" : "" })}
     <div class="table-wrap resp-table"><table>
-      <thead><tr><th>날짜</th><th>총평가금</th><th>원금</th><th>수익률</th><th>기준환율</th><th>환차손익</th><th aria-label="본문"></th></tr></thead>
-      <tbody>${rows.map((r) => `<tr class="${r.has_body ? "clickable" : ""}" ${r.has_body ? `data-report="${r.id}"` : ""}>
+      <thead><tr><th>날짜</th><th>총평가금</th><th>원금</th><th>수익률</th><th>전일대비</th><th>기준환율</th><th>환차손익</th><th aria-label="본문"></th></tr></thead>
+      <tbody>${rows.map((r) => { const d = pnlDiffs.get(r.date); return `<tr class="${r.has_body ? "clickable" : ""}" ${r.has_body ? `data-report="${r.id}"` : ""}>
         <td class="mono" style="text-align:left" data-label="날짜">${esc(r.date)}${r.snippet ? `<div class="cell-sub search-snippet">${esc(cleanSnippet(r.snippet))}</div>` : ""}</td>
         <td data-label="총평가금">${won(r.total_eval_krw)}</td>
         <td data-label="원금">${won(r.principal_krw)}</td>
         <td data-label="수익률" class="${cls(r.return_rate)}">${pct(r.return_rate)}</td>
+        <td data-label="전일대비" class="${cls(d)}">${d != null ? signedWon(d) : "-"}</td>
         <td data-label="기준환율">${r.fx_rate != null ? num(r.fx_rate) : "-"}</td>
         <td data-label="환차손익" class="${cls(r.fx_pnl_krw)}">${r.fx_pnl_krw != null ? won(r.fx_pnl_krw) : "-"}</td>
         <td class="report-open">${r.has_body ? "›" : ""}</td>
-      </tr>`).join("") || '<tr><td colspan="7" class="empty">결과가 없습니다</td></tr>'}</tbody>
+      </tr>`; }).join("") || '<tr><td colspan="8" class="empty">결과가 없습니다</td></tr>'}</tbody>
     </table></div>
     ${pagerHtml(reportPage, total)}`;
     bindPager(tableBox, (p) => {

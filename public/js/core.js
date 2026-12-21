@@ -265,6 +265,24 @@ export function reportSeries(reports, field) {
     .map((r) => ({ x: r.date, y: r[field] }));
 }
 
+// 부호 붙인 원화 (전일대비 증감 표시용)
+export const signedWon = (n) => (n == null ? "-" : (n > 0 ? "+" : "") + won(n));
+
+// 날짜별 전일대비 총수익금 증감(원화): (총평가금-원금)의 직전 리포트 대비 차이.
+// 원금 변동(매수·입금)은 제외되므로 순수 손익 증감이다. 첫 리포트는 없음(null).
+export function pnlDiffByDate(reports) {
+  const rows = reports
+    .filter((r) => r.kind === "총수익률" && r.total_eval_krw != null && r.principal_krw != null)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const map = new Map();
+  rows.forEach((r, i) => {
+    if (!i) return;
+    const prev = rows[i - 1];
+    map.set(r.date, (r.total_eval_krw - r.principal_krw) - (prev.total_eval_krw - prev.principal_krw));
+  });
+  return map;
+}
+
 // ---------- 검색 공통 (디바운스 + 한글 IME 조합 가드) ----------
 export const includesCI = (hay, q) =>
   String(hay ?? "").toLowerCase().includes(String(q).trim().toLowerCase());
