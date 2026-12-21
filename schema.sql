@@ -275,6 +275,7 @@ CREATE TABLE IF NOT EXISTS shortcut_benefit_lines (
   expense_id INTEGER NOT NULL,
   kind TEXT NOT NULL,
   amount INTEGER NOT NULL,
+  component TEXT,
   created_at TEXT NOT NULL,
   PRIMARY KEY (user_id, line_hash)
 );

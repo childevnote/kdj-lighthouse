@@ -344,4 +344,60 @@ rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상냉면'").all(
 check("수동 상향 값 재전송 유지", r.status === 200 && r.data.applied === 0 &&
   r.data.skipped === 1 && rows[0].prime === 900, JSON.stringify(r.data));
 
+
+// 이중 합산 방지: 포인트 폼으로 반영한 구성요소가 혜택 화면 폼(구성요소
+// 미상)으로 다시 들어와도 같은 행·같은 금액이면 한 번만 합산한다
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "가상카드 캐시백 500원 >",
+  "캐시백",
+  "2026.12.19거래 · 가상통로",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상통로'").all();
+check("폼이 달라도 같은 구성요소 이중 합산 없음", r.status === 200 &&
+  rows[0].prime === 580, JSON.stringify({ data: r.data, prime: rows[0].prime }));
+
+// 날짜가 하루 어긋나 해시가 달라도 같은 행·같은 구성요소는 한 번만
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일", "토스프라임 캐시백", "가상분식", "360원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상분식'").all();
+check("날짜 어긋난 재전송 이중 합산 없음", r.status === 200 &&
+  rows[0].prime === 360, JSON.stringify({ data: r.data, prime: rows[0].prime }));
+
+// 서로 다른 구성요소가 같은 금액이면 둘 다 합산한다
+ins.run("가상호프", "2026-12-19T20:00", 30000, 30000, 0, 0);
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일",
+  "토스프라임 캐시백", "가상호프", "100원",
+  "페이스페이 적립", "가상호프", "100원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상호프'").all();
+check("다른 구성요소 같은 금액은 둘 다 합산", r.status === 200 &&
+  r.data.applied === 2 && rows[0].prime === 200,
+  JSON.stringify({ data: r.data, prime: rows[0].prime }));
+
+// 기존 이중 기록 정리: 구 원장(구성요소 미상)에 같은 금액이 두 번 쌓이고
+// 필드가 부풀려진 상태에서 같은 사진을 재전송하면 원장 합계로 바로잡힌다
+ins.run("가상중복", "2026-12-19T18:25", 27000, 27000, 0, 1490);
+const dupRow = sqlite.prepare("SELECT id FROM expenses WHERE name = '가상중복'").get();
+const insLine = sqlite.prepare(
+  `INSERT INTO shortcut_benefit_lines
+     (user_id, line_hash, expense_id, kind, amount, created_at)
+   VALUES (1, ?, ?, 'prime', ?, ?)`);
+insLine.run("legacy-a", dupRow.id, 700, "2026-12-20T00:00:00Z");
+insLine.run("legacy-b", dupRow.id, 700, "2026-12-20T01:00:00Z");
+insLine.run("legacy-c", dupRow.id, 90, "2026-12-20T00:00:00Z");
+r = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: [
+  "12월 19일",
+  "토스프라임 캐시백", "가상중복", "700원",
+  "페이스페이 적립", "가상중복", "90원",
+].join("\n") } });
+rows = sqlite.prepare("SELECT * FROM expenses WHERE name = '가상중복'").all();
+const lineCount = sqlite.prepare(
+  "SELECT COUNT(*) c FROM shortcut_benefit_lines WHERE expense_id = ?"
+).get(dupRow.id).c;
+check("기존 이중 기록 재전송 시 정리·재계산", r.status === 200 &&
+  rows[0].prime === 790 && lineCount === 2,
+  JSON.stringify({ data: r.data, prime: rows[0].prime, lineCount }));
+
 finish();

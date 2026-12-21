@@ -3594,6 +3594,7 @@ const BENEFIT_LEDGER_DDL = `CREATE TABLE IF NOT EXISTS shortcut_benefit_lines (
   expense_id INTEGER NOT NULL,
   kind TEXT NOT NULL,
   amount INTEGER NOT NULL,
+  component TEXT,
   created_at TEXT NOT NULL,
   PRIMARY KEY (user_id, line_hash)
 )`;
@@ -3602,8 +3603,13 @@ function ensureBenefitLedger(db) {
   const cacheKey = db.__historyKey || db;
   let ready = benefitLedgerReadyByDb.get(cacheKey);
   if (!ready) {
-    ready = db.prepare(BENEFIT_LEDGER_DDL).run()
-      .catch((e) => { benefitLedgerReadyByDb.delete(cacheKey); throw e; });
+    ready = (async () => {
+      await db.prepare(BENEFIT_LEDGER_DDL).run();
+      // 기존 운영 테이블에는 component 열이 없을 수 있다 (이미 있으면 무시).
+      await db.prepare(
+        "ALTER TABLE shortcut_benefit_lines ADD COLUMN component TEXT"
+      ).run().catch(() => {});
+    })().catch((e) => { benefitLedgerReadyByDb.delete(cacheKey); throw e; });
     benefitLedgerReadyByDb.set(cacheKey, ready);
   }
   return ready;
@@ -3895,13 +3901,16 @@ async function applyBenefitItems(db, items) {
   const seen = new Set();
   // 필드 재조정: 원장 합계와 기존 값 중 큰 쪽 (수동으로 올린 값은 내리지
   // 않고, 수동으로 0으로 되돌린 값은 원장 합계로 복원한다). 지출 금액 캡.
-  const reconcile = async (row, kind) => {
+  const reconcile = async (row, kind, force = false) => {
     const sumRow = await db.prepare(
       "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
     ).bind(USER_ID, row.id, kind).first();
     const field = kind === "discount" ? "card_discount" : "prime";
     const cap = Number(row.amount) > 0 ? Number(row.amount) : Infinity;
-    const next = Math.min(cap, Math.max(Number(row[field]) || 0, Number(sumRow?.s) || 0));
+    // force: 이중 기록을 정리한 경우라 부풀려진 기존 값을 원장 합계로 되돌린다.
+    const next = Math.min(cap, force
+      ? (Number(sumRow?.s) || 0)
+      : Math.max(Number(row[field]) || 0, Number(sumRow?.s) || 0));
     if (next === (Number(row[field]) || 0)) return false;
     await db.prepare(
       `UPDATE expenses SET ${field} = ? WHERE user_id = ? AND id = ?`
@@ -3912,6 +3921,41 @@ async function applyBenefitItems(db, items) {
     if (after) await recordRowChange(db, "단축어", "expenses", row, after).catch(() => {});
     return true;
   };
+  // 구성요소 동등 판정: 같은 행·같은 종류·같은 금액에서 구성요소가 같거나
+  // 한쪽이 미상(혜택 화면 폼·구 원장) 또는 일반명(캐시백/적립)이면 같은
+  // 돈으로 본다. 해시만으로는 날짜 ±1일·가맹점 표기 차이·폼 차이로 같은
+  // 구성요소가 다른 해시가 돼 이중 합산되므로, 행 기준 논리 중복을 막는다.
+  const normComponent = (c) => String(c || "").replace(/\s+/g, "");
+  const componentEquivalent = (a, b) => {
+    const x = normComponent(a), y = normComponent(b);
+    if (!x || !y || x === y) return true;
+    // 일반명은 같은 계열(캐시백↔캐시백, 적립↔적립) 안에서만 동등으로 본다.
+    if (x === "캐시백") return y.includes("캐시백");
+    if (y === "캐시백") return x.includes("캐시백");
+    if (x === "적립") return y.includes("적립");
+    if (y === "적립") return x.includes("적립");
+    return false;
+  };
+  // 같은 행·종류·금액 그룹의 이중 원장 기록 정리 (가장 먼저 기록된 것만 유지).
+  // 정리 건수를 돌려주면 호출 쪽이 필드를 원장 합계로 강제 재계산한다.
+  const cleanupDuplicates = async (row, kind, amount) => {
+    const lines = (await db.prepare(
+      `SELECT line_hash, component FROM shortcut_benefit_lines
+        WHERE user_id = ? AND expense_id = ? AND kind = ? AND amount = ?
+        ORDER BY created_at, line_hash`
+    ).bind(USER_ID, row.id, kind, amount).all()).results;
+    const kept = [];
+    let removed = 0;
+    for (const line of lines) {
+      if (kept.some((k) => componentEquivalent(k.component, line.component))) {
+        await db.prepare(
+          "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
+        ).bind(USER_ID, line.line_hash).run();
+        removed++;
+      } else kept.push(line);
+    }
+    return removed;
+  };
   for (const item of items) {
     const hash = await sha256Hex(
       [item.date, normalizeMerchant(item.merchant), item.amount, item.kind,
@@ -3921,14 +3965,16 @@ async function applyBenefitItems(db, items) {
     const dup = await db.prepare(
       "SELECT expense_id, kind FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
     ).bind(USER_ID, hash).first();
+    // 해시가 같으면 그 원장 라인의 행을 그대로 쓴다. 행이 지워졌으면
+    // 고아 원장 라인을 지우고 새로 매칭한다.
+    let hashRow = null;
     if (dup) {
-      // 중복 라인이어도 매칭 행 필드를 원장 합계 기준으로 재조정한다.
-      // 혜택 값을 수동으로 0으로 되돌린 뒤 같은 사진을 재전송하면 복원된다.
-      // (의도적으로 0으로 둔 경우와 구분할 수 없어, 재전송하면 항상 복원된다.)
-      const row = await fetchRowById(db, "expenses", dup.expense_id);
-      if (row && await reconcile(row, dup.kind)) applied++;
-      else skipped++;
-      continue;
+      hashRow = await fetchRowById(db, "expenses", dup.expense_id);
+      if (!hashRow) {
+        await db.prepare(
+          "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
+        ).bind(USER_ID, hash).run();
+      }
     }
     // 매칭: 날짜(일) + 가맹점 일치. 정확 일치 > 핵심 이름 일치
     // (구분자 뒤 부가 표기 제거) > 부분 일치 순으로 우선하고,
@@ -3958,7 +4004,7 @@ async function applyBenefitItems(db, items) {
     const rows = (await db.prepare(
       "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 10) = ? ORDER BY id"
     ).bind(USER_ID, item.date).all()).results;
-    let row = pickFrom(rows, false);
+    let row = hashRow || pickFrom(rows, false);
     if (!row) {
       const near = (await db.prepare(
         `SELECT * FROM expenses WHERE user_id = ?
@@ -3969,11 +4015,36 @@ async function applyBenefitItems(db, items) {
       if (row) dateFallback++;
     }
     if (!row) { unmatched++; unmatchedReasons[rows.length ? "merchant_mismatch" : "no_row_same_day"]++; continue; }
+    // 행 기준 논리 중복: 날짜·표기·폼이 달라 해시가 달라도 같은 행·같은
+    // 종류·같은 금액·같은(또는 미상/일반명) 구성요소는 한 번만 합산한다.
+    // 기존 이중 기록이 있으면 여기서 정리하고 필드를 강제 재계산한다.
+    const removed = await cleanupDuplicates(row, item.kind, item.amount);
+    const existing = (await db.prepare(
+      `SELECT line_hash, component FROM shortcut_benefit_lines
+        WHERE user_id = ? AND expense_id = ? AND kind = ? AND amount = ?
+        ORDER BY created_at, line_hash`
+    ).bind(USER_ID, row.id, item.kind, item.amount).all()).results
+      .find((l) => componentEquivalent(l.component, item.component));
+    if (existing) {
+      // 구성요소 미상이던 구 원장 라인은 이번 항목 구성요소로 채워 둔다.
+      if (!normComponent(existing.component) && normComponent(item.component)) {
+        await db.prepare(
+          "UPDATE shortcut_benefit_lines SET component = ? WHERE user_id = ? AND line_hash = ?"
+        ).bind(item.component, USER_ID, existing.line_hash).run().catch(() => {});
+      }
+      // 중복이어도 재조정: 수동 0 복원, 이중 기록 정리 시 강제 재계산.
+      const fresh = await fetchRowById(db, "expenses", row.id) || row;
+      if (await reconcile(fresh, item.kind, removed > 0)) applied++;
+      else skipped++;
+      continue;
+    }
     await db.prepare(
-      `INSERT INTO shortcut_benefit_lines (user_id, line_hash, expense_id, kind, amount, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).bind(USER_ID, hash, row.id, item.kind, item.amount, new Date().toISOString()).run();
-    await reconcile(row, item.kind);
+      `INSERT INTO shortcut_benefit_lines
+         (user_id, line_hash, expense_id, kind, amount, component, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(USER_ID, hash, row.id, item.kind, item.amount,
+      item.component || null, new Date().toISOString()).run();
+    await reconcile(row, item.kind, removed > 0);
     applied++;
   }
   // 요약 기록은 개수만 남긴다 (행 단위 기록은 위 recordRowChange)
