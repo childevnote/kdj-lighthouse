@@ -48,4 +48,25 @@ check('Ctrl+A 전체 선택', editor.includes('range.selectNodeContents(containe
 check('다중 선택 CSS',
   css.includes('.block-editor.blk-multi-select .blk-editable') &&
   css.includes('.block-editor.blk-multi-select .blk-handle'));
+// 하이라이트: 네이티브 선택 끄고 블록 모양 오버레이 (콜아웃 둥근 박스, 여백 제외)
+check('선택 오버레이',
+  editor.includes('function paintSelOverlay()') &&
+  editor.includes('main.querySelector(":scope > .md-callout")') &&
+  editor.includes('editablesCovered(main)'));
+check('네이티브 선택 하이라이트 끔',
+  css.includes('.block-editor.blk-multi-select ::selection { background: transparent; }') &&
+  css.includes('.blk-sel-overlay') && css.includes('.blk-sel-rect'));
+// 편집기 바깥 여백에서 드래그 시작 → 본문 선택
+check('바깥 여백 드래그 시작',
+  editor.includes('const main = container.closest("main");') &&
+  editor.includes('anchor = caretAt(startX, startY);') &&
+  editor.includes('applyExtent(ev.clientX, ev.clientY);'));
+// 선택 해제 전이: 안 클릭·밖 클릭·ESC·방향키 모두 명시적 해제 + 편집 복귀
+check('편집기 안 클릭 시 선택 해제',
+  editor.includes('window.getSelection()?.removeAllRanges();\n      exitMultiSelect();'));
+check('편집기 밖 클릭 시 선택 해제',
+  editor.includes('!container.contains(e.target)) {\n      window.getSelection()?.removeAllRanges();'));
+check('ESC·방향키 선택 해제',
+  editor.includes('sel.removeAllRanges();\n      exitMultiSelect();') &&
+  editor.includes('"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"'));
 finish();

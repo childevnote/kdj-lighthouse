@@ -499,16 +499,138 @@ export function createBlockEditor(container, initialBody,
   // 터치 경로는 위 모바일 가드가 전담하므로 여기서 건드리지 않는다.
   let multiSelectMode = false;
   let mouseDrag = null; // { ed, blk, x, y, flipped }
+  // 선택 하이라이트는 네이티브 ::selection을 끄고 커스텀 오버레이로 그린다.
+  // 네이티브 선택은 블록 사이 여백·콜아웃 패딩까지 직사각형으로 칠해
+  // 둥근 콜아웃 모양과 어긋난다. 오버레이는 블록 단위로 그려서, 전체가
+  // 선택된 콜아웃은 콜아웃 박스(둥근 모서리) 그대로, 일반 블록은 본문
+  // 박스(여백 제외), 부분 선택은 텍스트 줄 단위로 칠한다.
+  let selOverlay = null;
+  let selPaintQueued = false;
+  function clearSelOverlay() {
+    selOverlay?.remove();
+    selOverlay = null;
+  }
+  function paintSelOverlay() {
+    if (!multiSelectMode) { clearSelOverlay(); return; }
+    const sel = window.getSelection();
+    if (!sel?.rangeCount || sel.isCollapsed) { clearSelOverlay(); return; }
+    const range = sel.getRangeAt(0);
+    if (!range.intersectsNode(container)) { clearSelOverlay(); return; }
+    const cRect = container.getBoundingClientRect();
+    const rects = [];
+    const covers = (node) => {
+      // 요소 경계가 아니라 첫/마지막 글자 경계로 비교한다
+      // (굵은 글씨 등 인라인 요소 안 첫 글자에서 시작해도 전체 선택으로 봄)
+      const r = document.createRange();
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const texts = [];
+      while (walker.nextNode()) texts.push(walker.currentNode);
+      if (texts.length) {
+        r.setStart(texts[0], 0);
+        const last = texts[texts.length - 1];
+        r.setEnd(last, last.length);
+      } else {
+        r.selectNodeContents(node);
+      }
+      return range.compareBoundaryPoints(Range.START_TO_START, r) <= 0
+        && range.compareBoundaryPoints(Range.END_TO_END, r) >= 0;
+    };
+    // 편집 영역이 전부 선택 범위 안이면 블록 전체 선택으로 본다
+    // (드래그 시작점이 첫 글자여도 콜아웃 모양 그대로 칠하기 위해)
+    const editablesCovered = (main) => {
+      const eds = $$(".blk-editable", main);
+      return eds.length > 0 && eds.every((ed) => covers(ed));
+    };
+    const pushRect = (r, radius) => {
+      if (r.width > 0 && r.height > 0) {
+        rects.push({ left: r.left - cRect.left, top: r.top - cRect.top,
+          width: r.width, height: r.height, radius });
+      }
+    };
+    // 블록 본문 박스: 자식 요소들의 합집합이라 아래 여백(margin)은 빠진다
+    const visualBox = (main) => {
+      const kids = [...main.children];
+      if (!kids.length) return main.getBoundingClientRect();
+      const rs = kids.map((k) => k.getBoundingClientRect()).filter((r) => r.height > 0);
+      if (!rs.length) return main.getBoundingClientRect();
+      const left = Math.min(...rs.map((r) => r.left));
+      const top = Math.min(...rs.map((r) => r.top));
+      const right = Math.max(...rs.map((r) => r.right));
+      const bottom = Math.max(...rs.map((r) => r.bottom));
+      return { left, top, width: right - left, height: bottom - top };
+    };
+    const pushTextRects = (main) => {
+      const r = range.cloneRange();
+      const mr = document.createRange();
+      mr.selectNodeContents(main);
+      if (r.compareBoundaryPoints(Range.START_TO_START, mr) < 0) {
+        r.setStart(mr.startContainer, mr.startOffset);
+      }
+      if (r.compareBoundaryPoints(Range.END_TO_END, mr) > 0) {
+        r.setEnd(mr.endContainer, mr.endOffset);
+      }
+      [...r.getClientRects()].forEach((cr) => pushRect(cr, 3));
+    };
+    const walk = (blk) => {
+      const main = blk.querySelector(":scope > .blk-main");
+      if (!main || !range.intersectsNode(main)) return;
+      const callout = main.querySelector(":scope > .md-callout");
+      if (callout && (covers(main) || editablesCovered(main))) {
+        const radius = parseFloat(getComputedStyle(callout).borderTopLeftRadius) || 10;
+        pushRect(callout.getBoundingClientRect(), radius);
+        return;
+      }
+      const childBlks = $$(".blk", main)
+        .filter((el) => el.parentElement?.closest(".blk") === blk);
+      if (childBlks.length) {
+        // 토글 제목처럼 자식 블록 밖에 있는 편집 영역은 따로 칠한다
+        const title = main.querySelector(".blk-toggle-title");
+        if (title && range.intersectsNode(title)) {
+          if (covers(title)) pushRect(title.getBoundingClientRect(), 4);
+          else pushTextRects(title);
+        }
+        childBlks.forEach(walk);
+        return;
+      }
+      if (covers(main) || editablesCovered(main)) {
+        pushRect(visualBox(main), 6);
+        return;
+      }
+      pushTextRects(main);
+    };
+    [...container.children]
+      .filter((el) => el.classList?.contains("blk"))
+      .forEach(walk);
+    if (!rects.length) { clearSelOverlay(); return; }
+    if (!selOverlay || !selOverlay.isConnected) {
+      selOverlay = document.createElement("div");
+      selOverlay.className = "blk-sel-overlay";
+      selOverlay.setAttribute("aria-hidden", "true");
+      container.appendChild(selOverlay);
+    }
+    selOverlay.innerHTML = rects.map((r) =>
+      `<div class="blk-sel-rect" style="left:${r.left}px;top:${r.top}px;`
+      + `width:${r.width}px;height:${r.height}px;border-radius:${r.radius}px"></div>`
+    ).join("");
+  }
+  function queuePaintSel() {
+    if (selPaintQueued) return;
+    selPaintQueued = true;
+    requestAnimationFrame(() => { selPaintQueued = false; paintSelOverlay(); });
+  }
+  window.addEventListener("resize", () => { if (multiSelectMode) queuePaintSel(); });
   function enterMultiSelect() {
     if (multiSelectMode || coarsePointer()) return;
     multiSelectMode = true;
     container.classList.add("blk-multi-select");
     $$(".blk-editable", container).forEach((ed) => { ed.contentEditable = "false"; });
+    queuePaintSel();
   }
   function exitMultiSelect() {
     if (!multiSelectMode) return;
     multiSelectMode = false;
     container.classList.remove("blk-multi-select");
+    clearSelOverlay();
     if (!coarsePointer()) {
       $$(".blk-editable", container).forEach((ed) => { ed.contentEditable = "true"; });
     }
@@ -535,7 +657,12 @@ export function createBlockEditor(container, initialBody,
           return;
         }
       }
-      exitMultiSelect(); // 새 클릭부터는 다시 편집 가능, 커서 배치는 네이티브
+      // 새 클릭: 선택을 명시적으로 지우고 편집 가능으로 복귀한다.
+      // 읽기 전용 상태에서 클릭만으로는 브라우저가 선택을 접지 않을 수 있고,
+      // 모드만 해제하면 네이티브 하이라이트가 다시 보여 선택이 남은 것처럼 된다.
+      // 커서 배치는 이어지는 mousedown 기본 동작이 클릭 지점에 놓는다.
+      window.getSelection()?.removeAllRanges();
+      exitMultiSelect();
     }
     const ed = e.target.closest?.(".blk-editable");
     if (!ed || !container.contains(ed)
@@ -573,17 +700,111 @@ export function createBlockEditor(container, initialBody,
   };
   document.addEventListener("pointerup", endMouseDrag, { passive: true });
   document.addEventListener("pointercancel", endMouseDrag, { passive: true });
-  // 편집기 밖 클릭 시 읽기 전용 해제 (선택은 그 클릭으로 어차피 접힌다)
+  // 편집기 밖 클릭 시 선택 해제 + 읽기 전용 해제. 빈 여백·버튼 클릭은
+  // 브라우저가 선택을 접지 않을 수 있어 명시적으로 지운다.
+  // (바깥 여백 드래그로 새 선택을 시작하는 경우에도 옛 선택은 먼저 지워진다)
   document.addEventListener("pointerdown", (e) => {
     if (multiSelectMode && e.pointerType === "mouse" && !container.contains(e.target)) {
+      window.getSelection()?.removeAllRanges();
       exitMultiSelect();
     }
   }, { passive: true });
   // 화살표 등으로 선택이 접히면 편집 가능으로 복귀
   document.addEventListener("selectionchange", () => {
-    if (!multiSelectMode || mouseDrag) return;
+    if (!multiSelectMode) return;
+    queuePaintSel(); // 드래그 중에도 오버레이가 선택을 따라간다
+    if (mouseDrag) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !container.contains(sel.anchorNode)) exitMultiSelect();
+  });
+  // 편집기 바깥 여백(본문 카드 좌우·상하 등 main 안 빈 공간)에서 드래그를
+  // 시작해 글들로 끌고 들어와도 선택이 시작되게 한다. 네이티브 선택은
+  // 편집기 밖에서 시작하면 본문으로 이어지지 않으므로, 시작점을 편집기
+  // 안 가장 가까운 캐럿으로 스냅하고 드래그 동안 끝점을 직접 갱신한다.
+  document.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse" || e.button !== 0 || coarsePointer()) return;
+    if (!container.isConnected || container.contains(e.target)) return;
+    if (!container.getClientRects().length) return; // 숨은 편집기(원문 모드 등)
+    const main = container.closest("main");
+    if (!main || !main.contains(e.target)) return;
+    if (e.target.closest("button, input, textarea, select, a, summary, [contenteditable],"
+        + " .modal-backdrop, .slash-menu, .fmt-bar, .blk-menu, .csel-panel")) return;
+    const startX = e.clientX, startY = e.clientY;
+    let started = false;
+    let anchor = null;
+    let lastEv = null;
+    let scrollTimer = null;
+    const caretAt = (x, y) => {
+      const r = container.getBoundingClientRect();
+      const cx = Math.max(r.left + 1, Math.min(r.right - 1, x));
+      const cy = Math.max(r.top + 1, Math.min(r.bottom - 1, y));
+      const range = document.caretRangeFromPoint?.(cx, cy);
+      const node = range?.startContainer;
+      const el = node?.nodeType === 1 ? node : node?.parentElement;
+      if (range && el?.closest?.(".blk-editable") && container.contains(el)) {
+        return { node: range.startContainer, offset: range.startOffset };
+      }
+      // 블록 사이·여백이면 세로로 가장 가까운 편집 영역의 시작/끝으로 스냅
+      let best = null;
+      $$(".blk-editable", container).forEach((ed) => {
+        const er = ed.getBoundingClientRect();
+        if (!er.height) return;
+        const dy = cy < er.top ? er.top - cy : cy > er.bottom ? cy - er.bottom : 0;
+        if (!best || dy < best.dy) best = { ed, er, dy };
+      });
+      if (!best) return null;
+      const atEnd = x > best.er.left + best.er.width / 2;
+      return { node: best.ed, offset: atEnd ? best.ed.childNodes.length : 0 };
+    };
+    const applyExtent = (x, y) => {
+      const c = caretAt(x, y);
+      if (!c || !anchor) return;
+      window.getSelection()?.setBaseAndExtent(
+        anchor.node, anchor.offset, c.node, c.offset);
+      queuePaintSel();
+    };
+    const stopScroll = () => {
+      if (scrollTimer) { clearInterval(scrollTimer); scrollTimer = null; }
+    };
+    const onMove = (ev) => {
+      if (!(ev.buttons & 1)) return;
+      if (!started) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+        anchor = caretAt(startX, startY);
+        if (!anchor) return;
+        started = true;
+        enterMultiSelect();
+        mouseDrag = { ed: null, blk: null, x: startX, y: startY, flipped: true };
+        window.getSelection()?.removeAllRanges();
+      }
+      ev.preventDefault();
+      lastEv = ev;
+      applyExtent(ev.clientX, ev.clientY);
+      // 화면 위/아래 끝에 닿으면 자동 스크롤하며 선택을 이어간다
+      const dir = ev.clientY < 56 ? -1
+        : ev.clientY > window.innerHeight - 56 ? 1 : 0;
+      if (!dir) { stopScroll(); return; }
+      if (!scrollTimer) {
+        scrollTimer = setInterval(() => {
+          if (!lastEv) return;
+          const d = lastEv.clientY < 56 ? -1
+            : lastEv.clientY > window.innerHeight - 56 ? 1 : 0;
+          if (!d) { stopScroll(); return; }
+          window.scrollBy(0, d * 14);
+          applyExtent(lastEv.clientX, lastEv.clientY);
+        }, 16);
+      }
+    };
+    const onUp = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
+      stopScroll();
+      if (started) endMouseDrag();
+    };
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
   });
   // 다중 블록 선택 복사: 선택 범위 전체를 평문으로 보장한다.
   // 읽기 전용 전환으로 포커스가 body로 빠져 copy 이벤트가 컨테이너를
@@ -609,8 +830,21 @@ export function createBlockEditor(container, initialBody,
       sel.removeAllRanges();
       sel.addRange(range);
     } else if (e.key === "Escape") {
-      sel.collapse(sel.anchorNode, sel.anchorOffset);
+      sel.removeAllRanges();
       exitMultiSelect();
+    } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+        "Home", "End"].includes(e.key)) {
+      // 방향키: 선택을 해당 방향 끝으로 접고 편집 가능으로 복귀.
+      // 포커스가 body에 있어 네이티브 접힘이 보장되지 않으므로 직접 접는다.
+      e.preventDefault();
+      const range = sel.getRangeAt(0);
+      const toStart = e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "Home";
+      const node = toStart ? range.startContainer : range.endContainer;
+      const offset = toStart ? range.startOffset : range.endOffset;
+      exitMultiSelect();
+      const el = node.nodeType === 1 ? node : node.parentElement;
+      el?.closest?.(".blk-editable")?.focus();
+      sel.setBaseAndExtent(node, offset, node, offset);
     } else if (!mod && (e.key === "Backspace" || e.key === "Delete"
         || e.key === "Enter" || e.key.length === 1)) {
       // 읽기 전용 선택 상태에서의 입력은 무시한다 (클릭하면 편집 재개)
@@ -736,6 +970,7 @@ export function createBlockEditor(container, initialBody,
     activeBlk = null;
     multiSelectMode = false; // DOM 교체로 선택이 사라지므로 다중 선택 모드 해제
     mouseDrag = null;
+    selOverlay = null; // innerHTML 교체로 함께 사라진다
     container.classList.remove("blk-multi-select");
     activeEditable = null; // DOM 교체: 새 블록은 읽기 전용으로 다시 렌더된다 // DOM이 교체되므로 옛 활성 블록 참조 해제 (포커스 시 다시 지정됨)
     container.innerHTML = "";

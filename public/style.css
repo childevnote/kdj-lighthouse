@@ -831,7 +831,7 @@ html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
 }
 .fmt-bar button:hover { background: var(--accent); }
 .blk-editable { outline: 0; border-radius: 4px; }
-.blk-editable:focus { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+/* 커서가 있는 입력 줄 배경 하이라이트 없음 (사용자 지시) */
 .blk p.md-p:empty::before {
   content: attr(data-placeholder); color: var(--muted-foreground); opacity: .55; pointer-events: none;
 }
@@ -2055,6 +2055,16 @@ input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-sele
 .block-editor.blk-multi-select .blk-handle {
   opacity: 0 !important;
   pointer-events: none;
+}
+/* 다중 블록 선택 하이라이트는 네이티브 선택(여백까지 직사각형으로 칠함)을
+   끄고 블록 모양에 맞춘 오버레이(editor.js paintSelOverlay)로 그린다 */
+.block-editor.blk-multi-select ::selection { background: transparent; }
+.blk-sel-overlay {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none;
+}
+.blk-sel-rect {
+  position: absolute;
+  background: color-mix(in srgb, var(--down) 34%, transparent);
 }
 /* 모바일 편집기: 기본 읽기 전용(contenteditable=false, editor.js가 탭한
    블록 하나만 true로 연다). iOS는 contenteditable 안에서 user-select:none을
