@@ -120,8 +120,8 @@ export async function renderExpenses() {
       <td style="text-align:left" data-label="종류">${expTag(e.method, EXPENSE_METHODS)}</td>
       <td style="text-align:left" data-label="기록 출처">${expTag(e.source, EXPENSE_SOURCES)}</td>
       <td data-label="금액">${won(e.amount)}</td>
-      <td class="neg" data-label="카드 할인">${e.card_discount ? "-" + won(e.card_discount) : "-"}</td>
-      <td class="neg" data-label="프라임 적립">${e.prime ? "-" + won(e.prime) : "-"}</td>
+      <td class="neg" data-label="할인">${e.card_discount ? "-" + won(e.card_discount) : "-"}</td>
+      <td class="neg" data-label="적립">${e.prime ? "-" + won(e.prime) : "-"}</td>
       <td data-label="실지출"><b>${won(expenseNet(e))}</b></td>
       <td class="muted" data-label="누적">${lastCol}</td>
     </tr>`;
@@ -149,7 +149,7 @@ export async function renderExpenses() {
     <div class="grid grid-4 stack">
       ${statCard("총 지출", won(totalSpend), `${rows.length}건`)}
       ${statCard("실지출 합계", won(totalNet), "")}
-      ${statCard("받은 혜택", won(totalBenefit), `카드 할인 ${won(totalDiscount)} · 프라임 ${won(totalPrime)}`)}
+      ${statCard("받은 혜택", won(totalBenefit), `할인 ${won(totalDiscount)} · 적립 ${won(totalPrime)}`)}
       ${statCard("카드 실적", won(perf), "신용카드·토스페이·페이스페이")}
     </div>
     <div class="grid grid-2 stack">
@@ -242,7 +242,7 @@ export async function renderExpenses() {
     tableBox.innerHTML = `${listCountHtml(list.length, {
         label: q ? "검색 결과" : `${+expenseMonth.slice(5, 7)}월`,
       })}<div class="table-wrap resp-table"><table>
-      <thead><tr><th>결제일시</th><th>이름</th><th>유형</th><th>종류</th><th>기록 출처</th><th>금액</th><th>카드 할인</th><th>프라임 적립</th><th>실지출</th><th>${lastHead}</th></tr></thead>
+      <thead><tr><th>결제일시</th><th>이름</th><th>유형</th><th>종류</th><th>기록 출처</th><th>금액</th><th>할인</th><th>적립</th><th>실지출</th><th>${lastHead}</th></tr></thead>
       <tbody>${shown.map((e) => expRowHtml(e, q ? esc(expMonthOf(e)) : won(e._cumNet))).join("")
         || '<tr><td colspan="10" class="empty">내역이 없습니다</td></tr>'}</tbody>
     </table></div>${pagerHtml(expensePage, list.length)}`;
@@ -307,8 +307,8 @@ function openExpenseEditor(e) {
         <label class="field"><span>혜택 차감 전 실지출 (원)</span><input id="ex-actual" type="number" inputmode="numeric" value="${e?.actual ?? ""}"></label>
       </div>
       <div class="field-row">
-        <label class="field"><span>카드 할인 (원)</span><input id="ex-discount" type="number" inputmode="numeric" value="${e?.card_discount ?? ""}"></label>
-        <label class="field"><span>프라임 적립 (원)</span><input id="ex-prime" type="number" inputmode="numeric" value="${e?.prime ?? ""}"></label>
+        <label class="field"><span>할인 (원)</span><input id="ex-discount" type="number" inputmode="numeric" value="${e?.card_discount ?? ""}"></label>
+        <label class="field"><span>적립 (원)</span><input id="ex-prime" type="number" inputmode="numeric" value="${e?.prime ?? ""}"></label>
       </div>
       <label class="field"><span>기록 출처</span><input type="text" value="${esc(e?.source || "수동입력")}" readonly disabled></label>
       <div class="field-row">

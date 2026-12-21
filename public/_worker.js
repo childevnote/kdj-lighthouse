@@ -939,7 +939,7 @@ const ENTITY_META = {
 const HISTORY_FIELD_LABELS = {
   title: "제목", body: "본문", date: "날짜", end_date: "종료일", meta: "메타",
   name: "이름", paid_at: "결제일시", amount: "금액", actual: "실지출",
-  card_discount: "카드 할인", prime: "프라임 적립", category: "분류",
+  card_discount: "할인", prime: "적립", category: "분류",
   method: "결제수단", io: "지출/수익", source: "기록 출처", name_locked: "이름 잠금", name_aliases: "이름 별칭", locked_fields: "수동 수정 잠금", done: "완료", priority: "중요도",
   focus: "집중", qty: "수량", avg_price: "평균매수가", current_price: "현재가",
   eval_krw: "평가금액", return_rate: "수익률", target_weight: "목표비중",

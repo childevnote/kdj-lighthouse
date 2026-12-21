@@ -266,7 +266,7 @@ export function reportSeries(reports, field) {
 }
 
 // 행 실지출(혜택 차감 후): actual은 혜택 차감 전 기준액(택시는 0)이라
-// 카드 할인·프라임 적립을 빼야 화면 실지출·총실지출 누적과 일치한다.
+// 할인·적립을 빼야 화면 실지출·총실지출 누적과 일치한다.
 // actual이 비어 있으면 금액을 기준액으로 본다.
 export const expenseNet = (e) =>
   (e?.actual ?? e?.amount ?? 0) - (e?.card_discount || 0) - (e?.prime || 0);
