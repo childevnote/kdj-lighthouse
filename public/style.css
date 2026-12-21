@@ -832,6 +832,22 @@ html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
 .fmt-bar button:hover { background: var(--accent); }
 .blk-editable { outline: 0; border-radius: 4px; }
 /* 커서가 있는 입력 줄 배경 하이라이트 없음 (사용자 지시) */
+/* 두꺼운 텍스트 커서: PC는 네이티브 캐럿을 숨기고 커스텀 막대(editor.js)를
+   그린다. 조합 중에는 네이티브로 복귀, 모바일은 기본 캐럿 유지 */
+.block-editor.blk-custom-caret .blk-editable { caret-color: transparent; }
+.block-editor.blk-composing .blk-editable { caret-color: auto; }
+.blk-caret {
+  position: absolute; z-index: 3; width: 2.5px; border-radius: 1px;
+  background: var(--foreground); pointer-events: none;
+  animation: blk-caret-blink 1.1s steps(1) infinite;
+}
+@keyframes blk-caret-blink {
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .blk-caret { animation: none; }
+}
 .blk p.md-p:empty::before {
   content: attr(data-placeholder); color: var(--muted-foreground); opacity: .55; pointer-events: none;
 }

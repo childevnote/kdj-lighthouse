@@ -66,6 +66,13 @@ check('편집기 안 클릭 시 선택 해제',
   editor.includes('window.getSelection()?.removeAllRanges();\n      exitMultiSelect();'));
 check('편집기 밖 클릭 시 선택 해제',
   editor.includes('!container.contains(e.target)) {\n      window.getSelection()?.removeAllRanges();'));
+// 두꺼운 커스텀 캐럿 + 활성 줄 배경 없음
+check('커스텀 캐럿',
+  editor.includes('function paintCustomCaret()') &&
+  css.includes('.blk-caret {') && css.includes('width: 2.5px') &&
+  css.includes('.block-editor.blk-custom-caret .blk-editable { caret-color: transparent; }'));
+check('활성 줄 배경 없음',
+  !css.includes('.blk-editable:focus { background:'));
 check('ESC·방향키 선택 해제',
   editor.includes('sel.removeAllRanges();\n      exitMultiSelect();') &&
   editor.includes('"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"'));

@@ -374,6 +374,73 @@ export function createBlockEditor(container, initialBody,
   const coarsePointer = () => window.matchMedia?.("(pointer: coarse)").matches
     && !window.matchMedia?.("(pointer: fine)").matches;
   const editableAttr = () => (coarsePointer() ? "false" : "true");
+  // 두꺼운 텍스트 커서: 브라우저 캐럿은 두께를 바꿀 수 없어(caret-color만 가능)
+  // PC에서는 네이티브 캐럿을 숨기고 커스텀 막대를 그린다. 모바일은 iOS
+  // 기본 캐럿·핸들을 그대로 둔다. 조합(IME) 중에는 조합 표시와 겹치지
+  // 않게 네이티브로 되돌린다.
+  let caretEl = null;
+  let composing = false;
+  function hideCustomCaret() { caretEl?.remove(); caretEl = null; }
+  function paintCustomCaret() {
+    if (coarsePointer() || composing || multiSelectMode) { hideCustomCaret(); return; }
+    const sel = window.getSelection();
+    const ed = document.activeElement;
+    if (!sel?.rangeCount || !sel.isCollapsed || !ed?.classList?.contains("blk-editable")
+        || !container.contains(ed) || !container.contains(sel.anchorNode)) {
+      hideCustomCaret();
+      return;
+    }
+    const range = sel.getRangeAt(0).cloneRange();
+    let rect = range.getClientRects()[0];
+    if (!rect) {
+      // 빈 블록: 편집 영역 왼쪽 안쪽에 글자 높이로 그린다
+      const er = ed.getBoundingClientRect();
+      const lh = parseFloat(getComputedStyle(ed).lineHeight) || 24;
+      rect = { left: er.left + 1, top: er.top + Math.max(0, (er.height - lh) / 2),
+        height: lh };
+    }
+    const cRect = container.getBoundingClientRect();
+    container.classList.add("blk-custom-caret"); // 네이티브 캐럿 숨김
+    if (!caretEl || !caretEl.isConnected) {
+      caretEl = document.createElement("div");
+      caretEl.className = "blk-caret";
+      caretEl.setAttribute("aria-hidden", "true");
+      container.appendChild(caretEl);
+    }
+    // 위치가 바뀔 때마다 깜빡임을 처음부터 다시 시작해 입력 중에는 안 사라지게
+    caretEl.style.animation = "none";
+    void caretEl.offsetWidth;
+    caretEl.style.animation = "";
+    Object.assign(caretEl.style, {
+      left: (rect.left - cRect.left - 1) + "px",
+      top: (rect.top - cRect.top) + "px",
+      height: rect.height + "px",
+    });
+  }
+  let caretPaintQueued = false;
+  function queuePaintCaret() {
+    if (caretPaintQueued) return;
+    caretPaintQueued = true;
+    requestAnimationFrame(() => { caretPaintQueued = false; paintCustomCaret(); });
+  }
+  document.addEventListener("selectionchange", () => {
+    if (container.isConnected) queuePaintCaret();
+  });
+  container.addEventListener("focusin", queuePaintCaret);
+  container.addEventListener("focusout", () => setTimeout(queuePaintCaret, 0));
+  container.addEventListener("input", queuePaintCaret);
+  container.addEventListener("compositionstart", () => {
+    composing = true;
+    container.classList.add("blk-composing");
+    hideCustomCaret();
+  });
+  container.addEventListener("compositionend", () => {
+    composing = false;
+    container.classList.remove("blk-composing");
+    queuePaintCaret();
+  });
+  window.addEventListener("resize", queuePaintCaret);
+  window.addEventListener("scroll", queuePaintCaret, { passive: true, capture: true });
   let activeEditable = null;
   let programmaticSelectUntil = 0;
   function deactivateEditable(ed = activeEditable) {
@@ -971,6 +1038,7 @@ export function createBlockEditor(container, initialBody,
     multiSelectMode = false; // DOM 교체로 선택이 사라지므로 다중 선택 모드 해제
     mouseDrag = null;
     selOverlay = null; // innerHTML 교체로 함께 사라진다
+    caretEl = null;
     container.classList.remove("blk-multi-select");
     activeEditable = null; // DOM 교체: 새 블록은 읽기 전용으로 다시 렌더된다 // DOM이 교체되므로 옛 활성 블록 참조 해제 (포커스 시 다시 지정됨)
     container.innerHTML = "";
