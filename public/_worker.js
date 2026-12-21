@@ -3192,6 +3192,7 @@ function parsePhotoExpenseOcr(text) {
     // 라벨 열 안에 있어 금액 열에 섞이지 않는다.
     const entries = [];
     let lastLabelEnd = -1;
+    let headerOwn = false;
     sections.forEach((sec, secIdx) => {
       if (sec.day < 1 || sec.day > 31) return;
       const text = sec.text.replace(/([-−–—])?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/g, " ");
@@ -3210,10 +3211,13 @@ function parsePhotoExpenseOcr(text) {
         entries.push({ day: sec.day, chunk: `${nameText} ${lm[0]}` });
       }
       const trailing = text.slice(prevEnd);
-      if (/내\s*계좌\s*이체/.test(trailing) ||
-          (secIdx === 0 && !found && cleanChunk(trailing))) {
-        entries.push({ day: sec.day, chunk: trailing,
-          exclude: /내\s*계좌\s*이체/.test(trailing) });
+      // 라벨 없는 자기 계좌 이체(선택 날짜 구간)는 금액 열에 자기 금액이
+      // 없을 수 있어 항목으로 세지 않는다. 세면 다음 항목 금액을 소비해
+      // 전체가 한 칸 밀린다 (실측 패턴 aaaAAaAa). 금액이 실제로 열 맨
+      // 앞에 있으면 아래에서 양수 첫 금액을 따로 버린다.
+      if (/내\s*계좌\s*이체/.test(trailing)) headerOwn = true;
+      else if (secIdx === 0 && !found && cleanChunk(trailing)) {
+        entries.push({ day: sec.day, chunk: trailing, exclude: false });
       }
     });
     for (const lm of flat.matchAll(labelRe)) {
@@ -3223,12 +3227,28 @@ function parsePhotoExpenseOcr(text) {
       .filter((am) => am.index >= lastLabelEnd &&
         !/캐시백|적립/.test(flat.slice(Math.max(0, am.index - 12), am.index)))
       .map((am) => ({ neg: !!am[1], value: amtVal(am[2]) }));
-    // 취소선 원금액(양수)은 최종금액(음수) 바로 뒤에 온다. 항목 수보다
-    // 금액이 많을 때만 초과분만큼 골라 제외해 입금 항목과 구분한다.
+    // 자기 계좌 이체 금액이 열 맨 앞에 양수로 있으면 버린다.
+    if (headerOwn && amounts.length > entries.length &&
+        amounts[0] && !amounts[0].neg) {
+      amounts.shift(); skipped++;
+    }
+    // 취소선 원금액(양수)은 최종금액 바로 앞이나 뒤에 온다. 최종금액의
+    // 마이너스가 OCR에서 빠져 양수 쌍(원금액 > 최종금액)으로 읽히기도
+    // 한다 (실측 aaaAAaAa). 항목 수보다 금액이 많을 때만 초과분만큼
+    // 골라 제외해 입금 항목과 구분한다.
     let excess = amounts.length - entries.length;
     const usable = [];
-    for (const a of amounts) {
+    for (let i = 0; i < amounts.length; i++) {
+      const a = amounts[i];
       const prev = usable[usable.length - 1];
+      const next = amounts[i + 1];
+      if (excess > 0 && !a.neg && next && !next.neg && a.value > next.value) {
+        // 원금액(취소선) + 마이너스 빠진 최종금액 쌍
+        excess--; skipped++;
+        usable.push({ neg: true, value: next.value });
+        i++;
+        continue;
+      }
       if (excess > 0 && !a.neg && prev && prev.neg && a.value > prev.value) {
         excess--; skipped++; continue;
       }

@@ -378,6 +378,31 @@ check("토스 진단 패턴(값·이름 없음)", r.data.diag && r.data.diag.mod
   /^[DL aAtMn]+$/.test(r.data.diag.pattern.replace(/ /g, "")) &&
   !r.data.diag.pattern.includes("열"), JSON.stringify(r.data.diag));
 
+// 실측 패턴 aaaAAaAa: 자기 계좌 이체 금액이 열에 없고, 취소선 뒤
+// 최종금액 마이너스가 빠져 양수 쌍으로 읽힘. 금액 밀림·중복 실패 방지.
+const tossColumnReal = "14:06 80% +1,500원 12월 전체 카드 입·출금 투자 페이·기타 " +
+  "일 월 화 수 목 금 토 20 21 22 23 24 25 26 " +
+  "내 계좌 이체 자유적금 → 가짜뱅크 통장 " +
+  "20일 일요일 실송금상대 내 가짜 계좌 " +
+  "19일 토요일 실식당 Toss One 실카페 Toss One 실마트 | 내 포인트 사용 가짜은행 " +
+  "실커피 가짜은행 실플래닛 Toss One " +
+  "-8,100원 -6,600원 -5,700원 31,100원 27,200원 -5,200원 10,100원 -15,100원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnReal }, headers: auth3 });
+check("토스 실측 패턴 건별 기록", r.status === 200 && r.data.parsed === 6 &&
+  r.data.created === 6, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount, paid_at FROM expenses WHERE name LIKE '실%'").all();
+check("토스 실측 패턴 금액 안 밀림", rows.length === 6 &&
+  rows.find((x) => x.name === "실송금상대").amount === 8100 &&
+  rows.find((x) => x.name === "실송금상대").paid_at.startsWith("2026-12-20") &&
+  rows.find((x) => x.name === "실식당").amount === 6600 &&
+  rows.find((x) => x.name === "실카페").amount === 5700 &&
+  rows.find((x) => x.name === "실마트").amount === 27200 &&
+  rows.find((x) => x.name === "실커피").amount === 5200 &&
+  rows.find((x) => x.name === "실플래닛").amount === 15100, JSON.stringify(rows));
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnReal }, headers: auth3 });
+check("토스 실측 패턴 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 6,
+  JSON.stringify(r.data));
+
 // 안전 모드: 열 단위인데 항목 수와 금액 수가 안 맞으면 전부 기록하지 않음
 const tossColumnMismatch = "12월 전체 카드 " +
   "18일 금요일 안전식당 Toss One 안전카페 Toss One 안전마트 가짜은행 " +
