@@ -2048,7 +2048,7 @@ input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-sele
    블록 하나만 true로 연다). iOS는 contenteditable 안에서 user-select:none을
    무시하므로 선택 차단은 구조로 하고, CSS는 보조로 둔다. 편집 중인 블록도
    드래그 선택은 끄고 커서 이동은 탭으로만 한다. PC 마우스 선택은 유지. */
-@media (pointer: coarse) {
+@media (pointer: coarse) and (not (pointer: fine)) {
   .block-editor .blk-editable { touch-action: pan-y; }
   .block-editor,
   .block-editor * {

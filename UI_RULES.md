@@ -96,6 +96,8 @@ KDJ Lighthouse 화면 작업 시 반드시 지킬 것. 새 규칙이 정해지�
 - 현재 컴포넌트: `card`, `statCard`, `statBlock`(라벨/숫자/설명/진행바), `progressBar`, `segTabs`, `filterChips`(필터 라디오 칩), `pageHead`(페이지 제목+설명), `showAlert`/`showConfirm`/`showPrompt`(공통 다이얼로그), `tag`, `fileName`(파일명 말줄임+확장자 유지), `detailRow`/`detailList`, `emptyState`, `skeletonRows`, 모달(`openGenericModal`/`openInfoModal`, 딤 포함).
 - 모바일 너비 규칙(min-width:0, 말줄임)은 컴포넌트 안에 내장한다. 화면 쪽에서 다시 막지 않는다.
 - 편집기 콜아웃은 아이콘 없이 표시한다. 새로 만들 때도, 기존 콜아웃에 icon 속성이 있어도 아이콘(전구 등)을 렌더링하지 않는다.
+- 편집기 블록 사이 빈 공간(하단 마진 영역 포함)을 클릭/탭하면 그 자리에 빈 문단을 넣어 바로 입력할 수 있게 한다. 인접한 빈 문단이 있으면 새로 만들지 않고 포커스한다.
+- 편집기 모바일 판정은 마우스(pointer:fine)가 없을 때만이다. 터치스크린 PC에서 드래그 텍스트 선택이 막히면 안 되고, 모바일 스크롤 중 텍스트 선택 차단은 유지한다.
 
 ## 검증
 

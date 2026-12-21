@@ -369,7 +369,10 @@ export function createBlockEditor(container, initialBody,
   // 스크롤·길게 누름·포커스 이탈 시 다시 false로 닫는다. 이렇게 하면
   // 선택이 시작될 수 있는 편집 영역 자체가 평소에는 존재하지 않는다.
   // PC(마우스)는 기존처럼 전부 편집 가능 + 드래그 선택 유지.
-  const coarsePointer = () => window.matchMedia?.("(pointer: coarse)").matches;
+  // 터치스크린 PC는 pointer:coarse도 참이라 모바일로 오판해 드래그 선택이
+  // 막힌다. 마우스(pointer:fine)가 있으면 PC로 본다.
+  const coarsePointer = () => window.matchMedia?.("(pointer: coarse)").matches
+    && !window.matchMedia?.("(pointer: fine)").matches;
   const editableAttr = () => (coarsePointer() ? "false" : "true");
   let activeEditable = null;
   let programmaticSelectUntil = 0;
@@ -438,6 +441,11 @@ export function createBlockEditor(container, initialBody,
     clearTouchGuard();
     if (!g || e.pointerId !== g.id || g.scrolling) return;
     if (performance.now() - g.t > 500) return; // 길게 누름은 선택도 커서도 없음
+    // 블록 사이 빈 공간 탭: click 합성에 의존하지 않고 여기서 바로 삽입
+    if (!e.target.closest?.(".blk-editable, a, button, input, textarea, select")) {
+      insertAtGap(e);
+      return;
+    }
     const ed = e.target.closest?.(".blk-editable");
     if (!ed || !container.contains(ed) || e.target.closest("a, button, input, textarea, select")) return;
     const range = document.caretRangeFromPoint?.(e.clientX, e.clientY);
@@ -2127,6 +2135,59 @@ export function createBlockEditor(container, initialBody,
     document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", onUp);
   });
+
+  // 블록 사이 빈 공간 클릭: 그 자리에 빈 문단을 넣어 바로 입력할 수 있게 한다.
+  // 콜아웃·표·이미지처럼 편집 영역이 블록 전체를 덮지 않는 블록 사이도 포함.
+  let gapDownPos = null;
+  container.addEventListener("pointerdown", (e) => {
+    gapDownPos = [e.clientX, e.clientY];
+  }, { passive: true });
+  container.addEventListener("click", (e) => {
+    if (e.pointerType === "touch") return; // 터치는 pointerup에서 처리 (중복 삽입 방지)
+    if (gapDownPos && Math.hypot(e.clientX - gapDownPos[0], e.clientY - gapDownPos[1]) > 6) return;
+    insertAtGap(e);
+  });
+  function insertAtGap(e) {
+    if (e.target.closest?.("[contenteditable], button, input, a, summary, textarea, select, iframe, video, audio")) return;
+    const blkEl = innermostBlk(e.target);
+    const listEl = blkEl ? blkEl.parentElement : container;
+    if (!listEl) return;
+    const siblings = [...listEl.children].filter((el) => el.classList?.contains("blk"));
+    if (!siblings.length) return;
+    const y = e.clientY;
+    const rects = siblings.map((el) => el.getBoundingClientRect());
+    let upperIdx = -1;
+    rects.forEach((r, i) => { if (r.bottom <= y + 1) upperIdx = i; });
+    // 블록 하단 마진 영역(타깃이 블록 껍데기 자체)은 블록 사이로 친다.
+    // 블록 rect가 마진까지 포함해 인접 블록과 맞닿아 있기 때문.
+    // 타깃이 아니라 좌표로 판정한다 (터치 타깃 보정으로 이웃 블록이 잡힐 수 있음).
+    // 블록 하단 마진 영역은 블록 사이로 친다 (rect가 마진까지 포함해 맞닿음).
+    const marginIdx = rects.findIndex((r) =>
+      y > r.bottom - 15 && y <= r.bottom + 1 &&
+      e.clientX >= r.left - 60 && e.clientX <= r.right + 20);
+    if (marginIdx >= 0) {
+      upperIdx = marginIdx;
+    } else if (rects.some((r) => y > r.top + 1 && y < r.bottom - 1)) {
+      return; // 블록 내부(패딩 등) 클릭은 삽입하지 않는다
+    }
+    const blockOf = (el) => el ? findBlock(Number(el.dataset.blk)) : null;
+    const upper = blockOf(siblings[upperIdx]);
+    const lower = blockOf(siblings[upperIdx + 1]);
+    // 인접한 빈 문단이 있으면 새로 만들지 않고 거기에 포커스
+    const emptyPara = [upper, lower].find((b) => b && b.type === "paragraph" && !b.raw.trim());
+    if (emptyPara) { focusBlock(emptyPara, ""); return; }
+    const nb = mkBlock("paragraph", "");
+    if (upper) {
+      insertBlockAfter(upper, nb, true);
+    } else if (lower) {
+      const list = findParentList(lower.id);
+      list.splice(list.indexOf(lower), 0, nb);
+      dirty = true;
+      renderAll();
+      focusBlock(nb, "");
+    }
+    notify();
+  }
 
   function onKeydown(e, el, b, ed) {
     const mod = e.metaKey || e.ctrlKey;
