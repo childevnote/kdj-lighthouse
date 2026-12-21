@@ -8,7 +8,7 @@ import {
   friendlyErrorMessage,
 } from "../core.js";
 import { skeletonNoteDoc, showAlert, showConfirm } from "../ui.js";
-import { createBlockEditor } from "../editor-blocknote.js";
+import { createBlockEditor } from "../editor.js";
 import { scrollToBlockAnchor } from "../rich.js";
 import { segTabs, filterChips, pageHead } from "../components.js";
 
@@ -369,6 +369,27 @@ async function renderNoteDetail(kind, el, st, token) {
         <label class="field"><span>본문 (쉼표 구분)</span>
           <input data-role="nt-passage" type="text" value="${esc((m.passage || []).join(", "))}"></label>
       </div>`;
+  } else if (kind === "worklog") {
+    // 종류 다중선택: 기존 종류(색상표 8종 + 서버 태그 + 현재 값) 합집합을 칩 토글로
+    if (!st.tags) {
+      try {
+        const d = await api("/api/notes?kind=worklog&per_page=1&page=1");
+        if (d.tags) st.tags = d.tags;
+      } catch { /* 태그 조회 실패 시 기본 종류만 표시 */ }
+      if (token !== st.renderSeq) return;
+    }
+    const selected = new Set(noteTags(n || { meta: m }));
+    const options = [...new Set([
+      ...Object.keys(WORKLOG_TAG_COLORS),
+      ...(st.tags || []).map((t) => t.tag).filter(Boolean),
+      ...selected,
+    ])];
+    metaFields = `<div class="field"><span>종류 (다중선택)</span>
+      <div class="filter-chips note-tag-chips" role="group" aria-label="업무 종류">
+        ${options.map((t) => `<label class="filter-chip">
+          <input type="checkbox" data-role="nt-tag" value="${esc(t)}" ${selected.has(t) ? "checked" : ""}>
+          ${esc(t)}</label>`).join("")}
+      </div></div>`;
   } else if (kind === "mail") {
     const numField = (role, label, v) => `<label class="field"><span>${label}</span>
       <input data-role="${role}" type="number" min="0" value="${esc(v ?? "")}"></label>`;
@@ -428,6 +449,11 @@ async function renderNoteDetail(kind, el, st, token) {
       meta["읽음 처리"] = numVal("nt-mail-read");
       meta["검토 필요"] = numVal("nt-mail-review");
       meta["삭제 처리"] = numVal("nt-mail-deleted");
+    }
+    if (kind === "worklog") {
+      // meta.종류는 기존 형식(JSON 배열 문자열) 유지 — 목록 pill·종류 필터와 연동
+      meta["종류"] = JSON.stringify(
+        $$('[data-role="nt-tag"]:checked', el).map((c) => c.value));
     }
     if (kind === "sermon") {
       meta.preacher = $('[data-role="nt-preacher"]', el).value || null;

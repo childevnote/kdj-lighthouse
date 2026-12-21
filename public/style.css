@@ -771,6 +771,11 @@ html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
 .filter-chip.active {
   background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
 }
+.filter-chip:has(> input:checked) {
+  background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
+}
+/* 업무일지 종류 다중선택 칩 (상세 메타 영역 안이라 아래 여백 없음) */
+.note-tag-chips { margin-bottom: 0; }
 .filter-chip input {
   position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none;
 }
