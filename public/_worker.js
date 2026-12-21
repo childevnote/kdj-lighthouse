@@ -893,7 +893,7 @@ const ENTITY_COLUMNS = {
   notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "created_at", "updated_at"],
   expenses: ["id", "user_id", "name", "paid_at", "amount", "actual", "card_discount", "prime",
     "total_spend_cum", "total_actual_cum", "month_perf_cum", "month_benefit_cum",
-    "category", "method", "io", "month", "notion_url", "source", "created_at", "updated_at"],
+    "category", "method", "io", "month", "notion_url", "source", "name_locked", "created_at", "updated_at"],
   events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url"],
   holdings: ["id", "user_id", "name", "ticker", "market", "account", "qty", "avg_price",
     "currency", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate", "updated_at"],
@@ -940,7 +940,7 @@ const HISTORY_FIELD_LABELS = {
   title: "제목", body: "본문", date: "날짜", end_date: "종료일", meta: "메타",
   name: "이름", paid_at: "결제일시", amount: "금액", actual: "실지출",
   card_discount: "카드 할인", prime: "프라임 적립", category: "분류",
-  method: "결제수단", io: "지출/수익", source: "기록 출처", done: "완료", priority: "중요도",
+  method: "결제수단", io: "지출/수익", source: "기록 출처", name_locked: "이름 잠금", done: "완료", priority: "중요도",
   focus: "집중", qty: "수량", avg_price: "평균매수가", current_price: "현재가",
   eval_krw: "평가금액", return_rate: "수익률", target_weight: "목표비중",
   total_eval_krw: "총평가", principal_krw: "원금", fx_rate: "환율",
@@ -1080,6 +1080,10 @@ function inverseDescs(row, current, batchId) {
       // 출처 도입 전 스냅샷 복원 시 현재 행의 기록 출처를 유지한다
       if (row.entity === "expenses" && !("source" in before) && current?.source) {
         cols.push("source"); vals.source = current.source;
+      }
+      // 이름 잠금 도입 전 스냅샷 복원 시 현재 행의 잠금을 유지한다
+      if (row.entity === "expenses" && !("name_locked" in before) && current?.name_locked) {
+        cols.push("name_locked"); vals.name_locked = current.name_locked;
       }
       descs.push({
         sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
@@ -3357,6 +3361,40 @@ function ensureExpenseSource(db) {
     ready = (async () => {
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN source TEXT").run(); }
       catch { /* 이미 있음 */ }
+      try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_locked INTEGER NOT NULL DEFAULT 0").run(); }
+      catch { /* 이미 있음 */ }
+      // 소급 잠금 (1회): 변경 기록에서 사용자가 이름을 바꾼 건 중
+      // 현재 이름이 그 수정 결과와 같은 행만 잠근다. 이후 사진 입력으로
+      // 이름이 이미 바뀐 행은 현재 이름이 사진 이름이라 잠그지 않는다.
+      try {
+        const flag = await db.prepare(
+          "SELECT value FROM settings WHERE user_id = ? AND key = 'name_lock_backfilled'"
+        ).bind(USER_ID).first();
+        if (!flag) {
+          await ensureHistory(db);
+          await db.prepare(
+            `UPDATE expenses SET name_locked = 1
+              WHERE user_id = ? AND COALESCE(name_locked, 0) = 0 AND EXISTS (
+                SELECT 1 FROM history h
+                 WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
+                   AND h.entity_id = CAST(expenses.id AS TEXT)
+                   AND h.actor = '사용자' AND h.action = '수정'
+                   AND json_extract(h.before_json, '$.name') IS NOT NULL
+                   AND json_extract(h.before_json, '$.name') <> json_extract(h.after_json, '$.name')
+                   AND json_extract(h.after_json, '$.name') = expenses.name
+                   AND h.id = (SELECT MAX(h2.id) FROM history h2
+                                WHERE h2.user_id = h.user_id AND h2.entity = 'expenses'
+                                  AND h2.entity_id = h.entity_id AND h2.actor = '사용자'
+                                  AND h2.action = '수정'
+                                  AND json_extract(h2.before_json, '$.name') IS NOT NULL
+                                  AND json_extract(h2.before_json, '$.name') <> json_extract(h2.after_json, '$.name'))
+              )`
+          ).bind(USER_ID).run();
+          await db.prepare(
+            "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_lock_backfilled', '1')"
+          ).bind(USER_ID).run();
+        }
+      } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
     })().catch((e) => { expenseSourceReadyByDb.delete(cacheKey); throw e; });
     expenseSourceReadyByDb.set(cacheKey, ready);
   }
@@ -3387,6 +3425,7 @@ const tossPointZeroSummary = (tp) =>
 // - 이름 교체: 사진 속 이름으로 바꾸되, 페이 이름 같은 일반명으로 구체적인
 //   가맹점명을 덮지 않는다 (KB 행의 상대 이름이 페이명인 경우 등).
 // 이름·시간 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
+// - 수동 수정으로 잠긴 이름(name_locked)은 사진 이름으로 교체하지 않는다.
 // 깨진 이름 판정: 퍼센트·@·한자·기호 덩어리가 섞인 OCR 이름은
 // 기존의 멀쩡한 이름을 덮지 않는다.
 const isBrokenExpenseName = (name) => {
@@ -3448,7 +3487,7 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
       const genericOld = GENERIC_EXPENSE_NAMES.test((match.name || "").trim());
       const brokenNew = isBrokenExpenseName(item.name);
       const brokenOld = isBrokenExpenseName(match.name);
-      if (match.name !== item.name && !(genericNew && !genericOld) &&
+      if (!match.name_locked && match.name !== item.name && !(genericNew && !genericOld) &&
           !(brokenNew && !brokenOld)) {
         sets.push("name = ?"); binds.push(item.name); renamed++;
       }
@@ -4186,9 +4225,14 @@ async function handleExpenses(request, db, url, segs, actor) {
         binds.push(b.paid_at ? String(b.paid_at).slice(0, 7) : null);
       }
       if (!sets.length) return json({ error: "수정할 항목이 없습니다." }, 400);
+      const before = await fetchRowById(db, "expenses", id);
+      // 사용자가 이름을 직접 바꾸면 잠가서 사진 입력이 덮지 않게 한다
+      if (actor === "사용자" && before && "name" in b &&
+          String(b.name || "").trim() !== before.name) {
+        sets.push("name_locked = 1");
+      }
       sets.push("updated_at = datetime('now')");
       binds.push(USER_ID, id);
-      const before = await fetchRowById(db, "expenses", id);
       const res = await db.prepare(`UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`)
         .bind(...binds).run();
       if (before) await recordRowChange(db, actor, "expenses", before, await fetchRowById(db, "expenses", id));
@@ -4199,9 +4243,11 @@ async function handleExpenses(request, db, url, segs, actor) {
       const bad = validateExpense(b);
       if (bad) return json({ error: bad }, 400);
       const before = await fetchRowById(db, "expenses", id);
+      const lockName = actor === "사용자" && before && b.name.trim() !== before.name;
       const res = await db.prepare(
         `UPDATE expenses SET name = ?, paid_at = ?, amount = ?, actual = ?,
           card_discount = ?, prime = ?, category = ?, method = ?, io = ?, month = ?,
+          ${lockName ? "name_locked = 1," : ""}
           updated_at = datetime('now')
          WHERE user_id = ? AND id = ?`
       ).bind(

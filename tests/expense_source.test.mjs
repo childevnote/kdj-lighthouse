@@ -21,6 +21,16 @@ async function call(method, path, body) {
   return { status: res.status, data: await res.json().catch(() => ({})) };
 }
 
+// ---- 이름 잠금 소급: 과거 수동 수정 건 (현재 이름이 수정 결과와 같을 때만) ----
+const insExp = sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, ?, '2026-12-20T12:00', 1000, 1000, '기타', '신용카드', '지출', '2026-12', '사진입력')`);
+const retroId = Number(insExp.run("수동으로바꾼이름").lastInsertRowid);
+const overwrittenId = Number(insExp.run("사진이름으로덮인행").lastInsertRowid);
+const insHist = sqlite.prepare(`INSERT INTO history (user_id, created_at, actor, entity, entity_id, menu, action, before_json, after_json)
+  VALUES (1, '2026-12-20T00:00:00Z', '사용자', 'expenses', ?, '지출', '수정', ?, ?)`);
+insHist.run(String(retroId), JSON.stringify({ name: "옛이름" }), JSON.stringify({ name: "수동으로바꾼이름" }));
+insHist.run(String(overwrittenId), JSON.stringify({ name: "옛이름" }), JSON.stringify({ name: "수동으로바꾼이름" }));
+
 let r = await call("GET", "/api/expenses");
 check("목록 조회 200", r.status === 200);
 const srcOf = (id) => sqlite.prepare("SELECT source FROM expenses WHERE id = ?").get(id)?.source;
@@ -45,5 +55,9 @@ r = await call("PUT", `/api/expenses/${newId}`, {
 });
 check("PUT 수정", r.status === 200);
 check("PUT으로 출처 변경 불가", srcOf(newId) === "수동입력", srcOf(newId));
+const lockOf = (id) => sqlite.prepare("SELECT name_locked FROM expenses WHERE id = ?").get(id)?.name_locked;
+check("PUT 이름 수정 시 이름 잠금", lockOf(newId) === 1, String(lockOf(newId)));
+check("소급 잠금: 수동 수정 이름 유지 행", lockOf(retroId) === 1, String(lockOf(retroId)));
+check("소급 제외: 사진 이름으로 이미 덮인 행", lockOf(overwrittenId) === 0, String(lockOf(overwrittenId)));
 
 finish();

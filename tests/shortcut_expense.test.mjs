@@ -249,6 +249,21 @@ check("깨진 이름 교체 안 함", r.data.created === 0 && r.data.duplicate =
 rows = sqlite.prepare("SELECT name FROM expenses WHERE paid_at='2026-12-23T12:00'").all();
 check("좋은 이름 유지", rows.length === 1 && rows[0].name === "좋은이름상점", JSON.stringify(rows));
 
+// 수동 수정 이름 잠금: 사진 입력이 이름을 덮지 않되 시간 승격은 유지
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '사진원본이름', '2026-12-24T00:00', 7700, 7700, '기타', '신용카드', '지출', '2026-12', '사진입력')`).run();
+const lockRowId = sqlite.prepare("SELECT id FROM expenses WHERE paid_at='2026-12-24T00:00'").get().id;
+r = await call("PATCH", `/api/expenses/${lockRowId}`, { headers: session, body: { name: "수동수정이름" } });
+check("수동 이름 수정", r.status === 200, JSON.stringify(r.data));
+check("이름 잠금 표시", sqlite.prepare("SELECT name_locked FROM expenses WHERE id=?").get(lockRowId).name_locked === 1);
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 총 1건 사진원본이름 2026.12.24 12:30 · 본인 123* · 일시불 · 신용 7,700원" } });
+check("잠긴 이름 사진 교체 안 함", r.data.created === 0 && r.data.duplicate === 1 && r.data.renamed === 0,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, paid_at FROM expenses WHERE id=?").all(lockRowId);
+check("수동 이름 유지+시간 승격", rows[0].name === "수동수정이름" && rows[0].paid_at === "2026-12-24T12:30",
+  JSON.stringify(rows));
+
 // 토스 실제 OCR: 줄 합침 + 유니코드 마이너스 + 달력 합계 + 첫 구분 앞 항목
 const tossReal = "12월 전체 카드 입·출금 투자 페이·기타 일 월 화 수 목 금 토 " +
   "20 21 22 23 24 25 26 -11,000원 " +
