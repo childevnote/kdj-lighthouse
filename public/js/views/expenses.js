@@ -129,9 +129,7 @@ export async function renderExpenses() {
     ${pageHead("지출", "월 예산·카드 실적과 혜택 관리")}
     <div class="filters">
       <select id="exp-month">${monthOptions}</select>
-      <input type="search" id="exp-q" placeholder="이름·유형·결제수단·기록 출처 검색 (전체 기간)" value="${esc(expenseQuery)}" class="search-input" style="flex:1;max-width:420px">
       <button class="btn btn-primary" id="exp-add">+ 지출 추가</button>
-      <span class="muted" id="exp-count"></span>
     </div>
     <div class="card budget-card">
       <div class="budget-head">
@@ -162,6 +160,10 @@ export async function renderExpenses() {
       ${card("월별 총실지출 추이", monthBudget == null ? "혜택 차감 후" : "혜택 차감 후 · 예산 " + wonShort(monthBudget) + "원", lineChart(monthlyNet, { fmt: (v) => wonShort(v) + "원", color: "#e11d48" }))}
     </div>
     <h2 class="section-title" id="exp-table-title"></h2>
+    <div class="filters">
+      <input type="search" id="exp-q" placeholder="이름·유형·결제수단·기록 출처 검색 (전체 기간)" value="${esc(expenseQuery)}" class="search-input" style="flex:1;max-width:420px">
+      <span class="muted" id="exp-count"></span>
+    </div>
     <div id="exp-table"></div>
     `;
   mountLineCharts(el);

@@ -184,5 +184,8 @@ const ch = trendChange(filterTrend(trendHist, "2026-12-19", 6));
 check("추이 변동액·변동률", ch.amount === 2863349 && ch.from === "2026-09-04"
   && Math.abs(ch.rate - 2863349 / 36000000) < 1e-9, JSON.stringify(ch));
 check("추이 점 부족 시 null", trendChange([trendHist[0]]) === null);
+check("추이 1일(어제 대비) 최근 2개", filterTrend(trendHist, "2026-12-19", 0).length === 2
+  && filterTrend(trendHist, "2026-12-19", 0)[0].date === "2026-12-18");
+check("추이 1일 기록 1개면 변동 null", trendChange(filterTrend([trendHist[0]], "2026-12-19", 0)) === null);
 
 finish();

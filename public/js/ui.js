@@ -576,9 +576,9 @@ export function skeletonHtml(view) {
         ${skelSection()}${skelTableCard(8)}
         <div class="stack">${skelRowsCard(5)}</div>`;
     case "expenses":
-      // pageHead → 필터 → 남은 돈 카드 → grid-4 → grid-2 도넛 → grid-2 차트 → 내역 표
+      // pageHead → 필터(월·추가) → 남은 돈 카드 → grid-4 → grid-2 도넛 → grid-2 차트 → 검색 → 내역 표
       return `${skelPageHead()}
-        ${skelFilters(`${skelBtn(120)}${skelSearch()}${skelBtn(116)}`)}
+        ${skelFilters(`${skelBtn(120)}${skelBtn(116)}`)}
         ${skeletonCard(`<div class="budget-head"><div style="min-width:0">
             ${skelLine("180px", 12)}${skelLine("160px", 28, "margin-top:8px")}
             ${skelLine("260px", 12, "margin-top:8px")}
@@ -587,7 +587,7 @@ export function skeletonHtml(view) {
         <div class="stack">${skeletonStats(4, "grid-4")}</div>
         <div class="grid grid-2 stack">${skelDonutCard()}${skelDonutCard()}</div>
         <div class="grid grid-2 stack">${skelChartCard(200)}${skelChartCard()}</div>
-        ${skelSection()}${skelTableCard(9)}`;
+        ${skelSection()}${skelFilters(skelSearch())}${skelTableCard(9)}`;
     case "admin":
       // pageHead+섹션 seg → 현황 탭: 요청 추이 차트 → grid-4 → 한도 카드 → grid-2 → 에러 정리 → grid-2
       return `${skelPageHead(skelSeg(340))}

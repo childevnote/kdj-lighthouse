@@ -73,6 +73,8 @@ export function simulateAssets(input) {
 // ---------- 순자산 추이 (순수 함수 — 테스트에서 직접 검증) ----------
 // history: [{ date, stock_krw, cash_krw, total_krw }] 날짜 오름차순 (워커 재구성)
 export function filterTrend(history, today, months) {
+  // months=0: 어제 대비 — 가장 최근 기록 2개 (전일 기록이 없으면 직전 기록일과 비교, 기준일은 화면에 표시)
+  if (months === 0) return (history || []).slice(-2);
   const [ty, tm, td] = today.split("-").map(Number);
   const cutoff = new Date(Date.UTC(ty, tm - 1 - months, td)).toISOString().slice(0, 10);
   const pts = (history || []).filter((p) => p.date >= cutoff);
@@ -217,7 +219,8 @@ export async function renderAssets() {
 
     const trendPts = filterTrend(data.history, data.today, trendMonths);
     const change = trendChange(trendPts);
-    const trendLabel = trendMonths === 1 ? "최근 1달" : `최근 ${trendMonths}개월`;
+    const trendLabel = trendMonths === 0 ? "어제 대비"
+      : trendMonths === 1 ? "최근 1달" : `최근 ${trendMonths}개월`;
     const changeHtml = change
       ? `<span class="${cls(change.amount)}" style="font-weight:700">${change.amount >= 0 ? "+" : "−"}${won(Math.abs(change.amount))} (${change.amount >= 0 ? "+" : "−"}${pct(Math.abs(change.rate), 1)})</span>
          <span class="muted">· ${trendLabel} (${esc(change.from)}부터)</span>`
@@ -234,7 +237,7 @@ export async function renderAssets() {
           <div class="stat-sub">주식 ${wonShort(data.stock.total_eval_krw)}원 · 현금성 ${wonShort(data.totals.cash)}원</div>
         </div>
         <div class="seg" id="trend-range-seg">
-          ${[[1, "1달"], [6, "6개월"], [12, "1년"]].map(([m, label]) =>
+          ${[[0, "1일"], [1, "1달"], [6, "6개월"], [12, "1년"]].map(([m, label]) =>
             `<button type="button" data-months="${m}" class="${trendMonths === m ? "active" : ""}">${label}</button>`).join("")}
         </div>
       </div>
