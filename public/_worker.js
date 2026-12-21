@@ -3119,8 +3119,13 @@ function parsePhotoExpenseOcr(text) {
   } else {
     sections.push({ day: now.getUTCDate(), text: flat });
   }
-  const cleanChunk = (s) => s
-    .split("|")[0]
+  const cleanChunk = (s) => {
+    // 가맹점명 뒤 구분자(|)와 함께 붙은 "내 포인트 사용" 같은 부가 문구는
+    // 이름이 아니다. OCR 순서에 따라 부가 문구 뒤에 다음 가맹점명이 이어져
+    // 한 덩어리로 읽히기도 하므로, 부가 문구를 지운 뒤 구분자로 나눠
+    // 마지막 이름 구간을 쓴다 (앞 가맹점 이름이 다음 건에 중복 기록 방지).
+    const cleaned = s
+      .replace(/내\s*포인트\s*사용/g, " ")
     .replace(/(?<!\d)\d{1,2}:\d{2}(?!\d)/g, " ")
     .replace(/\d+\s*%/g, " ")
     .replace(/Toss\s*One|토스원/gi, " ")
@@ -3133,6 +3138,9 @@ function parsePhotoExpenseOcr(text) {
     .replace(/(?<![\d,])\d{1,2}(?![\d,:])/g, " ")
     .replace(/[·•]/g, " ")
     .replace(/\s+/g, " ").trim();
+    const parts = cleaned.split(/[|ㅣ]/).map((p) => p.trim()).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : "";
+  };
   const labelRe = /(Toss\s*One|토스원|내\s*\S+\s*계좌|(?:토스뱅크\s*)?체크카드|\S+은행)/gi;
   // 진단: 토큰 유형 순서 패턴만 기록한다 (원문·값·이름 없음).
   // D=날짜구분 L=결제수단라벨 a=음수금액 A=양수금액 t=시간 M=월헤더 n=기타텍스트
@@ -3208,7 +3216,21 @@ function parsePhotoExpenseOcr(text) {
           entries.push({ day: sec.day, chunk: "내 계좌 이체", exclude: true });
           nameText = nameText.slice(own.index + own[0].length);
         }
-        entries.push({ day: sec.day, chunk: `${nameText} ${lm[0]}` });
+        // "앞가맹점 | 내 포인트 사용 다음가맹점"처럼 부가 문구를 사이에 두고
+        // 두 가맹점이 한 라벨 구간에 합쳐 읽힌 경우, 구분자 기준으로 나눠
+        // 각각 항목으로 센다. 안 나누면 앞 이름이 다음 금액에 중복 기록되고
+        // 항목 수·금액 수가 어긋난다. 마지막 구간만 현재 라벨을 갖는다.
+        const nameParts = nameText
+          .replace(/내\s*포인트\s*사용/g, " ")
+          .split(/[|ㅣ]/).map((p) => p.trim()).filter(Boolean);
+        if (nameParts.length >= 2) {
+          for (const part of nameParts.slice(0, -1)) {
+            entries.push({ day: sec.day, chunk: part });
+          }
+          entries.push({ day: sec.day, chunk: `${nameParts[nameParts.length - 1]} ${lm[0]}` });
+        } else {
+          entries.push({ day: sec.day, chunk: `${nameText} ${lm[0]}` });
+        }
       }
       const trailing = text.slice(prevEnd);
       // 라벨 없는 자기 계좌 이체(선택 날짜 구간)는 금액 열에 자기 금액이
@@ -3297,8 +3319,13 @@ function parsePhotoExpenseOcr(text) {
       // 이 건은 기록하지 않는다 (이름 합침·금액 밀림 방지).
       const lm = chunk.match(new RegExp(labelRe.source, "i"));
       if (lm) {
-        const trailing = cleanChunk(chunk.slice(lm.index + lm[0].length));
-        if (trailing && /[가-힣A-Za-z]/.test(trailing)) { skipped++; continue; }
+        const afterLabel = chunk.slice(lm.index + lm[0].length);
+        const trailing = cleanChunk(afterLabel);
+        // 라벨 뒤 구분자+부가 문구(" | 내 포인트 사용") 뒤에 다음 가맹점명이
+        // 이어진 경우는 밀림이 아니라 그 이름이 이 금액의 주인이다.
+        const noteNextName = /[|ㅣ]\s*내\s*포인트\s*사용/.test(afterLabel) ||
+          /[|ㅣ]/.test(chunk.slice(0, lm.index));
+        if (trailing && /[가-힣A-Za-z]/.test(trailing) && !noteNextName) { skipped++; continue; }
       }
       pushToss(sec.day, chunk, amtVal(am[2]));
     }

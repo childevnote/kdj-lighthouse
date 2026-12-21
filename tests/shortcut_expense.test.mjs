@@ -426,4 +426,32 @@ rows = sqlite.prepare("SELECT name FROM expenses WHERE name LIKE '밀림%' OR na
 check("밀림 건 기록 없음·정상 건만", rows.length === 1 && rows[0].name === "정상식당",
   JSON.stringify(rows));
 
+// 부가 문구(" | 내 포인트 사용")가 다음 가맹점명과 한 구간에 합쳐 읽힌 경우:
+// 앞 가맹점 이름이 다음 금액에 중복 기록되지 않고 다음 가맹점으로 기록됨 (열 단위)
+const tossColumnNote = "12월 전체 카드 입·출금 " +
+  "16일 수요일 노트식당 Toss One 노트마트 | 내 포인트 사용 노트커피 가짜은행 " +
+  "노트플래닛 Toss One " +
+  "-6,100원 -27,200원 -5,300원 -15,200원";
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossColumnNote }, headers: auth3 });
+check("토스 부가문구 열 단위 건별 기록", r.status === 200 && r.data.parsed === 4 &&
+  r.data.created === 4, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE name LIKE '노트%'").all();
+check("토스 부가문구 이름 배정(앞 이름 중복 없음)", rows.length === 4 &&
+  rows.find((x) => x.name === "노트마트").amount === 27200 &&
+  rows.find((x) => x.name === "노트커피").amount === 5300 &&
+  rows.find((x) => x.name === "노트플래닛").amount === 15200, JSON.stringify(rows));
+
+// 교대 순서: 부가 문구 뒤 다음 가맹점명이 금액 주인
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "12월", "15일 화요일",
+  "교대마트", "|", "내 포인트 사용", "교대커피", "가짜은행", "-5,400원",
+  "교대상점", "|", "내 포인트 사용", "가짜은행", "-7,100원",
+].join("\n") } });
+check("토스 부가문구 교대 순서 기록", r.status === 200 && r.data.created === 2,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE name LIKE '교대%'").all();
+check("토스 부가문구 교대 이름 배정", rows.length === 2 &&
+  rows.find((x) => x.name === "교대커피").amount === 5400 &&
+  rows.find((x) => x.name === "교대상점").amount === 7100, JSON.stringify(rows));
+
 finish();
