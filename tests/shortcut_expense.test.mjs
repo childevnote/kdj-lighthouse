@@ -272,6 +272,21 @@ rows = sqlite.prepare("SELECT name FROM expenses WHERE substr(paid_at,1,10)='202
 check("토스 매칭 순서", rows.map((x) => x.name).join(",") === "사진첫째,사진둘째,사진셋째",
   JSON.stringify(rows));
 
+// 같은 날·같은 금액 2건 중 이름 맞는 1건만 기존이면, 앞 항목이 그 행을
+// 차지하지 않고 이름 맞는 항목이 중복, 나머지 항목이 신규 기록된다
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '뒤쪽가맹점', '2026-12-11T00:00', 5500, 5500, '기타', '신용카드', '지출', '2026-12', '사진입력')`).run();
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "12월", "11일 금요일",
+  "앞쪽가맹점", "Toss One", "-5,500원",
+  "뒤쪽가맹점", "Toss One", "-5,500원",
+].join("\n") } });
+check("같은 날·금액 이름 우선 매칭+나머지 신규", r.data.created === 1 && r.data.duplicate === 1 && r.data.renamed === 0,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name FROM expenses WHERE substr(paid_at,1,10)='2026-12-11' AND amount=5500 ORDER BY name").all();
+check("같은 날·금액 두 건 모두 존재", rows.map((x) => x.name).join(",") === "뒤쪽가맹점,앞쪽가맹점",
+  JSON.stringify(rows));
+
 // KB 계좌 내역 형식: 잔액 오인 금지, 입금·카드대금·자산이동 제외, 종류 판정
 const kb = "가짜계좌 전체 " +
   "12.20 가짜상대 -13,000원 11:59 90,000원 " +

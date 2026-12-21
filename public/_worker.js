@@ -3374,23 +3374,45 @@ function ensureExpenseSource(db) {
 // - 일시까지 있는 건(신한·KB): 같은 분+금액 기존 행, 또는 시간 없이(00:00)
 //   기록된 같은 날+금액 행(토스 사진분)과 매칭한다. 후자는 실제 시간으로 승격한다.
 // - 날짜만 있는 건(토스): 같은 날+금액 기존 행과 매칭한다.
-// - 같은 날짜·금액이 여러 건이면 기존 행 등록순(id 오름차순)과 사진 등장
-//   순서를 1:1로 맞추고(한 배치 안에서 같은 행을 두 번 쓰지 않음),
-//   초과분만 새 행으로 기록한다.
+// - 같은 날짜·금액이 여러 건이면 이름이 맞는 기존 행을 먼저 매칭하고,
+//   남은 사진 항목은 남은 기존 행과 등록순↔등장 순서로 1:1 매칭해
+//   이름 교체하며, 그래도 남으면 새 행으로 기록한다. 이름이 맞는 행이
+//   있는데 다른 항목이 먼저 차지해 신규 기록이 막히는 경우를 없앤다.
 // - 이름 교체: 사진 속 이름으로 바꾸되, 페이 이름 같은 일반명으로 구체적인
 //   가맹점명을 덮지 않는다 (KB 행의 상대 이름이 페이명인 경우 등).
 // 이름·시간 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
 const GENERIC_EXPENSE_NAMES = /^(토스페이|카카오페이|네이버페이|페이코|페이스페이|비바리퍼블리카|신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드)$/;
 async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) {
   let created = 0, duplicate = 0, renamed = 0;
-  const consumed = new Set();
+  // 매칭은 배치 전체를 보고 먼저 배정한다 (순차 처리하면 이름이 맞는
+  // 기존 행을 앞 항목이 차지해 뒤 항목의 신규 기록이 막힐 수 있음).
+  const coreName = (s) => String(s || "").split(/[|ㅣ]/)[0].trim();
+  const timeOk = (item, r) => item.dateOnly
+    || r.paid_at.slice(0, 16) === item.paid_at.slice(0, 16)
+    || r.paid_at.slice(11, 16) === "00:00";
+  const candidates = [];
   for (const item of items) {
-    const date = item.paid_at.slice(0, 10);
-    const rows = (await db.prepare(
+    candidates.push((await db.prepare(
       `SELECT * FROM expenses WHERE user_id = ? AND amount = ?
          AND substr(paid_at, 1, 10) = ? ORDER BY id`
-    ).bind(USER_ID, item.amount, date).all()).results
-      .filter((r) => !consumed.has(r.id));
+    ).bind(USER_ID, item.amount, item.paid_at.slice(0, 10)).all()).results);
+  }
+  const consumed = new Set();
+  const matches = new Array(items.length).fill(null);
+  // 1차: 이름이 맞는 기존 행 먼저 (같은 분 > 00:00 행 > 그 외 순)
+  items.forEach((item, i) => {
+    const rows = candidates[i].filter((r) => !consumed.has(r.id) && timeOk(item, r)
+      && coreName(r.name) === coreName(item.name));
+    const match = rows.find((r) => !item.dateOnly
+        && r.paid_at.slice(0, 16) === item.paid_at.slice(0, 16))
+      || rows.find((r) => r.paid_at.slice(11, 16) === "00:00")
+      || rows[0] || null;
+    if (match) { matches[i] = match; consumed.add(match.id); }
+  });
+  // 2차: 남은 항목은 남은 기존 행과 순서대로 매칭 (이름 교체), 없으면 신규
+  items.forEach((item, i) => {
+    if (matches[i]) return;
+    const rows = candidates[i].filter((r) => !consumed.has(r.id));
     let match = null;
     if (!item.dateOnly) {
       match = rows.find((r) => r.paid_at.slice(0, 16) === item.paid_at.slice(0, 16))
@@ -3399,6 +3421,11 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
     } else {
       match = rows[0] || null;
     }
+    if (match) { matches[i] = match; consumed.add(match.id); }
+  });
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+    const match = matches[idx];
     if (match) {
       consumed.add(match.id);
       duplicate++;
