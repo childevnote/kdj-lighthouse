@@ -5,7 +5,7 @@ import {
   updateSettingsCache,
   includesCI, bindSearchInput, PAGE_SIZE, pagerHtml, bindPager,
   pageFromUrl, setPageUrl, clampPage, pageSlice, listCountHtml,
-  friendlyErrorMessage,
+  friendlyErrorMessage, expenseNet,
 } from "../core.js";
 import {
   card, statCard, lineChart, mountLineCharts, donutChart, barChart,
@@ -29,7 +29,6 @@ const EXPENSE_SOURCES = {
 };
 const expTag = (v, map) => (v ? `<span class="badge tag-${map[v] || "default"}">${esc(v)}</span>` : "");
 const expMonthOf = (e) => String(e.paid_at || "").slice(0, 7);
-const expNet = (e) => (e.actual || 0) - (e.card_discount || 0) - (e.prime || 0);
 
 let expenseMonth = null;
 let expenseQuery = "";
@@ -47,7 +46,7 @@ export async function renderExpenses() {
   for (const e of all) {
     const m = expMonthOf(e);
     if (!m) continue;
-    monthlyTotals.set(m, (monthlyTotals.get(m) || 0) + expNet(e));
+    monthlyTotals.set(m, (monthlyTotals.get(m) || 0) + expenseNet(e));
   }
   const months = [...monthlyTotals.keys()].sort();
   if (!expenseMonth || !months.includes(expenseMonth)) {
@@ -61,7 +60,6 @@ export async function renderExpenses() {
 
   let cumNet = 0;
   let cumSpend = 0;
-  let totalActual = 0;
   let totalDiscount = 0;
   let totalPrime = 0;
   let perf = 0;
@@ -74,23 +72,22 @@ export async function renderExpenses() {
 
   for (const e of rows) {
     const amt = e.amount || 0;
-    const act = e.actual || 0;
+    const net = expenseNet(e);
     const disc = e.card_discount || 0;
     const prm = e.prime || 0;
-    cumNet += expNet(e);
+    cumNet += expenseNet(e);
     cumSpend += amt;
-    totalActual += act;
     totalDiscount += disc;
     totalPrime += prm;
     e._cumNet = cumNet;
     e._cumSpend = cumSpend;
     if (["신용카드", "토스페이", "페이스페이"].includes(e.method)) perf += amt;
     if (e.io !== "수익") {
-      byCategory[e.category || "기타"] = (byCategory[e.category || "기타"] || 0) + act;
+      byCategory[e.category || "기타"] = (byCategory[e.category || "기타"] || 0) + net;
     }
     byMethod[e.method || "기타"] = (byMethod[e.method || "기타"] || 0) + amt;
     const d = parseInt(String(e.paid_at).slice(8, 10), 10);
-    if (d >= 1 && d <= daysInMonth) daily[d - 1].value += act;
+    if (d >= 1 && d <= daysInMonth) daily[d - 1].value += net;
   }
 
   const totalSpend = cumSpend;
@@ -106,6 +103,9 @@ export async function renderExpenses() {
   const catItems = Object.entries(byCategory).map(([label, value]) => ({
     label, value, color: NOTION_TAG_FG[EXPENSE_CATEGORIES[label] || "default"],
   }));
+  // 도넛은 양수 조각만 그리므로(택시처럼 혜택 차감 후 음수인 유형 제외)
+  // 중심값도 조각 합계와 맞춘다. 총실지출 자체는 totalNet이 정본이다.
+  const catDonutTotal = catItems.reduce((sum, d) => sum + Math.max(d.value, 0), 0);
   const methodItems = Object.entries(byMethod).map(([label, value]) => ({
     label, value, color: NOTION_TAG_FG[EXPENSE_METHODS[label] || "default"],
   }));
@@ -122,7 +122,7 @@ export async function renderExpenses() {
       <td data-label="금액">${won(e.amount)}</td>
       <td class="neg" data-label="카드 할인">${e.card_discount ? "-" + won(e.card_discount) : "-"}</td>
       <td class="neg" data-label="프라임 적립">${e.prime ? "-" + won(e.prime) : "-"}</td>
-      <td data-label="실지출"><b>${won(e.actual)}</b></td>
+      <td data-label="실지출"><b>${won(expenseNet(e))}</b></td>
       <td class="muted" data-label="누적">${lastCol}</td>
     </tr>`;
 
@@ -153,7 +153,7 @@ export async function renderExpenses() {
       ${statCard("카드 실적", won(perf), "신용카드·토스페이·페이스페이")}
     </div>
     <div class="grid grid-2 stack">
-      ${card("유형별 지출", "실지출 기준 · 클릭하면 내역", donutChart(catItems, { centerLabel: "실지출", centerValue: wonShort(totalActual) + "원", clickKey: "category" }))}
+      ${card("유형별 지출", "실지출 기준 · 클릭하면 내역", donutChart(catItems, { centerLabel: "실지출", centerValue: wonShort(catDonutTotal) + "원", clickKey: "category" }))}
       ${card("결제수단별", "금액 기준 · 클릭하면 내역", donutChart(methodItems, { centerLabel: "총 지출", centerValue: wonShort(totalSpend) + "원", clickKey: "method" }))}
     </div>
     <div class="grid grid-2 stack">
@@ -173,7 +173,7 @@ export async function renderExpenses() {
   // 도넛 조각·범례 클릭 → 해당 비중 내역 팝업 (금액 큰 순, 현재 달 기준)
   const openDonutDetail = (kind, label) => {
     const isCat = kind === "category";
-    const basis = (e) => (isCat ? (e.actual || 0) : (e.amount || 0));
+    const basis = (e) => (isCat ? expenseNet(e) : (e.amount || 0));
     const list = rows
       .filter((e) => isCat
         ? e.io !== "수익" && (e.category || "기타") === label
@@ -185,9 +185,10 @@ export async function renderExpenses() {
     const monthLabel = `${expenseMonth.slice(0, 4)}년 ${+expenseMonth.slice(5, 7)}월`;
     const rowsHtml = list.map((e) => {
       const main = basis(e);
+      const net = expenseNet(e);
       const subAmt = isCat
-        ? (e.amount !== e.actual ? `금액 ${won(e.amount)}` : "")
-        : (e.actual !== e.amount ? `실지출 ${won(e.actual)}` : "");
+        ? (e.amount !== net ? `금액 ${won(e.amount)}` : "")
+        : (net !== e.amount ? `실지출 ${won(net)}` : "");
       const when = String(e.paid_at || "").slice(5, 16).replace("T", " ");
       return detailRow({
         name: `${esc(e.name)}${e.io === "수익" ? ' <span class="badge tag-gray">수익</span>' : ""}`,
@@ -303,7 +304,7 @@ function openExpenseEditor(e) {
       <label class="field"><span>결제일시</span><input id="ex-paid" type="datetime-local" value="${esc(String(e?.paid_at || localNow).slice(0, 16))}"></label>
       <div class="field-row">
         <label class="field"><span>금액 (원)</span><input id="ex-amount" type="number" inputmode="numeric" value="${e?.amount ?? ""}"></label>
-        <label class="field"><span>실지출 (원)</span><input id="ex-actual" type="number" inputmode="numeric" value="${e?.actual ?? ""}"></label>
+        <label class="field"><span>혜택 차감 전 실지출 (원)</span><input id="ex-actual" type="number" inputmode="numeric" value="${e?.actual ?? ""}"></label>
       </div>
       <div class="field-row">
         <label class="field"><span>카드 할인 (원)</span><input id="ex-discount" type="number" inputmode="numeric" value="${e?.card_discount ?? ""}"></label>

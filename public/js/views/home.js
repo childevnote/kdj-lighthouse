@@ -1,7 +1,7 @@
 // 홈 대시보드 뷰
 import {
   $, $$, esc, won, wonShort, pct, api, showView,
-  loadReports, reportSeries, loadExpenses, loadSettings, DOW, todayIso,
+  loadReports, reportSeries, loadExpenses, loadSettings, DOW, todayIso, expenseNet,
 } from "../core.js";
 import { card, lineChart, mountLineCharts, skeletonRows, weatherIcon, moonPhaseName, openInfoModal } from "../ui.js";
 import { statBlock, segTabs, pageHead } from "../components.js";
@@ -254,7 +254,7 @@ async function mountBudget(el) {
     let perf = 0;
     for (const e of all) {
       if (String(e.paid_at || "").slice(0, 7) !== curMonth) continue;
-      totalNet += (e.actual || 0) - (e.card_discount || 0) - (e.prime || 0);
+      totalNet += expenseNet(e);
       if (["신용카드", "토스페이", "페이스페이"].includes(e.method)) perf += e.amount || 0;
     }
     const remain = monthBudget == null ? null : monthBudget - totalNet;
