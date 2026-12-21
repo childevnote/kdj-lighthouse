@@ -95,6 +95,10 @@ check("최종 상태 확인", ev2?.priority === "기록" && ev2?.focus === "집�
   check("드래그·기간 조정·클릭 수정 유지",
     cal.includes("startPointerDrag") && cal.includes("chip-resize") &&
     cal.includes("openEventEditor(ev)"));
+  // 다가오는+미완료 필터는 완료 건을 날짜와 무관하게 제외한다 (미래·오늘 완료 건이 새면 안 됨)
+  check("칸반 다가오는+미완료는 완료 건 제외",
+    cal.includes('kbRange === "all" || !e.done') &&
+    !cal.includes("evEnd(e) >= today || !e.done"));
   // 달력↔칸반 전환 점프 방지: 칸반 필터 seg는 제목 줄이 아니라 높이 고정된 검색 행 안에
   check("칸반 필터 seg는 검색 행 안 (헤더 높이 불변)",
     cal.indexOf('id="kb-range-seg"') > cal.indexOf('class="filters cal-filters"') &&

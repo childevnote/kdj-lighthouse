@@ -664,8 +664,8 @@ function kbCardHtml(e) {
 }
 
 function paintKanban(el) {
-  const today = todayIso();
-  const list = (kbEvents || []).filter((e) => kbRange === "all" || evEnd(e) >= today || !e.done);
+  // 다가오는+미완료: 다가오는 일정과 지난 미완료(밀린) 일정만. 완료 건은 날짜와 무관하게 제외
+  const list = (kbEvents || []).filter((e) => kbRange === "all" || !e.done);
   const cols = [...PRIORITIES, "없음"];
   el.innerHTML = `<div class="kb-board">${cols.map((pri) => {
     const inCol = list.filter((e) => evPriority(e) === pri)
