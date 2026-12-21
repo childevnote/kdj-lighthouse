@@ -606,4 +606,70 @@ r = await call("POST", "/api/shortcut/expense", { body: { text: tossIcon }, head
 check("토스 아이콘 영문 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
   JSON.stringify(r.data));
 
+// 승인 문자 절단 이름(최대 6글자) ↔ 사진 전체 이름: 앞 6글자가 맞으면 같은 건.
+// 금액을 수동 수정해 날짜+금액이 어긋난 상태에서도 이름으로 중복 판정하고,
+// 잠기지 않은 절단 이름은 사진 전체 이름으로 교체된다.
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '절단이름상점', '2026-12-08T12:00', 6200, 6200, '기타', '신용카드', '지출', '2026-12', '자동입력')`).run();
+const truncId = sqlite.prepare("SELECT id FROM expenses WHERE name='절단이름상점'").get().id;
+r = await call("PATCH", `/api/expenses/${truncId}`, { headers: session, body: { amount: 6000 } });
+check("절단 이름 행 금액 수동 수정", r.status === 200, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 총 1건 절단이름상점본점 2026.12.08 12:00 · 본인 123* · 일시불 · 신용 6,200원" } });
+check("절단 이름 앞 6글자 중복 판정+전체 이름 교체", r.data.created === 0 &&
+  r.data.duplicate === 1 && r.data.renamed === 1, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE id=?").all(truncId);
+check("전체 이름으로 교체·잠긴 금액 유지", rows[0].name === "절단이름상점본점" &&
+  rows[0].amount === 6000, JSON.stringify(rows));
+
+// 수동 수정된 행: 수정 전 이름(별칭)이 절단본이어도 사진 전체 이름과
+// 앞 6글자가 맞으면 중복 판정하고, 수동 이름은 사진 이름으로 덮지 않는다.
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '원래긴이름상', '2026-12-07T12:00', 6300, 6300, '기타', '신용카드', '지출', '2026-12', '자동입력')`).run();
+const aliasTruncId = sqlite.prepare("SELECT id FROM expenses WHERE name='원래긴이름상'").get().id;
+r = await call("PATCH", `/api/expenses/${aliasTruncId}`, { headers: session,
+  body: { name: "내가바꾼이름", amount: 6100 } });
+check("절단 별칭 행 수동 수정", r.status === 200, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 총 1건 원래긴이름상점본점 2026.12.07 12:00 · 본인 123* · 일시불 · 신용 6,300원" } });
+check("별칭 앞 6글자 중복 판정", r.data.created === 0 && r.data.duplicate === 1 &&
+  r.data.renamed === 0, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name, amount FROM expenses WHERE id=?").all(aliasTruncId);
+check("수동 이름·금액 유지(사진 전체 이름으로 안 덮음)",
+  rows[0].name === "내가바꾼이름" && rows[0].amount === 6100, JSON.stringify(rows));
+
+// 앞 6글자가 다르면 이름이 맞는 것으로 보지 않는다 (금액 잠금 상태에선 신규)
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '가나다라마바', '2026-12-06T12:00', 6400, 6400, '기타', '신용카드', '지출', '2026-12', '자동입력')`).run();
+const diffId = sqlite.prepare("SELECT id FROM expenses WHERE name='가나다라마바'").get().id;
+r = await call("PATCH", `/api/expenses/${diffId}`, { headers: session, body: { amount: 6200 } });
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 총 1건 가나다라마사본점 2026.12.06 12:00 · 본인 123* · 일시불 · 신용 6,400원" } });
+check("앞 6글자 다르면 신규 기록", r.data.created === 1 && r.data.duplicate === 0,
+  JSON.stringify(r.data));
+
+// 전체 이름이 절단 이름으로 되돌아가는 교체는 하지 않는다
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '긴이름상점강남점', '2026-12-05T12:00', 6500, 6500, '기타', '신용카드', '지출', '2026-12', '사진입력')`).run();
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "카드이용내역(매출전표) 총 1건 긴이름상점 2026.12.05 12:00 · 본인 123* · 일시불 · 신용 6,500원" } });
+check("절단 이름으로 되돌리지 않음", r.data.created === 0 && r.data.duplicate === 1 &&
+  r.data.renamed === 0, JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name FROM expenses WHERE paid_at='2026-12-05T12:00'").all();
+check("전체 이름 유지", rows.length === 1 && rows[0].name === "긴이름상점강남점",
+  JSON.stringify(rows));
+
+// 승인 문자가 나중에 와도 수동 수정 전 별칭(절단본)과 맞으면 중복
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '문자절단이름', '2026-12-04T12:00', 6600, 6600, '기타', '신용카드', '지출', '2026-12', '자동입력')`).run();
+const smsAliasId = sqlite.prepare("SELECT id FROM expenses WHERE name='문자절단이름'").get().id;
+r = await call("PATCH", `/api/expenses/${smsAliasId}`, { headers: session, body: { name: "수동으로바꿈" } });
+check("문자 별칭 행 수동 수정", r.status === 200, JSON.stringify(r.data));
+const smsCountBefore = sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c;
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text:
+  "신한카드 승인 6,600원 12/04 12:00 문자절단이름 누적10,000원" } });
+check("승인 문자 별칭 중복 판정", r.status === 200 && r.data.duplicate === true &&
+  sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === smsCountBefore,
+  JSON.stringify(r.data));
+
 finish();

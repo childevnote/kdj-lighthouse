@@ -3373,6 +3373,25 @@ const withNameAlias = (row, oldName, newName) => {
   if (old && old !== String(newName || "").trim() && !list.includes(old)) list.push(old);
   return JSON.stringify(list.filter((x) => x !== String(newName || "").trim()));
 };
+// 승인 문자 이름은 최대 6글자까지만 온다. 사진 속 전체 이름과 비교할 때는
+// 앞 6글자가 맞으면 같은 가맹점으로 본다. 공백은 세지 않으며(문자 절단
+// 지점에 공백이 끼면 공백 뺀 글자가 5자만 남을 수 있어, 5자 이상인 쪽이
+// 다른 쪽의 접두사여도 같은 것으로 본다). 구분자 뒤 부가 표기는 뺀다.
+const expenseNameKey = (s) =>
+  String(s || "").split(/[|ㅣ]/)[0].replace(/\s+/g, "").trim();
+const expenseNamesMatch6 = (a, b) => {
+  const na = expenseNameKey(a), nb = expenseNameKey(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const head = (s) => [...s].slice(0, 6).join("");
+  if (head(na) === head(nb)) return true;
+  const [short, long] = [...na].length < [...nb].length ? [na, nb] : [nb, na];
+  return [...short].length >= 5 && long.startsWith(short);
+};
+// 현재 이름과 수동 수정 전 별칭 중 하나라도 사진 이름과 앞 6글자가 맞으면
+// 같은 건이다 (별칭이 승인 문자 절단본이어도 사진 전체 이름과 맞는다).
+const expenseRowNameMatches6 = (row, name) =>
+  [row?.name, ...parseNameAliases(row)].some((nm) => expenseNamesMatch6(nm, name));
 // 수동 수정 필드 잠금: 사용자가 직접 바꾼 필드는 사진/혜택 호출이
 // 건드리지 않는다 (이름·결제일시·금액·실지출·할인·적립·유형·종류·지출수익).
 const EXPENSE_LOCKABLE_FIELDS = ["name", "paid_at", "amount", "actual",
@@ -3569,6 +3588,11 @@ const tossPointZeroSummary = (tp) =>
 //   가맹점명을 덮지 않는다 (KB 행의 상대 이름이 페이명인 경우 등).
 // 이름·시간 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
 // - 수동 수정으로 잠긴 이름(name_locked)은 사진 이름으로 교체하지 않는다.
+// - 승인 문자 절단 이름(최대 6글자)은 사진 전체 이름과 앞 6글자가 맞으면
+//   같은 건으로 본다. 수동 수정된 행은 수정 전 이름(별칭)의 앞 6글자와
+//   사진 이름 앞 6글자가 맞을 때 같은 건으로 본다. 잠기지 않은 절단
+//   이름은 사진 전체 이름으로 교체하고, 전체 이름이 절단 이름으로
+//   되돌아가는 교체는 하지 않는다.
 // 깨진 이름 판정: 퍼센트·@·한자·기호 덩어리가 섞인 OCR 이름은
 // 기존의 멀쩡한 이름을 덮지 않는다.
 const isBrokenExpenseName = (name) => {
@@ -3603,8 +3627,7 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
       const sameDate = r.paid_at.slice(0, 10) === item.paid_at.slice(0, 10);
       const sameAmount = Number(r.amount) === Number(item.amount);
       if (sameDate && sameAmount) return true;
-      const nameOk = [r.name, ...parseNameAliases(r)]
-        .some((nm) => coreName(nm) === coreName(item.name));
+      const nameOk = expenseRowNameMatches6(r, item.name);
       return nameOk && ((sameDate && isFieldLocked(r, "amount")) ||
         (sameAmount && isFieldLocked(r, "paid_at")) ||
         (isFieldLocked(r, "amount") && isFieldLocked(r, "paid_at")));
@@ -3612,10 +3635,14 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
   }
   const consumed = new Set();
   const matches = new Array(items.length).fill(null);
-  // 1차: 이름이 맞는 기존 행 먼저 (같은 분 > 00:00 행 > 그 외 순)
+  // 1차: 이름이 맞는 기존 행 먼저 (같은 분 > 00:00 행 > 그 외 순).
+  // 이름 일치는 현재 이름·별칭의 앞 6글자까지 본다 (승인 문자 절단 이름).
+  // 정확히 같은 이름이 있으면 그 행을 절단 이름 행보다 먼저 쓴다.
   items.forEach((item, i) => {
-    const rows = candidates[i].filter((r) => !consumed.has(r.id) && timeOk(item, r)
-      && coreName(r.name) === coreName(item.name));
+    const named = candidates[i].filter((r) => !consumed.has(r.id) && timeOk(item, r)
+      && expenseRowNameMatches6(r, item.name));
+    const exact = named.filter((r) => coreName(r.name) === coreName(item.name));
+    const rows = exact.length ? exact : named;
     const match = rows.find((r) => !item.dateOnly
         && r.paid_at.slice(0, 16) === item.paid_at.slice(0, 16))
       || rows.find((r) => r.paid_at.slice(11, 16) === "00:00")
@@ -3632,7 +3659,7 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
         || rows.find((r) => r.paid_at.slice(11, 16) === "00:00")
         || rows.find((r) => r.paid_at.slice(0, 10) !== item.paid_at.slice(0, 10)
             || Number(r.amount) !== Number(item.amount)
-            || (isFieldLocked(r, "paid_at") && coreName(r.name) === coreName(item.name)))
+            || (isFieldLocked(r, "paid_at") && expenseRowNameMatches6(r, item.name)))
         || null;
     } else {
       match = rows[0] || null;
@@ -3650,8 +3677,11 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
       const genericOld = GENERIC_EXPENSE_NAMES.test((match.name || "").trim());
       const brokenNew = isBrokenExpenseName(item.name);
       const brokenOld = isBrokenExpenseName(match.name);
+      // 앞 6글자가 같은데 사진 이름이 더 짧으면 절단 이름으로 되돌리지 않는다.
+      const truncatedNew = expenseNamesMatch6(match.name, item.name) &&
+        [...expenseNameKey(match.name)].length > [...expenseNameKey(item.name)].length;
       if (!isFieldLocked(match, "name") && match.name !== item.name && !(genericNew && !genericOld) &&
-          !(brokenNew && !brokenOld)) {
+          !(brokenNew && !brokenOld) && !truncatedNew) {
         sets.push("name = ?"); binds.push(item.name); renamed++;
       }
       if (!item.dateOnly && !isFieldLocked(match, "paid_at") &&
@@ -3759,13 +3789,16 @@ async function handleShortcutExpense(request, env, db) {
   if (r.fail) return json({ error: `문자 파싱 실패: ${r.fail}` }, 422);
   item = r.item;
 
-  // 중복 방지: 같은 금액 + 분 단위 일시 + 이름 전방 일치
+  // 중복 방지: 같은 금액 + 분 단위 일시 + 이름 일치. 문자 이름은 최대
+  // 6글자 절단본이라 기존 전체 이름·수동 수정 전 별칭과 앞 6글자가
+  // 맞으면 같은 건으로 본다 (전방 일치도 그대로 인정).
   const dupRows = (await db.prepare(
     "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 16) = ?"
   ).bind(USER_ID, item.paid_at.slice(0, 16)).all()).results;
   const isDup = dupRows.some((r) => {
     const rn = r.name || "";
-    return (item.name.startsWith(rn) || rn.startsWith(item.name)) &&
+    return (expenseRowNameMatches6(r, item.name) ||
+      item.name.startsWith(rn) || rn.startsWith(item.name)) &&
       (Number(r.amount) === Number(item.amount) || isFieldLocked(r, "amount"));
   });
   if (isDup) return json({ ok: true, duplicate: true });
