@@ -98,7 +98,7 @@ a { color: inherit; }
 /* ---------- 레이아웃 ---------- */
 .layout { display: flex; min-height: 100vh; }
 .sidebar {
-  width: 228px; flex-shrink: 0;
+  width: var(--sidebar-w, 228px); flex-shrink: 0; position: relative;
   border-right: 1px solid var(--border);
   background: var(--sidebar);
   display: flex; flex-direction: column;
@@ -136,7 +136,35 @@ a { color: inherit; }
 .nav button.active .nav-num { color: var(--primary-foreground); opacity: .6; }
 /* 모바일 하단 2단 네비게이션은 PC에서 숨김 (768px 이하에서만 표시) */
 .mobile-nav { display: none; }
-.sidebar-foot { margin-top: auto; padding-top: 14px; }
+.sidebar-foot { margin-top: auto; padding-top: 14px; display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.sidebar-foot .ghost-btn { justify-content: flex-start; }
+#sidebar-toggle svg { transition: transform .15s ease; }
+.sidebar-resizer { display: none; }
+/* PC 사이드바 접기: 아이콘만 남긴다. 버튼·경계 드래그 둘 다 가능 (app.js).
+   모바일(768px 이하)에는 적용하지 않는다. */
+@media (min-width: 769px) {
+  html.sidebar-collapsed { --sidebar-w: 64px; }
+  .sidebar-resizer {
+    display: block; position: fixed; top: 0; bottom: 0; width: 8px;
+    left: calc(var(--sidebar-w, 228px) - 8px);
+    cursor: ew-resize; z-index: 25; touch-action: none;
+  }
+  .sidebar-resizer:hover, .sidebar-resizer.dragging {
+    background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  }
+  html.sidebar-collapsed .sidebar { padding-left: 12px; padding-right: 12px; overflow-x: hidden; }
+  html.sidebar-collapsed .brand { justify-content: center; padding-left: 0; padding-right: 0; }
+  html.sidebar-collapsed .brand-name,
+  html.sidebar-collapsed .nav-label,
+  html.sidebar-collapsed .nav-num,
+  html.sidebar-collapsed #theme-toggle span,
+  html.sidebar-collapsed #sidebar-toggle span { display: none; }
+  html.sidebar-collapsed .nav button {
+    justify-content: center; padding-left: 0; padding-right: 0; font-size: 0; gap: 0;
+  }
+  html.sidebar-collapsed .sidebar-foot .ghost-btn { justify-content: center; padding-left: 0; padding-right: 0; }
+  html.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
+}
 .ghost-btn {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 7px 12px; border: 1px solid var(--border); border-radius: 8px;

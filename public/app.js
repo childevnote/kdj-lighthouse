@@ -407,6 +407,67 @@ $("#data-refresh")?.addEventListener("click", (e) => {
   btn.classList.add("spinning");
   location.reload();
 });
+// PC 사이드바 접기/펴기: 버튼 + 경계 드래그. 접힌 상태는 localStorage에
+// 유지하고, 모바일(768px 이하)에서는 CSS가 접힘·핸들을 적용하지 않는다.
+(function initSidebarCollapse() {
+  const root = document.documentElement;
+  const toggle = $("#sidebar-toggle");
+  const resizer = $("#sidebar-resizer");
+  if (!toggle || !resizer) return;
+  // 접힌 상태에서도 메뉴를 알 수 있게 이름·툴팁 부여
+  $$("#nav button").forEach((b) => {
+    const label = b.textContent.trim().replace(/^\d+/, "");
+    if (label) { b.title = label; b.setAttribute("aria-label", label); }
+  });
+  const syncToggle = () => {
+    const collapsed = root.classList.contains("sidebar-collapsed");
+    toggle.title = collapsed ? "사이드바 펴기" : "사이드바 접기";
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    const span = toggle.querySelector("span");
+    if (span) span.textContent = collapsed ? "펴기" : "접기";
+  };
+  const setCollapsed = (collapsed) => {
+    root.classList.toggle("sidebar-collapsed", collapsed);
+    root.style.removeProperty("--sidebar-w");
+    try { localStorage.setItem("kdj-sidebar-collapsed", collapsed ? "1" : "0"); } catch {}
+    syncToggle();
+  };
+  syncToggle();
+  toggle.addEventListener("click", () =>
+    setCollapsed(!root.classList.contains("sidebar-collapsed")));
+  resizer.addEventListener("dblclick", () =>
+    setCollapsed(!root.classList.contains("sidebar-collapsed")));
+  // 경계 드래그: 너비가 포인터를 따라오고, 놓으면 임계값 기준으로 접힘/펼침 스냅
+  resizer.addEventListener("pointerdown", (e) => {
+    if (window.innerWidth <= 768) return;
+    e.preventDefault();
+    resizer.setPointerCapture(e.pointerId);
+    resizer.classList.add("dragging");
+    document.body.style.cursor = "ew-resize";
+    document.body.style.userSelect = "none";
+    const onMove = (ev) => {
+      const w = Math.max(56, Math.min(260, ev.clientX));
+      root.style.setProperty("--sidebar-w", `${w}px`);
+      // 드래그 중에도 임계값을 넘으면 아이콘 모드로 미리 전환
+      root.classList.toggle("sidebar-collapsed", w < 140);
+      syncToggle();
+    };
+    const onUp = (ev) => {
+      resizer.removeEventListener("pointermove", onMove);
+      resizer.removeEventListener("pointerup", onUp);
+      resizer.removeEventListener("pointercancel", onUp);
+      resizer.classList.remove("dragging");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      setCollapsed(ev.clientX < 140);
+    };
+    resizer.addEventListener("pointermove", onMove);
+    resizer.addEventListener("pointerup", onUp);
+    resizer.addEventListener("pointercancel", onUp);
+  });
+})();
+
 $("#theme-toggle")?.addEventListener("click", toggleTheme);
 $("#theme-toggle-m")?.addEventListener("click", toggleTheme);
 

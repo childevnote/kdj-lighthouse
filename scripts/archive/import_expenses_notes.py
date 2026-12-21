@@ -53,11 +53,11 @@ def expenses_sql(rows):
                 r.get("total_spend_cum"), r.get("total_actual_cum"),
                 r.get("month_perf_cum"), r.get("month_benefit_cum"),
                 r.get("category"), r.get("method"), r.get("io") or "지출",
-                r.get("month"), r.get("url")]
+                r.get("month"), r.get("url"), "이관입력"]
         lines.append(
             "INSERT OR REPLACE INTO expenses (user_id, name, paid_at, amount, actual, "
             "card_discount, prime, total_spend_cum, total_actual_cum, month_perf_cum, "
-            "month_benefit_cum, category, method, io, month, notion_url) VALUES "
+            "month_benefit_cum, category, method, io, month, notion_url, source) VALUES "
             f"(1, {', '.join(sql_val(v) for v in vals)});")
     return lines
 

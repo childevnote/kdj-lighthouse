@@ -12,7 +12,7 @@ const KST_OFFSET_MS = 9 * 3600 * 1000;
 // 스타일은 인라인 style 속성이 많아 'unsafe-inline' 유지. 폰트는 자체 호스팅(/fonts/).
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self' 'sha256-fHlx04cHp8N2FVQuJJpwsXXG0wzDBjJCG1KW7GhvT8A=' 'sha256-7MLOMM59F4r1PF3md48PjfABHkdVRPmMArxiG1ed3aM='",
+  "script-src 'self' 'sha256-khPGEmeA4wLN/h5sBluAhWwqwp+v1sJKKyRhISDvTu8=' 'sha256-7MLOMM59F4r1PF3md48PjfABHkdVRPmMArxiG1ed3aM='",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:",
   "img-src 'self' data: blob: https:",
@@ -891,7 +891,7 @@ const ENTITY_COLUMNS = {
   notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "created_at", "updated_at"],
   expenses: ["id", "user_id", "name", "paid_at", "amount", "actual", "card_discount", "prime",
     "total_spend_cum", "total_actual_cum", "month_perf_cum", "month_benefit_cum",
-    "category", "method", "io", "month", "notion_url", "created_at", "updated_at"],
+    "category", "method", "io", "month", "notion_url", "source", "created_at", "updated_at"],
   events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url"],
   holdings: ["id", "user_id", "name", "ticker", "market", "account", "qty", "avg_price",
     "currency", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate", "updated_at"],
@@ -938,7 +938,7 @@ const HISTORY_FIELD_LABELS = {
   title: "제목", body: "본문", date: "날짜", end_date: "종료일", meta: "메타",
   name: "이름", paid_at: "결제일시", amount: "금액", actual: "실지출",
   card_discount: "카드 할인", prime: "프라임 적립", category: "분류",
-  method: "결제수단", io: "지출/수익", done: "완료", priority: "중요도",
+  method: "결제수단", io: "지출/수익", source: "기록 출처", done: "완료", priority: "중요도",
   focus: "집중", qty: "수량", avg_price: "평균매수가", current_price: "현재가",
   eval_krw: "평가금액", return_rate: "수익률", target_weight: "목표비중",
   total_eval_krw: "총평가", principal_krw: "원금", fx_rate: "환율",
@@ -1074,10 +1074,15 @@ function inverseDescs(row, current, batchId) {
       });
     } else {
       const cols = ENTITY_COLUMNS[row.entity].filter((c) => c in before);
+      const vals = { ...before };
+      // 출처 도입 전 스냅샷 복원 시 현재 행의 기록 출처를 유지한다
+      if (row.entity === "expenses" && !("source" in before) && current?.source) {
+        cols.push("source"); vals.source = current.source;
+      }
       descs.push({
         sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
               VALUES (${cols.map(() => "?").join(", ")})`,
-        binds: cols.map((c) => before[c] ?? null),
+        binds: cols.map((c) => vals[c] ?? null),
       });
     }
   } else {
@@ -3077,6 +3082,67 @@ async function touchShortcutToken(db) {
 }
 
 
+// 지출 기록 출처: 자동입력(문자 전달)/수동입력/사진입력/이관입력.
+// 사용자가 수정할 수 없고 표시만 한다 (PATCH/PUT 화이트리스트에 없음).
+const EXPENSE_SOURCES = new Set(["자동입력", "수동입력", "사진입력", "이관입력"]);
+const expenseSourceReadyByDb = new WeakMap();
+function ensureExpenseSource(db) {
+  const cacheKey = db.__historyKey || db;
+  let ready = expenseSourceReadyByDb.get(cacheKey);
+  if (!ready) {
+    ready = (async () => {
+      await ensureHistory(db);
+      try { await db.prepare("ALTER TABLE expenses ADD COLUMN source TEXT").run(); }
+      catch { /* 이미 있음 */ }
+      // 기존 행 백필 (source가 비어 있는 행만, 멱등):
+      // 1) 노션 링크 있는 행 = 이관분
+      await db.prepare(
+        `UPDATE expenses SET source = '이관입력'
+         WHERE user_id = ? AND (source IS NULL OR source = '')
+           AND notion_url IS NOT NULL AND notion_url != ''`
+      ).bind(USER_ID).run();
+      // 2) 단축어 생성 + 사진 배치 기록(shortcut-expense)이 ±3분 안에 있으면 사진입력
+      await db.prepare(
+        `UPDATE expenses SET source = '사진입력'
+         WHERE user_id = ? AND (source IS NULL OR source = '')
+           AND EXISTS (SELECT 1 FROM history h
+             WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
+               AND h.entity_id = CAST(expenses.id AS TEXT)
+               AND h.action = '생성' AND h.actor = '단축어'
+               AND EXISTS (SELECT 1 FROM history p
+                 WHERE p.user_id = h.user_id AND p.entity = 'shortcut-expense'
+                   AND ABS(strftime('%s', p.created_at) - strftime('%s', h.created_at)) <= 180))`
+      ).bind(USER_ID).run();
+      // 3) 단축어 생성(문자 전달) = 자동입력
+      await db.prepare(
+        `UPDATE expenses SET source = '자동입력'
+         WHERE user_id = ? AND (source IS NULL OR source = '')
+           AND EXISTS (SELECT 1 FROM history h
+             WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
+               AND h.entity_id = CAST(expenses.id AS TEXT)
+               AND h.action = '생성' AND h.actor = '단축어')`
+      ).bind(USER_ID).run();
+      // 4) 사용자·스킬(el 수동 기록)·복원 생성 = 수동입력
+      await db.prepare(
+        `UPDATE expenses SET source = '수동입력'
+         WHERE user_id = ? AND (source IS NULL OR source = '')
+           AND EXISTS (SELECT 1 FROM history h
+             WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
+               AND h.entity_id = CAST(expenses.id AS TEXT)
+               AND h.action = '생성' AND h.actor IN ('사용자', '스킬', '복원'))`
+      ).bind(USER_ID).run();
+      // 5) 생성 기록 없는 행: 사이트 이관(2026-12-18) 이전 적재분은 이관입력, 이후는 수동입력
+      await db.prepare(
+        `UPDATE expenses SET source = CASE
+           WHEN created_at < '2026-12-19' THEN '이관입력' ELSE '수동입력' END
+         WHERE user_id = ? AND (source IS NULL OR source = '')`
+      ).bind(USER_ID).run();
+    })().catch((e) => { expenseSourceReadyByDb.delete(cacheKey); throw e; });
+    expenseSourceReadyByDb.set(cacheKey, ready);
+  }
+  return ready;
+}
+
 // 사진 OCR 지출 일괄 기록. 중복 규칙:
 // - 일시까지 있는 건(신한): 같은 분+금액+가맹점(정규화 부분일치)이면 중복.
 // - 날짜만 있는 건(토스): 같은 날+금액+가맹점 기존 행 수와 화면 내 등장 순서를
@@ -3111,8 +3177,8 @@ async function handlePhotoExpenses(db, items, format) {
     if (isDup) { duplicate++; continue; }
     const res = await db.prepare(
       `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
-        category, method, io, month, notion_url)
-       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL)`
+        category, method, io, month, notion_url, source)
+       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '사진입력')`
     ).bind(
       USER_ID, item.name, item.paid_at, item.amount,
       item.taxi ? 0 : item.amount, item.category, item.method,
@@ -3136,6 +3202,7 @@ async function handlePhotoExpenses(db, items, format) {
 async function handleShortcutExpense(request, env, db) {
   const denied = await verifyShortcutToken(request, db);
   if (denied) return denied;
+  await ensureExpenseSource(db);
 
   // 본문: JSON {text} | JSON 구조화 필드 | text/plain 문자 원문
   const raw = await request.text().catch(() => "");
@@ -3195,8 +3262,8 @@ async function handleShortcutExpense(request, env, db) {
 
   const res = await db.prepare(
     `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
-      category, method, io, month, notion_url)
-     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL)`
+      category, method, io, month, notion_url, source)
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '자동입력')`
   ).bind(
     USER_ID, item.name, item.paid_at, item.amount,
     item.taxi ? 0 : item.amount, item.category, item.method,
@@ -3467,6 +3534,7 @@ async function handleAdminShortcutToken(request, env, db) {
 }
 
 async function handleExpenses(request, db, url, segs, actor) {
+  await ensureExpenseSource(db);
   if (request.method === "GET" && segs.length === 1) {
     const pg = pageParams(url, 5000, 5000);
     const [rows, countRes] = await Promise.all([
@@ -3482,8 +3550,8 @@ async function handleExpenses(request, db, url, segs, actor) {
     if (bad) return json({ error: bad }, 400);
     const res = await db.prepare(
       `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
-        category, method, io, month, notion_url)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+        category, method, io, month, notion_url, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '수동입력')`
     ).bind(
       USER_ID, b.name.trim(), b.paid_at || null, numOrNull(b.amount), numOrNull(b.actual),
       numOrNull(b.card_discount), numOrNull(b.prime), b.category || null,

@@ -24,6 +24,9 @@ const EXPENSE_METHODS = {
   "포인트": "purple", "계좌이체": "brown", "계좌결제": "gray", "페이스페이": "blue", "토스페이": "blue",
 };
 
+const EXPENSE_SOURCES = {
+  "자동입력": "blue", "수동입력": "gray", "사진입력": "purple", "이관입력": "brown",
+};
 const expTag = (v, map) => (v ? `<span class="badge tag-${map[v] || "default"}">${esc(v)}</span>` : "");
 const expMonthOf = (e) => String(e.paid_at || "").slice(0, 7);
 const expNet = (e) => (e.actual || 0) - (e.card_discount || 0) - (e.prime || 0);
@@ -114,6 +117,7 @@ export async function renderExpenses() {
       <td style="text-align:left" data-label="이름"><b style="font-weight:600">${esc(e.name)}</b>${e.io === "수익" ? ' <span class="badge tag-gray">수익</span>' : ""}</td>
       <td style="text-align:left" data-label="유형">${expTag(e.category, EXPENSE_CATEGORIES)}</td>
       <td style="text-align:left" data-label="종류">${expTag(e.method, EXPENSE_METHODS)}</td>
+      <td style="text-align:left" data-label="기록 출처">${expTag(e.source, EXPENSE_SOURCES)}</td>
       <td data-label="금액">${won(e.amount)}</td>
       <td class="neg" data-label="카드 할인">${e.card_discount ? "-" + won(e.card_discount) : "-"}</td>
       <td class="neg" data-label="프라임 적립">${e.prime ? "-" + won(e.prime) : "-"}</td>
@@ -125,7 +129,7 @@ export async function renderExpenses() {
     ${pageHead("지출", "월 예산·카드 실적과 혜택 관리")}
     <div class="filters">
       <select id="exp-month">${monthOptions}</select>
-      <input type="search" id="exp-q" placeholder="이름·유형·결제수단 검색 (전체 기간)" value="${esc(expenseQuery)}" class="search-input" style="flex:1;max-width:420px">
+      <input type="search" id="exp-q" placeholder="이름·유형·결제수단·기록 출처 검색 (전체 기간)" value="${esc(expenseQuery)}" class="search-input" style="flex:1;max-width:420px">
       <button class="btn btn-primary" id="exp-add">+ 지출 추가</button>
       <span class="muted" id="exp-count"></span>
     </div>
@@ -184,7 +188,7 @@ export async function renderExpenses() {
       const when = String(e.paid_at || "").slice(5, 16).replace("T", " ");
       return detailRow({
         name: `${esc(e.name)}${e.io === "수익" ? ' <span class="badge tag-gray">수익</span>' : ""}`,
-        sub: `${when}${subAmt ? " · " + subAmt : ""}`,
+        sub: `${when}${e.source ? " · " + esc(e.source) : ""}${subAmt ? " · " + subAmt : ""}`,
         amount: won(main),
         dataAttrs: `data-detail-expense="${e.id}"`,
       });
@@ -216,7 +220,7 @@ export async function renderExpenses() {
     let list, lastHead, title;
     if (q) {
       list = all
-        .filter((e) => [e.name, e.category, e.method, e.io, e.paid_at].some((v) => includesCI(v, q)))
+        .filter((e) => [e.name, e.category, e.method, e.io, e.paid_at, e.source].some((v) => includesCI(v, q)))
         .sort((a, b) => (String(b.paid_at) < String(a.paid_at) ? -1 : 1));
       lastHead = "월";
       title = "검색 결과 · 전체 기간";
@@ -234,9 +238,9 @@ export async function renderExpenses() {
     tableBox.innerHTML = `${listCountHtml(list.length, {
         label: q ? "검색 결과" : `${+expenseMonth.slice(5, 7)}월`,
       })}<div class="table-wrap resp-table"><table>
-      <thead><tr><th>결제일시</th><th>이름</th><th>유형</th><th>종류</th><th>금액</th><th>카드 할인</th><th>프라임 적립</th><th>실지출</th><th>${lastHead}</th></tr></thead>
+      <thead><tr><th>결제일시</th><th>이름</th><th>유형</th><th>종류</th><th>기록 출처</th><th>금액</th><th>카드 할인</th><th>프라임 적립</th><th>실지출</th><th>${lastHead}</th></tr></thead>
       <tbody>${shown.map((e) => expRowHtml(e, q ? esc(expMonthOf(e)) : won(e._cumNet))).join("")
-        || '<tr><td colspan="9" class="empty">내역이 없습니다</td></tr>'}</tbody>
+        || '<tr><td colspan="10" class="empty">내역이 없습니다</td></tr>'}</tbody>
     </table></div>${pagerHtml(expensePage, list.length)}`;
     bindPager(tableBox, (p) => {
       expensePage = clampPage(p, list.length);
@@ -302,6 +306,7 @@ function openExpenseEditor(e) {
         <label class="field"><span>카드 할인 (원)</span><input id="ex-discount" type="number" inputmode="numeric" value="${e?.card_discount ?? ""}"></label>
         <label class="field"><span>프라임 적립 (원)</span><input id="ex-prime" type="number" inputmode="numeric" value="${e?.prime ?? ""}"></label>
       </div>
+      <label class="field"><span>기록 출처</span><input type="text" value="${esc(e?.source || "수동입력")}" readonly disabled></label>
       <div class="field-row">
         <label class="field"><span>유형</span><select id="ex-category"><option value="">(없음)</option>${catOpts}</select></label>
         <label class="field"><span>종류</span><select id="ex-method"><option value="">(없음)</option>${methodOpts}</select></label>
@@ -326,7 +331,7 @@ function openExpenseEditor(e) {
       const all = await loadExpenses();
       if (body.paid_at) expenseMonth = body.paid_at.slice(0, 7);
       if (isNew) {
-        const temp = { id: -Date.now(), notion_url: null, ...body };
+        const temp = { id: -Date.now(), notion_url: null, source: "수동입력", ...body };
         all.push(temp);
         renderExpenses();
         apiWrite("/api/expenses", "POST", body, { silent: true }).then((r) => {

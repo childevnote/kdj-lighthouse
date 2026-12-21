@@ -59,6 +59,7 @@ check("기존 API 토큰으로는 불가 401", r.status === 401);
 r = await call("POST", "/api/shortcut/expense", { body: { text: sms }, headers: auth });
 check("문자 파싱 생성", r.status === 200 && r.data.ok && r.data.amount === 6150, JSON.stringify(r.data));
 let exp = sqlite.prepare("SELECT * FROM expenses ORDER BY id DESC LIMIT 1").get();
+check("문자 기록 출처 자동입력", exp.source === "자동입력", exp.source);
 check("행 내용", exp.name === "지에스(GS)25" && exp.amount === 6150 && exp.actual === 6150 &&
   exp.method === "신용카드" && exp.category === "기타" &&
   exp.paid_at.endsWith("-12-18T19:06") && exp.card_discount === 0 && exp.prime === 0,
@@ -167,6 +168,7 @@ r = await call("POST", "/api/shortcut/expense", { body: { text: shinhan }, heade
 check("신한 사진 2건 기록", r.status === 200 && r.data.created === 2 && r.data.duplicate === 0,
   JSON.stringify(r.data));
 let rows = sqlite.prepare("SELECT * FROM expenses WHERE name LIKE '가짜%' ORDER BY paid_at").all();
+check("사진 기록 출처 사진입력", rows.every((x) => x.source === "사진입력"), JSON.stringify(rows.map((x) => x.source)));
 check("신한 행 내용", rows.length === 2 && rows[0].paid_at === "2026-12-19T09:10" &&
   rows[0].method === "신용카드" && rows[1].amount === 2000, JSON.stringify(rows));
 r = await call("POST", "/api/shortcut/expense", { body: { text: shinhan }, headers: auth3 });
