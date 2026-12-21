@@ -2916,10 +2916,15 @@ function parsePhotoExpenseOcr(text) {
     // 순서 판정: 첫 구간에서 금액 뒤에 가맹점 텍스트가 이어지면 실제 OCR 순서(A),
     // 금액이 구간 끝에 있으면 금액-선행 순서(B).
     let orderA = true;
-    if (segs.length > 1) {
+    {
       const s0 = stripLabels(segs[0]);
       const am = s0.match(new RegExp(AMT));
-      if (am) orderA = s0.slice(am.index + am[0].length).trim().length > 0;
+      if (segs.length > 1) {
+        if (am) orderA = s0.slice(am.index + am[0].length).trim().length > 0;
+      } else {
+        // 단일 건: 일시 뒤 구간에 금액이 있으면 A, 없으면 금액-선행(B)
+        orderA = !!am;
+      }
     }
     const pre = cleanHeader(flat.slice(0, dts[0].index));
     const parsed = dts.map((m, i) => ({
@@ -3143,38 +3148,38 @@ function ensureExpenseSource(db) {
   return ready;
 }
 
-// 사진 OCR 지출 일괄 기록. 중복 규칙:
-// - 일시까지 있는 건(신한): 같은 분+금액+가맹점(정규화 부분일치)이면 중복.
-// - 날짜만 있는 건(토스): 같은 날+금액+가맹점 기존 행 수와 화면 내 등장 순서를
-//   비교해, 이미 있는 만큼은 건너뛰고 초과분만 기록 (승인 문자 기록과 겹쳐도 중복 없음).
+// 사진 OCR 지출 일괄 기록. 중복 규칙 (사용자 지시 2026-12-21):
+// 날짜/가격이 같으면 같은 건으로 친다 (이름은 비교하지 않음).
+// - 일시까지 있는 건(신한): 같은 분+금액 기존 행이 있으면 새 행을 만들지 않고
+//   기존 행 이름만 사진 속 이름으로 교체한다.
+// - 날짜만 있는 건(토스): 같은 날+금액 기존 행에 동일하게 이름만 교체한다.
+// - 같은 날짜·금액이 여러 건이면 기존 행 등록순(id 오름차순)과 사진 등장
+//   순서를 1:1로 맞추고, 초과분만 새 행으로 기록한다.
+// 이름 교체 시 출처·혜택·유형 등 다른 필드는 유지하고 변경 기록에 남긴다.
 async function handlePhotoExpenses(db, items, format) {
-  let created = 0, duplicate = 0;
+  let created = 0, duplicate = 0, renamed = 0;
   const occurrence = new Map();
   for (const item of items) {
-    const target = normalizeMerchant(item.name);
-    let isDup = false;
-    if (item.dateOnly) {
-      const key = [item.paid_at.slice(0, 10), item.amount, target].join("|");
-      const idx = occurrence.get(key) || 0;
-      occurrence.set(key, idx + 1);
-      const rows = (await db.prepare(
-        "SELECT name FROM expenses WHERE user_id = ? AND amount = ? AND substr(paid_at, 1, 10) = ?"
-      ).bind(USER_ID, item.amount, item.paid_at.slice(0, 10)).all()).results;
-      const existing = rows.filter((r) => {
-        const rn = normalizeMerchant(r.name);
-        return rn && target && (rn.includes(target) || target.includes(rn));
-      }).length;
-      isDup = existing > idx;
-    } else {
-      const rows = (await db.prepare(
-        "SELECT name FROM expenses WHERE user_id = ? AND amount = ? AND substr(paid_at, 1, 16) = ?"
-      ).bind(USER_ID, item.amount, item.paid_at.slice(0, 16)).all()).results;
-      isDup = rows.some((r) => {
-        const rn = normalizeMerchant(r.name);
-        return rn && target && (rn.includes(target) || target.includes(rn));
-      });
+    const stamp = item.dateOnly ? item.paid_at.slice(0, 10) : item.paid_at.slice(0, 16);
+    const key = [stamp, item.amount].join("|");
+    const idx = occurrence.get(key) || 0;
+    occurrence.set(key, idx + 1);
+    const rows = (await db.prepare(
+      `SELECT * FROM expenses WHERE user_id = ? AND amount = ?
+         AND substr(paid_at, 1, ${item.dateOnly ? 10 : 16}) = ? ORDER BY id`
+    ).bind(USER_ID, item.amount, stamp).all()).results;
+    const match = rows[idx] || null;
+    if (match) {
+      duplicate++;
+      if (match.name !== item.name) {
+        await db.prepare("UPDATE expenses SET name = ? WHERE user_id = ? AND id = ?")
+          .bind(item.name, USER_ID, match.id).run();
+        const after = await fetchRowById(db, "expenses", match.id);
+        if (after) await recordRowChange(db, "단축어", "expenses", match, after).catch(() => {});
+        renamed++;
+      }
+      continue;
     }
-    if (isDup) { duplicate++; continue; }
     const res = await db.prepare(
       `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
         category, method, io, month, notion_url, source)
@@ -3193,10 +3198,10 @@ async function handlePhotoExpenses(db, items, format) {
   await recordHistory(db, {
     actor: "단축어", entity: "shortcut-expense", entityId: null,
     menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
-    summary: `사진 지출 기록 ${created}건 · 중복 스킵 ${duplicate}건`,
+    summary: `사진 지출 기록 ${created}건 · 중복 ${duplicate}건 (이름 교체 ${renamed}건)`,
     before: null, after: null,
   }).catch(() => {});
-  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, total: items.length });
+  return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, total: items.length });
 }
 
 async function handleShortcutExpense(request, env, db) {

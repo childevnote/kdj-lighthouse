@@ -222,13 +222,13 @@ const tossReal = "12월 전체 카드 입·출금 투자 페이·기타 일 월 
   "가짜분식 Toss One −11,000원 19일 토요일 가짜문구 가짜은행 -2,500원 4,000원 " +
   "가짜송금상대 내 가짜 계좌 -7,000원";
 r = await call("POST", "/api/shortcut/expense", { body: { text: tossReal }, headers: auth3 });
-check("토스 실제 OCR 3건 기록", r.status === 200 && r.data.format === "toss" &&
-  r.data.parsed === 3 && r.data.created === 3, JSON.stringify(r.data));
+check("토스 실제 OCR 3건 기록(1건은 같은 날·금액 이름 교체)", r.status === 200 && r.data.format === "toss" &&
+  r.data.parsed === 3 && r.data.created === 2 && r.data.duplicate === 1 && r.data.renamed === 1, JSON.stringify(r.data));
 rows = sqlite.prepare("SELECT * FROM expenses WHERE name IN ('가짜분식','가짜문구','가짜송금상대') ORDER BY paid_at DESC, name").all();
 check("토스 실제 OCR 행 내용(날짜 추정·종류)", rows.length === 3 &&
   rows.find((x) => x.name === "가짜분식").paid_at.startsWith("2026-12-20") &&
   rows.find((x) => x.name === "가짜문구").method === "계좌결제" &&
-  rows.find((x) => x.name === "가짜송금상대").method === "계좌이체", JSON.stringify(rows));
+  rows.find((x) => x.name === "가짜송금상대").method === "계좌결제", JSON.stringify(rows));
 r = await call("POST", "/api/shortcut/expense", { body: { text: tossReal }, headers: auth3 });
 check("토스 실제 OCR 재전송 전부 중복", r.data.created === 0 && r.data.duplicate === 3,
   JSON.stringify(r.data));
@@ -238,5 +238,38 @@ r = await call("POST", "/api/shortcut/expense", {
   body: { text: "카드이용내역(매출전표) 888,888원 총 0건" }, headers: auth3 });
 check("사진 파싱 0건 진단 응답", r.status === 422 && r.data.format === "shinhan" &&
   r.data.parsed === 0, JSON.stringify(r.data));
+
+
+// 날짜/가격 같으면 같은 건: 이름만 사진 속 이름으로 교체, 다른 필드 유지
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime, category, method, io, month, source)
+  VALUES (1, '옛이름상점', '2026-12-17T12:00', 8000, 7000, 500, 300, '식비', '신용카드', '지출', '2026-12', '수동입력')`).run();
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "카드이용내역(매출전표)", "999,999원", "총 1건",
+  "새이름상점", "8,000원", "2026.12.17 12:00 · 본인 123* · 일시불 · 신용",
+].join("\n") } });
+check("같은 일시·금액 이름 교체", r.data.created === 0 && r.data.duplicate === 1 && r.data.renamed === 1,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT * FROM expenses WHERE paid_at = '2026-12-17T12:00'").all();
+check("이름만 교체·출처/혜택/유형 유지", rows.length === 1 && rows[0].name === "새이름상점" &&
+  rows[0].source === "수동입력" && rows[0].card_discount === 500 && rows[0].prime === 300 &&
+  rows[0].category === "식비", JSON.stringify(rows));
+check("이름 교체 변경 기록", sqlite.prepare(
+  "SELECT COUNT(*) c FROM history WHERE entity='expenses' AND action='수정' AND summary LIKE '%이름%'").get().c >= 1);
+
+// 토스: 같은 날·같은 금액 여러 건은 기존 등록순 ↔ 사진 등장 순서 1:1 매칭
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '기존첫째', '2026-12-15T09:00', 6000, 6000, '기타', '신용카드', '지출', '2026-12', '자동입력'),
+         (1, '기존둘째', '2026-12-15T18:00', 6000, 6000, '기타', '신용카드', '지출', '2026-12', '자동입력')`).run();
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "12월", "15일 화요일",
+  "사진첫째", "Toss One", "-6,000원",
+  "사진둘째", "Toss One", "-6,000원",
+  "사진셋째", "Toss One", "-6,000원",
+].join("\n") } });
+check("토스 같은 날·금액 순서 매칭+초과분 생성", r.data.created === 1 && r.data.duplicate === 2 && r.data.renamed === 2,
+  JSON.stringify(r.data));
+rows = sqlite.prepare("SELECT name FROM expenses WHERE substr(paid_at,1,10)='2026-12-15' AND amount=6000 ORDER BY id").all();
+check("토스 매칭 순서", rows.map((x) => x.name).join(",") === "사진첫째,사진둘째,사진셋째",
+  JSON.stringify(rows));
 
 finish();
