@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -427,12 +427,61 @@ r = await call("PUT", "/api/workouts/plan", {
   routines: [{ id: "routine-1", name: "", rest: true, restDow: 1, offset: 0 }],
 });
 check("빈 루틴 이름 400", r.status === 400);
+r = await call("PUT", "/api/workouts/plan", {
+  activeRoutineId: "routine-9",
+  routines: [{ id: "routine-9", name: "빈루틴", rest: true, restDows: [1], offset: 0,
+    blank: true, extra: { "1": [{ name: "새종목", sets: 0, target: "", id: "custom:x", muscles: [] }] },
+    sets: {}, replace: {}, targets: { "1": { "새종목": "" } } }],
+});
+check("서버 빈 루틴·세트0·목표 비우기 저장", r.status === 200
+  && r.data.plan.routines[0].blank === true
+  && r.data.plan.routines[0].extra["1"][0].sets === 0
+  && r.data.plan.routines[0].extra["1"][0].target === ""
+  && r.data.plan.routines[0].targets["1"]["새종목"] === "");
+r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "" });
+check("서버 마지막 루틴 삭제 저장", r.status === 200 && r.data.plan.routines.length === 0
+  && r.data.plan.activeRoutineId === null);
+r = await call("GET", "/api/workouts/plan");
+check("서버 루틴 없음 조회 유지", r.status === 200 && r.data.plan.routines.length === 0);
 const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
-check("루틴 탭 추가·자동 저장 안내", workoutTabSrc.includes("data-workout-routine-add")
-  && workoutTabSrc.includes("현재 루틴에 즉시 자동 저장됩니다"));
+check("루틴 탭 복사·빈 루틴·수정 폼 안내", workoutTabSrc.includes("data-workout-routine-add-copy")
+  && workoutTabSrc.includes("data-workout-routine-add-empty")
+  && workoutTabSrc.includes("data-workout-routine-edit")
+  && workoutTabSrc.includes("exerciseCardsHtml")
+  && workoutTabSrc.includes("고치는 대로 즉시 자동 저장됩니다"));
+// 빈 루틴: 기본 종목 없이 저장되고, 목표 횟수 비우기·세트 0도 유지된다
+const blankFields = emptyWorkoutRoutineFields();
+check("빈 루틴 종목 없음", blankFields.blank === true
+  && WORKOUT_DAYS.every((d) => exercisesOfPlan(d, blankFields).length === 0));
+const blankWithEx = { ...blankFields,
+  extra: { "1": [{ name: "새종목", sets: 0, target: "", id: "custom:x", muscles: [] }] },
+  targets: { "1": { "새종목": "" } } };
+check("빈 루틴 세트0·목표 없음 유지", exercisesOfPlan(WORKOUT_DAYS[0], blankWithEx).length === 1
+  && exercisesOfPlan(WORKOUT_DAYS[0], blankWithEx)[0].sets === 0
+  && exercisesOfPlan(WORKOUT_DAYS[0], blankWithEx)[0].target === "");
+check("목표 횟수 비우기 오버라이드", exercisesOfPlan(WORKOUT_DAYS[0],
+  { extra: {}, sets: {}, replace: {}, targets: { "1": { "바벨 벤치프레스": "" } } })[0].target === "");
+// 현재 루틴이 아닌 루틴 수정도 그 루틴에만 자동 저장된다
+const twoRoutines = normalizeWorkoutPlan({ activeRoutineId: "routine-1", routines: [
+  { id: "routine-1", name: "푸시풀하체", rest: true, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {} },
+  { id: "routine-2", name: "빈루틴", ...blankFields },
+] });
+const editedSecond = workoutPlanWithRoutine(twoRoutines, "routine-2",
+  { extra: { "2": [{ name: "풀업", sets: 3, target: "", id: "db:1", muscles: [] }] } });
+check("비현재 루틴 수정 자동 저장 분리", editedSecond.activeRoutineId === "routine-1"
+  && editedSecond.routines[1].extra["2"][0].name === "풀업"
+  && exercisesOfPlan(WORKOUT_DAYS[1], editedSecond.routines[1]).length === 1
+  && workoutPlanPayload(editedSecond).routines[1].extra["2"][0].target === "");
+// 마지막 루틴 삭제: routines 빈 배열을 기본 루틴으로 되살리지 않는다
+const noRoutine = normalizeWorkoutPlan({ routines: [], activeRoutineId: null, name: "" });
+check("마지막 루틴 삭제 상태 유지", noRoutine.routines.length === 0
+  && noRoutine.activeRoutineId === null
+  && workoutRoutineForDate("2026-12-22", noRoutine) === null
+  && workoutPlanPayload(noRoutine).routines.length === 0
+  && workoutTabSrc.includes("마지막 루틴입니다"));
 // 볼륨 그래프: 하루 오늘 종목별·한달 30일 일별·6개월/1년 월별, 완료 세트 무게×횟수만 합산
 const volumeLogs = [
   { date: "2026-12-22", exercise: "바벨 벤치프레스", set_no: 1, weight: 60, reps: 8, done: 1 },

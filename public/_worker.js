@@ -5742,12 +5742,12 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         extra[dayKey] = list.map((item) => {
           const name = String(item?.name || "").trim();
           const sets = Number(item?.sets);
-          const target = String(item?.target || "10~12").trim();
+          const target = item?.target == null ? "10~12" : String(item.target).trim();
           if (!name || name.length > 80) throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
-          if (!Number.isInteger(sets) || sets < 1 || sets > 10) {
+          if (!Number.isInteger(sets) || sets < 0 || sets > 10) {
             throw new HttpError(400, "세트 수가 올바르지 않습니다.");
           }
-          if (!target || target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
+          if (target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
           let muscles;
           if (item?.muscles != null) {
             if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
@@ -5802,11 +5802,11 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         replace[dayKey] = {};
         for (const [origName, item] of Object.entries(map)) {
           const name = String(item?.name || "").trim();
-          const target = String(item?.target || "10~12").trim();
+          const target = item?.target == null ? "10~12" : String(item.target).trim();
           if (!origName.trim() || origName.length > 80 || !name || name.length > 80) {
             throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
           }
-          if (!target || target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
+          if (target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
           let muscles;
           if (item?.muscles != null) {
             if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
@@ -5833,10 +5833,28 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
             ...(muscles ? { muscles } : {}) };
         }
       }
+      // 목표 횟수 조정: targets[DAY][종목키] = 목표 횟수 (빈 문자열 = 목표 없음, 그대로 저장)
+      const targetsIn = src?.targets && typeof src.targets === "object" && !Array.isArray(src.targets) ? src.targets : {};
+      const targets = {};
+      for (const [dayKey, map] of Object.entries(targetsIn)) {
+        if (!/^[1-6]$/.test(dayKey) || !map || typeof map !== "object" || Array.isArray(map)
+          || Object.keys(map).length > 30) {
+          throw new HttpError(400, "목표 횟수 형식이 올바르지 않습니다.");
+        }
+        targets[dayKey] = {};
+        for (const [name, value] of Object.entries(map)) {
+          const goal = value == null ? "" : String(value).trim();
+          if (!name.trim() || name.length > 80 || goal.length > 20) {
+            throw new HttpError(400, "목표 횟수 값이 올바르지 않습니다.");
+          }
+          targets[dayKey][name] = goal;
+        }
+      }
       const legacy = restDows == null;
       if (legacy) restDows = [((1 + offset) % 7 + 7) % 7];
       return { rest: restDows.length > 0, restDow: restDows[0] ?? null, restDows,
-        offset: legacy ? 0 : offset, extra, sets, replace };
+        offset: legacy ? 0 : offset, extra, sets, replace, targets,
+        blank: !!src?.blank };
       };
       const routineName = (v) => {
         const name = String(v || "").trim();
@@ -5845,9 +5863,17 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       };
       let routines; let activeRoutineId; let name; let fields;
       if (b.routines != null) {
-        if (!Array.isArray(b.routines) || !b.routines.length || b.routines.length > 20) {
+        if (!Array.isArray(b.routines) || b.routines.length > 20) {
           throw new HttpError(400, "루틴 목록 형식이 올바르지 않습니다.");
         }
+        if (b.routines.length === 0) {
+          // 마지막 루틴까지 삭제한 상태. 종목·횟수가 없어도 그대로 저장한다.
+          if (b.activeRoutineId != null && b.activeRoutineId !== "") {
+            throw new HttpError(400, "현재 루틴을 찾을 수 없습니다.");
+          }
+          routines = []; activeRoutineId = null; name = "";
+          fields = parseRoutine({ rest: true, restDows: [1], offset: 0 });
+        } else {
         routines = b.routines.map((r) => {
           const id = String(r?.id || "").trim();
           if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) {
@@ -5863,6 +5889,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         activeRoutineId = active.id; name = active.name;
         const { id: _id, name: _name, ...restFields } = active;
         fields = restFields;
+        }
       } else {
         fields = parseRoutine(b);
         name = b.name == null ? "푸시풀하체" : routineName(b.name);
@@ -6297,11 +6324,7 @@ async function handleBackupImport(request, db) {
     const cols = (await db.prepare(`PRAGMA table_info(${t})`).all()).results
       .map((c) => c.name);
     if (!cols.length) continue;
-    // 세션 버전은 삭제·복원하지 않는다 (복원 시 옛 세션 부활 및 현재 세션 만료 방지)
-    descs.push({
-      sql: t === "settings" ? "DELETE FROM settings WHERE key != 'session_version'" : `DELETE FROM ${t}`,
-      binds: [],
-    });
+    descs.push({ sql: `DELETE FROM ${t}`, binds: [] });
     for (const row of rows) {
       if (!row || typeof row !== "object" || Array.isArray(row)) {
         return json({ error: `백업 행 형식이 올바르지 않습니다: ${t}` }, 400);
@@ -6377,8 +6400,7 @@ async function dbSizeAfter(db) {
 }
 
 async function handleAdminStorage(db) {
-  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db),
-    ensureShortcutTokens(db), ensureBenefitLedger(db), ensureIdempotency(db), ensureAuthAttempts(db)]);
+  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db)]);
   const cutoff = historyCutoffIso();
   const one = async (sql, ...binds) => {
     try { return await db.prepare(sql).bind(...binds).first(); }
@@ -6392,7 +6414,7 @@ async function handleAdminStorage(db) {
   const [dbSize, tableCountsRow, histStat, fileRows, largest, noteBodies, reportBodies] =
     await Promise.all([
       dbSizeAfter(db),
-      fetchTableCounts(db),
+      one(TABLE_COUNTS_SQL),
       one(`SELECT COUNT(*) AS total, MIN(created_at) AS oldest,
                   COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS total_bytes,
                   COALESCE(SUM(CASE WHEN created_at < ? THEN 1 ELSE 0 END), 0) AS prunable,
@@ -6797,11 +6819,11 @@ const kstNow = () => new Date(Date.now() + KST_OFFSET_MS);
 // 알려진 경로만 그룹으로 남기고 나머지는 other로 묶는다 (가짜 경로로 행 부풀리기 방지)
 const KNOWN_API_ROOTS = new Set([
   "summary", "fx", "indices", "weather", "news", "holdings", "transactions", "reports", "events", "expenses",
-  "notes", "search", "assets", "workouts", "registry", "settings", "files", "ping", "admin", "client-error", "shortcut",
+  "notes", "search", "assets", "registry", "settings", "files", "ping", "admin", "client-error", "shortcut",
 ]);
 const KNOWN_PAGES = new Set([
   "stocks", "assets", "schedule", "expenses", "transactions", "reports",
-  "qt", "sermon", "resume", "worklog", "projects", "briefing", "mail", "workout", "admin",
+  "qt", "sermon", "resume", "worklog", "projects", "briefing", "mail", "admin",
 ]);
 const KNOWN_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
@@ -6868,8 +6890,6 @@ const ADMIN_TABLES = [
   "users", "settings", "holdings", "transactions", "reports",
   "events", "expenses", "notes", "files", "passkeys", "auth_attempts", "req_stats", "d1_usage", "history", "registry",
   "assets", "asset_snapshots",
-  "workout_logs", "exercise_muscle_targets", "exercise_target_aliases",
-  "shortcut_tokens", "shortcut_benefit_lines", "api_errors", "news_items", "idempotency_keys",
 ];
 
 const ADMIN_MENU_DEFS = [
@@ -6878,29 +6898,11 @@ const ADMIN_MENU_DEFS = [
   ["리포트", "SELECT COUNT(*) AS c, MAX(date) AS fresh FROM reports WHERE user_id = ?"],
   ["일정", "SELECT COUNT(*) AS c, MAX(date) AS fresh FROM events WHERE user_id = ?"],
   ["지출", "SELECT COUNT(*) AS c, MAX(paid_at) AS fresh, MAX(updated_at) AS updated FROM expenses WHERE user_id = ?"],
-  ["운동", "SELECT COUNT(*) AS c, MAX(date) AS fresh, MAX(updated_at) AS updated FROM workout_logs WHERE user_id = ?"],
   ["파일", "SELECT COUNT(*) AS c, MAX(created_at) AS fresh, COALESCE(SUM(COALESCE(size, length(data) * 3 / 4)), 0) AS bytes FROM files WHERE user_id = ?"],
   ["자산", "SELECT COUNT(*) AS c, MAX(updated_at) AS fresh FROM assets WHERE user_id = ?"],
 ];
 
 const TABLE_COUNTS_SQL = "SELECT " + ADMIN_TABLES.map((t) => `(SELECT COUNT(*) FROM ${t}) AS "${t}"`).join(", ");
-
-async function fetchTableCounts(db) {
-  try {
-    return await db.prepare(TABLE_COUNTS_SQL).first();
-  } catch {
-    // 일부 테이블이 아직 생성되지 않았더라도 나머지 테이블 행수는 정상 집계한다
-    const entries = await Promise.all(ADMIN_TABLES.map(async (t) => {
-      try {
-        const r = await db.prepare(`SELECT COUNT(*) AS c FROM ${t}`).first();
-        return [t, r?.c ?? null];
-      } catch {
-        return [t, null];
-      }
-    }));
-    return Object.fromEntries(entries);
-  }
-}
 
 
 // 자동 스킬 크론 일정 (KST)과 사이트에 남는 실행 근거.
@@ -6941,9 +6943,7 @@ function skillStatuses(evidence, k) {
 
 async function adminStats(env, request) {
   const db = env.DB;
-  await Promise.all([ensureReqStats(env), ensureD1Usage(env), ensureHistory(db), ensureRegistry(db),
-    ensureAssets(db), ensureWorkouts(db), ensureShortcutTokens(db), ensureBenefitLedger(db),
-    ensureIdempotency(db), ensureAuthAttempts(db)]);
+  await Promise.all([ensureReqStats(env), ensureD1Usage(env), ensureHistory(db), ensureRegistry(db), ensureAssets(db)]);
   // api_errors status 컬럼 마이그레이션 (없으면 그룹 조회가 통째로 비므로 먼저 보장)
   try {
     await db.prepare(`CREATE TABLE IF NOT EXISTS api_errors (
@@ -7040,7 +7040,7 @@ async function adminStats(env, request) {
                 (SELECT COUNT(*) FROM passkeys WHERE user_id = ?) AS passkeys,
                 (SELECT MAX(created_at) FROM passkeys WHERE user_id = ?) AS passkey_fresh`,
         USER_ID, USER_ID),
-    fetchTableCounts(db),
+    one(TABLE_COUNTS_SQL),
     one(`SELECT COALESCE(SUM(count), 0) AS c FROM req_stats
          WHERE (day = ? AND hour >= 9) OR day > ?`, utcWindowStartDay, utcWindowStartDay),
     one("SELECT rows_read, rows_written, queries FROM d1_usage WHERE day = ?", utcToday),

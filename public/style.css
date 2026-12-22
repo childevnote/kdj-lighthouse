@@ -2584,3 +2584,21 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-head-actions { justify-content: flex-start; }
 }
 .workout-db-row .workout-custom-badge { justify-self: start; }
+
+/* 운동: 루틴 수정 폼 (홈 종목 카드 재사용) */
+.workout-routine-add-actions { display: inline-flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; }
+.workout-routine-row.editing { background: var(--muted); border-radius: var(--radius); padding-left: var(--sp-3); padding-right: var(--sp-3); }
+.workout-routine-edit .workout-settings { margin-top: var(--sp-4); }
+.workout-routine-edit .workout-week { margin-top: var(--sp-4); }
+.workout-routine-day-seg { margin-top: var(--sp-4); overflow-x: auto; }
+.workout-set-head-routine, .workout-ex-card .workout-set-routine {
+  grid-template-columns: 36px minmax(0, 1fr) 24px; }
+.workout-target-unit { color: var(--muted-foreground); font-size: 13px; font-weight: 650; }
+.workout-rest .workout-routine-add-actions { margin: var(--sp-4) auto 0; justify-content: center; }
+@media (max-width: 640px) {
+  .workout-routine-add-actions { margin-left: 0; }
+  .workout-set-head-routine, .workout-ex-card .workout-set-routine {
+    grid-template-columns: 32px minmax(0, 1fr) 20px; }
+}
+.workout-routine-day-seg .seg { display: flex; width: 100%; }
+.workout-routine-day-seg .seg button { flex: 1 1 0; min-width: 0; white-space: nowrap; padding-left: 4px; padding-right: 4px; }

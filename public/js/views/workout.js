@@ -66,7 +66,10 @@ export const WORKOUT_DAYS = [
 ];
 
 export const MAX_WORKOUT_REST_DAYS = 4;
-export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {} };
+export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, blank: false };
+// 빈 루틴: 기본 DAY 종목 없이 시작한다. 종목이 하나도 없어도 그대로 저장된다.
+export const emptyWorkoutRoutineFields = () => ({ rest: true, restDow: 1, restDows: [1],
+  offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, blank: true });
 // 기준일: 2026-12-21(월) 휴식, 다음 날부터 DAY 1~6
 const ANCHOR = "2026-12-21";
 const mod = (n, m) => ((n % m) + m) % m;
@@ -91,7 +94,8 @@ const sortRestDows = (dows) => [...new Set(dows)]
 const routineFields = (src = {}) => {
   const base = { ...DEFAULT_WORKOUT_PLAN,
     offset: src?.offset,
-    extra: src?.extra || {}, sets: src?.sets || {}, replace: src?.replace || {} };
+    extra: src?.extra || {}, sets: src?.sets || {}, replace: src?.replace || {},
+    targets: src?.targets || {}, blank: !!src?.blank };
   let restDows;
   let offset = Number(base.offset) || 0;
   if (src?.rest === false) {
@@ -114,6 +118,13 @@ const routineFields = (src = {}) => {
 // 전체 루틴을 보관한다. 패턴을 고치면 현재 루틴에 즉시 자동 저장(덮어쓰기)된다.
 export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
   const src = plan || {};
+  const bw0 = Number(src.bodyWeightKg);
+  const bodyWeightKg0 = Number.isFinite(bw0) && bw0 >= 20 && bw0 <= 300 ? bw0 : null;
+  // 마지막 루틴까지 삭제한 상태(routines: [])는 기본 루틴으로 되살리지 않는다.
+  if (Array.isArray(src.routines) && src.routines.length === 0) {
+    return { ...routineFields({ rest: true, restDows: [1] }), name: "",
+      activeRoutineId: null, routines: [], bodyWeightKg: bodyWeightKg0 };
+  }
   let routines = Array.isArray(src.routines) && src.routines.length
     ? src.routines.map((r, i) => ({ id: String(r?.id || `routine-${i + 1}`),
         name: String(r?.name || "푸시풀하체").slice(0, 40), ...routineFields(r) }))
@@ -124,7 +135,7 @@ export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
   // 옛 항목보다 우선하고 현재 루틴 항목에도 그대로 동기화된다 (자동 저장).
   const top = {};
   if (Array.isArray(src.routines) && src.routines.length) {
-    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace"]) {
+    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace", "targets", "blank"]) {
       if (k in src) top[k] = src[k];
     }
   }
@@ -142,10 +153,29 @@ export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
 export const workoutPlanPayload = (planArg) => {
   const n = normalizeWorkoutPlan(planArg);
   const { routines, activeRoutineId, name, bodyWeightKg, ...fields } = n;
+  if (!routines.length) {
+    return { ...fields, name: "", activeRoutineId: null, bodyWeightKg, routines: [] };
+  }
   return { ...fields, name, activeRoutineId, bodyWeightKg,
     routines: routines.map((r) => r.id === activeRoutineId
       ? { id: r.id, name, ...fields } : r) };
 };
+// 특정 루틴(현재 루틴이 아니어도) 필드만 바꿔 전체 plan을 만든다.
+// 루틴 탭 수정 폼의 자동 저장이 이 경로를 쓴다.
+export function workoutPlanWithRoutine(planArg, routineId, patch) {
+  const n = normalizeWorkoutPlan(planArg);
+  const routines = n.routines.map((r) => {
+    if (r.id !== routineId) return r;
+    const next = typeof patch === "function" ? patch({ ...r }) : { ...r, ...patch };
+    return { ...next, id: r.id, name: String(next.name || r.name).slice(0, 40),
+      ...routineFields(next) };
+  });
+  const updated = routines.find((r) => r.id === routineId);
+  if (!updated) return n;
+  if (routineId !== n.activeRoutineId) return { ...n, routines };
+  const { id: _id, name, ...fields } = updated;
+  return { ...n, ...fields, name, routines };
+}
 // 기준일 다음 날부터 dateIso까지(기준일 이전이면 그 반대 구간) 운동하는
 // 날의 누적 개수. 연속한 운동일끼리는 정확히 1씩 늘어난다.
 function trainingOrdinal(dateIso, restDows) {
@@ -164,6 +194,7 @@ function trainingOrdinal(dateIso, restDows) {
 }
 export function workoutRoutineForDate(dateIso, plan = DEFAULT_WORKOUT_PLAN) {
   const normalized = normalizeWorkoutPlan(plan);
+  if (!normalized.routines.length) return null;
   if (normalized.restDows.includes(dowOfIso(dateIso))) return null;
   const index = trainingOrdinal(dateIso, normalized.restDows) - 1
     - (Number(normalized.offset) || 0);
@@ -524,6 +555,7 @@ let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
 let historyLogs = null; let catalogQuery = ""; let volumeMode = "month";
 let exerciseCols = 2; let exerciseColsLoaded = false; let muscleDetailOpen = false;
+let editingRoutineId = null; let editingDay = 1; // 루틴 탭 수정 폼 대상
 const loadExerciseCols = () => {
   if (exerciseColsLoaded) return;
   exerciseColsLoaded = true;
@@ -551,19 +583,27 @@ const routineOf = (dateIso) => workoutRoutineForDate(dateIso, plan);
 // 순서·세트 수는 원래 자리 그대로 두고 종목만 바꾼다. 교체 종목의 기록은
 // 그 종목의 고정 ID(db:<id> 또는 custom:<uuid>)로 연결되며, DB에 없는
 // 종목은 muscles가 빈 배열이라 피로도에서 제외된다 (원래 비율 미상속).
-export const exercisesOfPlan = (routine, planArg) => [
-  ...routine.exercises
-    .map((e) => {
-      const rep = planArg?.replace?.[routine.day]?.[e.name];
-      return { ...e, key: e.name, id: rep?.id || null,
-        ...(rep ? { name: rep.name, target: rep.target || e.target,
-          muscles: rep.muscles || [], replacedFrom: e.name } : {}),
-        sets: planArg?.sets?.[routine.day]?.[e.name] ?? e.sets };
-    })
-    .filter((e) => e.sets > 0),
-  ...((planArg?.extra?.[routine.day] || []).map((e) =>
-    ({ ...e, custom: true, key: e.name, id: e.id || null }))),
-];
+export const exercisesOfPlan = (routine, planArg) => {
+  const targetOf = (key, fallback) => {
+    const v = planArg?.targets?.[routine.day]?.[key];
+    return v === undefined ? fallback : v; // 빈 문자열도 목표 없음으로 유지
+  };
+  return [
+    ...(planArg?.blank ? [] : routine.exercises)
+      .map((e) => {
+        const rep = planArg?.replace?.[routine.day]?.[e.name];
+        return { ...e, key: e.name, id: rep?.id || null,
+          ...(rep ? { name: rep.name, target: rep.target ?? e.target,
+            muscles: rep.muscles || [], replacedFrom: e.name } : {}),
+          target: targetOf(e.name, rep ? (rep.target ?? e.target) : e.target),
+          sets: planArg?.sets?.[routine.day]?.[e.name] ?? e.sets };
+      })
+      .filter((e) => e.sets > 0),
+    ...((planArg?.extra?.[routine.day] || []).map((e) =>
+      ({ ...e, custom: true, key: e.name, id: e.id || null,
+        target: targetOf(e.name, e.target ?? "") }))),
+  ];
+};
 // 종목 고정 ID 확정: 저장된 ID > DB ID > (추가·교체 종목은 custom:<이름> 레거시,
 // 루틴 기본 종목은 routine:<이름>). 기록 조회·저장은 이 ID 기준이다.
 const exerciseIdOf = (exercise) => exercise.id
@@ -785,32 +825,153 @@ function overviewHtml() {
   </div>`;
 }
 
-function settingsHtml() {
-  const restDows = workoutRestDows(plan);
+function settingsHtml(planArg = plan, routineId = plan.activeRoutineId) {
+  const restDows = workoutRestDows(planArg);
   const dowOrder = [1, 2, 3, 4, 5, 6, 0]; // 월~일
   const chips = dowOrder.map((dow) => {
     const on = restDows.includes(dow);
     const full = !on && restDows.length >= MAX_WORKOUT_REST_DAYS;
     return `<button type="button" class="filter-chip ${on ? "active" : ""}"
-      data-workout-rest="${dow}" aria-pressed="${on}" ${full ? 'aria-disabled="true"' : ""}
+      data-workout-rest="${dow}" data-routine-id="${esc(routineId || "")}" aria-pressed="${on}" ${full ? 'aria-disabled="true"' : ""}
       title="${DOW[dow]}요일${full ? " (휴식일은 최대 4일까지 지정할 수 있습니다)" : ""}">${DOW[dow]}</button>`;
   }).join("")
     + `<button type="button" class="filter-chip workout-chip-danger ${restDows.length === 0 ? "active" : ""}"
-      data-workout-rest="none" aria-pressed="${restDows.length === 0}">휴식 없음</button>`;
+      data-workout-rest="none" data-routine-id="${esc(routineId || "")}" aria-pressed="${restDows.length === 0}">휴식 없음</button>`;
   return `<div class="card workout-settings">
     <div class="workout-settings-line">
       <h3 class="card-title workout-settings-title">루틴 설정</h3>
       <span class="workout-setting-label">휴식일 (최대 4일)</span>
       <div class="workout-chips">${chips}</div>
       <div class="workout-shift">
-        <button type="button" class="btn" data-workout-shift="-1">← 당기기</button>
-        <button type="button" class="btn" data-workout-shift="1">밀기 →</button>
+        <button type="button" class="btn" data-workout-shift="-1" data-routine-id="${esc(routineId || "")}">← 당기기</button>
+        <button type="button" class="btn" data-workout-shift="1" data-routine-id="${esc(routineId || "")}">밀기 →</button>
       </div>
     </div>
     <p class="card-desc workout-setting-note">${restDows.length === 0
       ? "휴식이 없습니다. DAY 1부터 DAY 6까지 순서대로 계속 반복됩니다."
-      : `지금은 ${restDaysLabel(plan)}이 휴식입니다. 요일을 눌러 휴식일을 최대 4일까지 추가하거나 해제할 수 있습니다.`}</p>
+      : `지금은 ${restDaysLabel(planArg)}이 휴식입니다. 요일을 눌러 휴식일을 최대 4일까지 추가하거나 해제할 수 있습니다.`}</p>
   </div>`;
+}
+
+// 홈 기록 폼과 루틴 수정 폼이 같은 종목 카드를 쓴다. 홈은 세트별
+// 무게·횟수·실패·완료를 기록하고(횟수 없는 세트는 기록하지 않음),
+// 루틴 수정은 같은 카드에서 종목·세트 수·목표 횟수를 고치며
+// 목표 횟수가 비어 있어도, 종목이 없어도 그대로 자동 저장된다.
+function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = false }) {
+  const isToday = selectedDate === todayIso();
+  const exercises = exercisesOfPlan(day, planArg);
+  const totalSets = exercises.reduce((sum, e) => sum + e.sets, 0);
+  const stats = mode === "home" ? dayStats(selectedDate) : { done: 0, total: totalSets };
+  const dayLogs = logs.filter((l) => l.date === selectedDate);
+  const byKey = new Map(dayLogs.map((l) => [logKey(l.date, logExerciseId(l), l.set_no), l]));
+  const byName = new Map(dayLogs.map((l) => [logKey(l.date, l.exercise, l.set_no), l]));
+  const getLog = (eid, name, setNo) =>
+    byKey.get(logKey(selectedDate, eid, setNo)) || byName.get(logKey(selectedDate, name, setNo));
+  loadExerciseCols();
+  const flameIcon = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c1 3-2 4.5-2 7a2 2 0 0 0 4 0c0-1-.5-1.8-1-2.5 2 1.2 3.5 3.2 3.5 5.5A4.5 4.5 0 0 1 12 17.5 4.5 4.5 0 0 1 7.5 13C7.5 9 11 7 12 3z"/></svg>`;
+  const checkIcon = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7"/></svg>`;
+  const muscleBar = (muscles) => {
+    if (!muscles.length) return "";
+    const sorted = [...muscles].sort((a, b) => b[1] - a[1]);
+    const shown = muscleDetailOpen ? sorted : sorted.slice(0, 2);
+    const rest = sorted.length - shown.length;
+    return `<div class="workout-muscle">
+      <div class="workout-muscle-bar" aria-hidden="true">${sorted.map(([, pct], i) =>
+        `<span style="flex:${pct};background:${colorOf(i)}"></span>`).join("")}</div>
+      <div class="workout-muscle-legend">${shown.map(([part, pct], i) =>
+        `<span class="workout-muscle-item"><span class="workout-muscle-dot" style="background:${colorOf(i)}"></span>${esc(part)} <strong>${pct}%</strong></span>`).join("")}
+        ${rest > 0 ? `<button type="button" class="workout-muscle-more" data-workout-muscle-detail
+          aria-label="자극 상세 펼치기">+${rest}</button>` : ""}</div>
+    </div>`;
+  };
+  const headTitle = mode === "routine" ? `DAY ${day.day} 루틴 수정`
+    : isToday ? "오늘의 루틴" : `${fmtDate(selectedDate)} 루틴`;
+  const routineHead = `<div class="workout-routine-head">
+    <div class="workout-routine-title"><h2>${esc(headTitle)} <span aria-hidden="true">·</span> ${esc(day.title)}</h2>
+      <span class="workout-routine-done">${mode === "routine"
+        ? `종목 ${exercises.length}개 · 총 ${totalSets}세트`
+        : `완료 ${stats.done} / ${stats.total} 세트`}</span></div>
+    <div class="workout-routine-controls">
+      <button type="button" class="btn" data-workout-muscle-detail aria-expanded="${muscleDetailOpen}">
+        자극 상세 ${muscleDetailOpen ? "접기" : "펼치기"}</button>
+      <span class="workout-cols-toggle">${segTabs([{ id: 4, label: "4열 보기" }, { id: 2, label: "2열 보기" }], exerciseCols,
+        { dataAttr: "workout-cols", label: "종목 카드 열 수" })}</span>
+    </div>
+  </div>`;
+  const addButton = readOnly ? "" : `<div class="stack"><button type="button" class="btn workout-add-exercise"
+      data-workout-add-exercise data-day="${day.day}" data-routine-id="${esc(routineId || "")}">+ DAY ${day.day}에 종목 추가</button></div>`;
+  if (!exercises.length) {
+    return `${routineHead}<div class="card stack"><div class="workout-rest">
+      <p class="workout-rest-title">DAY ${day.day}에 종목이 없습니다.</p>
+      <p class="card-desc">종목이 없어도 루틴은 그대로 저장됩니다. 필요하면 아래에서 종목을 추가해 주세요.</p>
+    </div></div>${addButton}`;
+  }
+  const cards = exercises.map((exercise) => {
+    const { name, sets, target } = exercise;
+    const eid = exerciseIdOf(exercise);
+    const muscles = exerciseMuscles(name, planArg, targetMuscles, eid);
+    const doneCount = mode === "home" ? Array.from({ length: sets }, (_, i) =>
+      getLog(eid, name, i + 1)?.done).filter(Boolean).length : 0;
+    const prev = mode === "home" ? prevSummary(exercise, selectedDate) : "";
+    const targetInput = (setNo) => `<label class="workout-field"><span class="sr-only">목표 횟수</span>
+      <input type="text" inputmode="numeric" maxlength="20" placeholder="목표 횟수 없음"
+        data-routine-target data-day="${day.day}" data-routine-id="${esc(routineId || "")}"
+        data-exercise-key="${esc(exercise.key || name)}" value="${esc(target ?? "")}"
+        aria-label="${esc(name)} ${setNo}세트 목표 횟수"></label><span class="workout-target-unit">회</span>`;
+    const rows = mode === "routine"
+      ? (sets > 0 ? Array.from({ length: sets }, (_, i) =>
+          `<div class="workout-set workout-set-routine" data-exercise="${esc(name)}" data-set="${i + 1}">
+            <span class="workout-set-no">${i + 1}</span>${targetInput(i + 1)}</div>`).join("")
+        : `<div class="workout-set workout-set-routine" data-exercise="${esc(name)}" data-set="0">
+            <span class="workout-set-no">-</span>${targetInput(0)}</div>`)
+      : Array.from({ length: sets }, (_, i) => {
+        const setNo = i + 1;
+        const l = getLog(eid, name, setNo) || {};
+        return `<div class="workout-set ${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}">
+          <span class="workout-set-no">${setNo}</span>
+          <label class="workout-field"><span class="sr-only">무게(kg)</span>
+            <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="kg"
+              data-field="weight" value="${l.weight ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 무게(kg)"></label>
+          <label class="workout-field"><span class="sr-only">횟수</span>
+            <input type="number" inputmode="numeric" min="1" step="1" placeholder="회"
+              data-field="reps" value="${l.reps ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 횟수"></label>
+          <label class="workout-check workout-failure-check ${l.to_failure ? "active" : ""}" title="실패지점">
+            <input type="checkbox" data-field="to_failure" ${l.to_failure ? "checked" : ""} ${readOnly ? "disabled" : ""}
+              aria-label="${esc(name)} ${setNo}세트 실패지점">${flameIcon}</label>
+          <label class="workout-check workout-done-check ${l.done ? "active" : ""}" title="완료">
+            <input type="checkbox" data-field="done" ${l.done ? "checked" : ""} ${readOnly ? "disabled" : ""}
+              aria-label="${esc(name)} ${setNo}세트 완료">${checkIcon}</label>
+        </div>`;
+      }).join("");
+    return `<div class="card workout-ex-card"><div class="workout-ex-head">
+        <div class="workout-ex-main">
+          <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}${exercise.replacedFrom ? ` <span class="workout-custom-badge">교체 · 원래 ${esc(exercise.replacedFrom)}</span>` : ""}</h3>
+          <p class="workout-ex-target">${sets}세트${target ? ` × ${esc(target)}회` : " · 목표 횟수 없음"}</p>
+          ${prev ? `<p class="workout-ex-meta workout-ex-prev">${esc(prev)}</p>` : ""}
+        </div>
+        <span class="workout-ex-actions"><span class="workout-ex-count">${mode === "routine" ? `${sets}세트` : `${doneCount}/${sets}`}</span>
+        <button type="button" class="workout-ex-replace" ${readOnly ? "disabled" : ""}
+          data-workout-replace-exercise="${esc(exercise.key || name)}" data-day="${day.day}"
+          data-routine-id="${esc(routineId || "")}">교체</button>
+        ${exercise.custom ? `<button type="button" class="workout-ex-replace workout-ex-delete" ${readOnly ? "disabled" : ""}
+          data-workout-delete-exercise="${esc(name)}" data-day="${day.day}"
+          data-routine-id="${esc(routineId || "")}">삭제</button>` : ""}</span>
+      </div>
+      ${muscleBar(muscles)}
+      ${mode === "routine"
+        ? `<div class="workout-set-head workout-set-head-routine" aria-hidden="true"><span>세트</span><span>목표 횟수</span><span></span></div>`
+        : `<div class="workout-set-head" aria-hidden="true"><span>세트</span><span>무게(kg)</span><span>횟수</span><span>실패</span><span>완료</span></div>`}
+      <div class="workout-sets">${rows}</div>
+      <div class="workout-ex-foot">
+        <button type="button" data-workout-set-delta="-1" data-exercise="${esc(name)}" data-day="${day.day}"
+          data-routine-id="${esc(routineId || "")}" ${readOnly || sets === 0 ? "disabled" : ""}
+          aria-label="${esc(name)} 세트 삭제${sets === 1 ? " (종목 삭제)" : ""}">− 세트 삭제</button>
+        <button type="button" data-workout-set-delta="1" data-exercise="${esc(name)}" data-day="${day.day}"
+          data-routine-id="${esc(routineId || "")}"
+          aria-label="${esc(name)} 세트 추가" ${readOnly || sets >= 10 ? "disabled" : ""}>+ 세트 추가</button>
+      </div></div>`;
+  }).join("");
+  return `${routineHead}${readOnly ? `<p class="card-desc workout-readonly-note">다른 요일은 보기만 할 수 있습니다. 기록은 오늘만 저장됩니다.</p>` : ""}<div class="workout-exercises cols-${exerciseCols}">${cards}</div>${addButton}`;
 }
 
 
@@ -889,45 +1050,66 @@ function routineWeekHtml(routinePlan, monday) {
 }
 function routineTabHtml(monday) {
   const n = normalizeWorkoutPlan(plan);
+  if (!n.routines.length) {
+    return `<div class="card stack">
+      <div class="workout-ex-head"><div class="workout-ex-main">
+        <h3 class="card-title">루틴</h3>
+        <p class="card-desc">루틴이 없습니다. 빈 루틴으로 새로 만들거나 기본 루틴으로 시작할 수 있습니다.</p>
+      </div>
+      <span class="workout-routine-add-actions">
+        <button type="button" class="btn" data-workout-routine-add-empty>+ 빈 루틴 추가</button>
+        <button type="button" class="btn" data-workout-routine-add-default>+ 기본 루틴 추가</button>
+      </span></div>
+      ${emptyState("아직 루틴이 없습니다.")}
+    </div>`;
+  }
+  const editing = n.routines.find((r) => r.id === editingRoutineId)
+    || n.routines.find((r) => r.id === n.activeRoutineId) || n.routines[0];
+  editingRoutineId = editing.id;
   const list = n.routines.map((r) => {
     const active = r.id === n.activeRoutineId;
     const exCount = WORKOUT_DAYS.reduce((sum, d) => sum + exercisesOfPlan(d, r).length, 0);
     const setCount = WORKOUT_DAYS.reduce((sum, d) =>
       sum + exercisesOfPlan(d, r).reduce((a, e) => a + e.sets, 0), 0);
-    return `<div class="workout-routine-row ${active ? "active" : ""}">
+    return `<div class="workout-routine-row ${active ? "active" : ""} ${r.id === editing.id ? "editing" : ""}">
       <div class="workout-ex-main">
-        <h3 class="card-title">${esc(r.name)}${active ? ` <span class="workout-custom-badge">현재 루틴</span>` : ""}</h3>
+        <h3 class="card-title">${esc(r.name)}${active ? ` <span class="workout-custom-badge">현재 루틴</span>` : ""}${r.blank && exCount === 0 ? ` <span class="workout-custom-badge">빈 루틴</span>` : ""}</h3>
         <p class="card-desc">${workoutRestDows(r).length === 0 ? "휴식 없음" : `${restDaysLabel(r)} 휴식`} · 종목 ${exCount}개 · 주 ${setCount}세트</p>
       </div>
       <span class="workout-ex-actions">
         ${active ? "" : `<button type="button" class="btn" data-workout-routine-use="${esc(r.id)}">이 루틴 사용</button>`}
+        <button type="button" class="btn" data-workout-routine-edit="${esc(r.id)}">수정</button>
+        <button type="button" class="btn" data-workout-routine-copy="${esc(r.id)}">복사</button>
         <button type="button" class="btn" data-workout-routine-rename="${esc(r.id)}">이름 변경</button>
-        ${n.routines.length > 1 ? `<button type="button" class="btn btn-danger" data-workout-routine-delete="${esc(r.id)}">삭제</button>` : ""}
+        <button type="button" class="btn btn-danger" data-workout-routine-delete="${esc(r.id)}">삭제</button>
       </span>
     </div>`;
   }).join("");
-  const days = WORKOUT_DAYS.map((d) => `<div class="workout-routine-day">
-      <h4 class="workout-routine-day-title">DAY ${d.day} ${esc(d.title)}</h4>
-      <p class="card-desc">${exercisesOfPlan(d, n).map((e) =>
-        `${esc(e.name)} ${e.sets}세트×${esc(e.target)}회`).join(" · ") || "종목 없음"}</p>
-    </div>`).join("");
+  const daySeg = segTabs(WORKOUT_DAYS.map((d) => ({ id: d.day, label: `DAY ${d.day}` })),
+    editingDay, { dataAttr: "routine-edit-day", label: "수정할 DAY" });
   return `<div class="card stack">
       <div class="workout-ex-head"><div class="workout-ex-main">
         <h3 class="card-title">루틴</h3>
-        <p class="card-desc">루틴은 일주일 사이클 하나입니다. 홈에서 휴식일·순서·종목·세트 수를 바꾸면 현재 루틴에 즉시 자동 저장됩니다.</p>
+        <p class="card-desc">루틴은 일주일 사이클 하나입니다. 복사하거나 빈 루틴으로 새로 만들 수 있고, 아래 수정 폼에서 고치는 대로 즉시 자동 저장됩니다.</p>
       </div>
-      <button type="button" class="btn" data-workout-routine-add>+ 루틴 추가</button></div>
+      <span class="workout-routine-add-actions">
+        <button type="button" class="btn" data-workout-routine-add-copy>+ 복사해서 추가</button>
+        <button type="button" class="btn" data-workout-routine-add-empty>+ 빈 루틴 추가</button>
+      </span></div>
       <div class="workout-routine-list">${list}</div>
     </div>
-    <div class="card stack">
+    <div class="card stack workout-routine-edit">
       <div class="workout-ex-head"><div class="workout-ex-main">
-        <h3 class="card-title">현재 루틴</h3>
-        <p class="card-desc">이름을 바꾸면 바로 저장됩니다.</p>
+        <h3 class="card-title">루틴 수정 · ${esc(editing.name)}</h3>
+        <p class="card-desc">홈과 같은 종목 카드로 수정합니다. 종목 추가·교체·삭제, 세트 수, 목표 횟수, 휴식일을 고치면 즉시 자동 저장됩니다. 목표 횟수를 비워도, 종목이 없어도 그대로 저장됩니다.</p>
       </div></div>
       <label class="field"><span>루틴 이름</span>
-        <input type="text" maxlength="40" data-workout-routine-name value="${esc(n.name)}"></label>
-      ${routineWeekHtml(n, monday)}
-      <div class="workout-routine-days">${days}</div>
+        <input type="text" maxlength="40" data-workout-routine-name data-routine-id="${esc(editing.id)}" value="${esc(editing.name)}"></label>
+      ${settingsHtml(editing, editing.id)}
+      ${routineWeekHtml(editing, monday)}
+      <div class="workout-routine-day-seg">${daySeg}</div>
+      ${exerciseCardsHtml({ day: WORKOUT_DAYS[editingDay - 1], planArg: editing,
+        routineId: editing.id, mode: "routine" })}
     </div>`;
 }
 
@@ -959,9 +1141,11 @@ function draw(el, monday) {
   </div>`;
 
   const tab = workoutTab();
+  const hasRoutine = normalizeWorkoutPlan(plan).routines.length > 0;
   const head = pageHead("운동", tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
     : tab === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
     : tab === "routine" ? "일주일 사이클 루틴을 관리합니다."
+    : !hasRoutine ? "루틴이 없습니다. 빈 루틴이나 기본 루틴으로 시작할 수 있습니다."
     : restDows.length === 0
     ? "휴식 없이 DAY 1부터 DAY 6까지 순서대로 진행합니다."
     : `${restDaysLabel(plan)}은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`,
@@ -986,100 +1170,31 @@ function draw(el, monday) {
   </div>`;
 
   let body;
-  if (!routine) {
+  if (!hasRoutine) {
+    body = `<div class="card stack"><div class="workout-rest">
+      <p class="workout-rest-title">루틴이 없습니다.</p>
+      <p class="card-desc">빈 루틴으로 새로 만들거나 기본 루틴으로 시작할 수 있습니다. 운동 기록은 그대로 남아 있습니다.</p>
+      <span class="workout-routine-add-actions">
+        <button type="button" class="btn" data-workout-routine-add-empty>+ 빈 루틴 추가</button>
+        <button type="button" class="btn" data-workout-routine-add-default>+ 기본 루틴 추가</button>
+      </span>
+    </div></div>`;
+  } else if (!routine) {
     body = `<div class="card stack"><div class="workout-rest">
       <p class="workout-rest-title">${isToday ? "오늘은" : `${fmtDate(selectedDate)}은`} 쉬는 날입니다.</p>
       <p class="card-desc">${restDaysLabel(plan)}은 휴식입니다. 다른 요일은 보기만 할 수 있고, 기록은 오늘만 저장됩니다.</p>
     </div></div>`;
   } else {
-    const dayLogs = logs.filter((l) => l.date === selectedDate);
-    const byKey = new Map(dayLogs.map((l) => [logKey(l.date, logExerciseId(l), l.set_no), l]));
-    // 타깃 DB 조회 실패 등으로 ID를 확정 못 한 경우의 이름 폴백
-    const byName = new Map(dayLogs.map((l) => [logKey(l.date, l.exercise, l.set_no), l]));
-    const getLog = (eid, name, setNo) =>
-      byKey.get(logKey(selectedDate, eid, setNo)) || byName.get(logKey(selectedDate, name, setNo));
-    loadExerciseCols();
-    const flameIcon = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c1 3-2 4.5-2 7a2 2 0 0 0 4 0c0-1-.5-1.8-1-2.5 2 1.2 3.5 3.2 3.5 5.5A4.5 4.5 0 0 1 12 17.5 4.5 4.5 0 0 1 7.5 13C7.5 9 11 7 12 3z"/></svg>`;
-    const checkIcon = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7"/></svg>`;
-    const muscleBar = (muscles) => {
-      if (!muscles.length) return "";
-      const sorted = [...muscles].sort((a, b) => b[1] - a[1]);
-      const shown = muscleDetailOpen ? sorted : sorted.slice(0, 2);
-      const rest = sorted.length - shown.length;
-      return `<div class="workout-muscle">
-        <div class="workout-muscle-bar" aria-hidden="true">${sorted.map(([, pct], i) =>
-          `<span style="flex:${pct};background:${colorOf(i)}"></span>`).join("")}</div>
-        <div class="workout-muscle-legend">${shown.map(([part, pct], i) =>
-          `<span class="workout-muscle-item"><span class="workout-muscle-dot" style="background:${colorOf(i)}"></span>${esc(part)} <strong>${pct}%</strong></span>`).join("")}
-          ${rest > 0 ? `<button type="button" class="workout-muscle-more" data-workout-muscle-detail
-            aria-label="자극 상세 펼치기">+${rest}</button>` : ""}</div>
-      </div>`;
-    };
-    const routineHead = `<div class="workout-routine-head">
-      <div class="workout-routine-title"><h2>${isToday ? "오늘의 루틴" : `${fmtDate(selectedDate)} 루틴`} <span aria-hidden="true">·</span> ${esc(routine.title)}</h2>
-        <span class="workout-routine-done">완료 ${stats.done} / ${stats.total} 세트</span></div>
-      <div class="workout-routine-controls">
-        <button type="button" class="btn" data-workout-muscle-detail aria-expanded="${muscleDetailOpen}">
-          자극 상세 ${muscleDetailOpen ? "접기" : "펼치기"}</button>
-        <span class="workout-cols-toggle">${segTabs([{ id: 4, label: "4열 보기" }, { id: 2, label: "2열 보기" }], exerciseCols,
-          { dataAttr: "workout-cols", label: "종목 카드 열 수" })}</span>
-      </div>
-    </div>`;
-    body = `${routineHead}${readOnly ? `<p class="card-desc workout-readonly-note">다른 요일은 보기만 할 수 있습니다. 기록은 오늘만 저장됩니다.</p>` : ""}<div class="workout-exercises cols-${exerciseCols}">${exercisesOf(routine).map((exercise) => {
-      const { name, sets, target } = exercise;
-      const eid = exerciseIdOf(exercise);
-      const muscles = exerciseMuscles(name, plan, targetMuscles, eid);
-      const doneCount = Array.from({ length: sets }, (_, i) =>
-        getLog(eid, name, i + 1)?.done).filter(Boolean).length;
-      const prev = prevSummary(exercise, selectedDate);
-      const rows = Array.from({ length: sets }, (_, i) => {
-        const setNo = i + 1;
-        const l = getLog(eid, name, setNo) || {};
-        return `<div class="workout-set ${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}">
-          <span class="workout-set-no">${setNo}</span>
-          <label class="workout-field"><span class="sr-only">무게(kg)</span>
-            <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="kg"
-              data-field="weight" value="${l.weight ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 무게(kg)"></label>
-          <label class="workout-field"><span class="sr-only">횟수</span>
-            <input type="number" inputmode="numeric" min="1" step="1" placeholder="회"
-              data-field="reps" value="${l.reps ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 횟수"></label>
-          <label class="workout-check workout-failure-check ${l.to_failure ? "active" : ""}" title="실패지점">
-            <input type="checkbox" data-field="to_failure" ${l.to_failure ? "checked" : ""} ${readOnly ? "disabled" : ""}
-              aria-label="${esc(name)} ${setNo}세트 실패지점">${flameIcon}</label>
-          <label class="workout-check workout-done-check ${l.done ? "active" : ""}" title="완료">
-            <input type="checkbox" data-field="done" ${l.done ? "checked" : ""} ${readOnly ? "disabled" : ""}
-              aria-label="${esc(name)} ${setNo}세트 완료">${checkIcon}</label>
-        </div>`;
-      }).join("");
-      return `<div class="card workout-ex-card"><div class="workout-ex-head">
-          <div class="workout-ex-main">
-            <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}${exercise.replacedFrom ? ` <span class="workout-custom-badge">교체 · 원래 ${esc(exercise.replacedFrom)}</span>` : ""}</h3>
-            <p class="workout-ex-target">${sets}세트 × ${esc(target)}회</p>
-            ${prev ? `<p class="workout-ex-meta workout-ex-prev">${esc(prev)}</p>` : ""}
-          </div>
-          <span class="workout-ex-actions"><span class="workout-ex-count">${doneCount}/${sets}</span>
-          <button type="button" class="workout-ex-replace" ${readOnly ? "disabled" : ""}
-            data-workout-replace-exercise="${esc(exercise.key || name)}">교체</button>
-          ${exercise.custom ? `<button type="button" class="workout-ex-replace workout-ex-delete" ${readOnly ? "disabled" : ""}
-            data-workout-delete-exercise="${esc(name)}">삭제</button>` : ""}</span>
-        </div>
-        ${muscleBar(muscles)}
-        <div class="workout-set-head" aria-hidden="true"><span>세트</span><span>무게(kg)</span><span>횟수</span><span>실패</span><span>완료</span></div>
-        <div class="workout-sets">${rows}</div>
-        <div class="workout-ex-foot">
-          <button type="button" data-workout-set-delta="-1" data-exercise="${esc(name)}" ${readOnly ? "disabled" : ""}
-            aria-label="${esc(name)} 세트 삭제${sets === 1 ? " (종목 삭제)" : ""}">− 세트 삭제</button>
-          <button type="button" data-workout-set-delta="1" data-exercise="${esc(name)}"
-            aria-label="${esc(name)} 세트 추가" ${readOnly || sets >= 10 ? "disabled" : ""}>+ 세트 추가</button>
-        </div></div>`;
-    }).join("")}</div>`
-    + (readOnly ? "" : `<div class="stack"><button type="button" class="btn workout-add-exercise"
-        data-workout-add-exercise>+ DAY ${routine.day}에 종목 추가</button></div>`);
+    body = exerciseCardsHtml({ day: routine, planArg: plan,
+      routineId: normalizeWorkoutPlan(plan).activeRoutineId, mode: "home", readOnly });
   }
 
   el.innerHTML = tab === "home"
-    ? `${head}${overviewHtml()}${settingsHtml()}${weekStrip}${summary}${fatigueHtml()}
-      <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`
+    ? (hasRoutine
+      ? `${head}${overviewHtml()}${settingsHtml()}${weekStrip}${summary}${fatigueHtml()}
+        <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`
+      : `${head}${overviewHtml()}
+        <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`)
     : `${head}<p class="workout-save-state" data-workout-state aria-live="polite"></p>${
       tab === "exercises" ? exercisesTabHtml()
       : tab === "history" ? historyTabHtml() : routineTabHtml(monday)}`;
@@ -1192,58 +1307,132 @@ function bind(el, monday) {
     input?.focus({ preventScroll: true });
     input?.setSelectionRange(pos, pos);
   });
-  // 루틴: 추가(현재 패턴 복사)·전환·이름 변경·삭제. 전부 즉시 자동 저장.
-  el.querySelector("[data-workout-routine-add]")?.addEventListener("click", async () => {
-    const name = await showPrompt("새 루틴 이름", "");
-    if (!name?.trim()) return;
+  // 루틴: 복사/빈 루틴 추가·수정 폼·전환·이름 변경·삭제. 전부 즉시 자동 저장.
+  const routineContext = (btn) => {
     const n = normalizeWorkoutPlan(plan);
-    const { routines, activeRoutineId, name: _n, ...fields } = n;
+    const routineId = btn?.dataset.routineId || n.activeRoutineId;
+    const target = n.routines.find((r) => r.id === routineId) || null;
+    const day = WORKOUT_DAYS[(Number(btn?.dataset.day) || editingDay) - 1] || WORKOUT_DAYS[0];
+    return { n, routineId, target, day,
+      exercises: target ? exercisesOfPlan(day, target) : [] };
+  };
+  const updateRoutine = (routineId, patch, message) =>
+    savePlan(el, monday, workoutPlanWithRoutine(plan, routineId, patch), message);
+  const cloneRoutineFields = (r) => {
+    const { id: _id, name: _name, ...fields } = r;
+    return JSON.parse(JSON.stringify(fields));
+  };
+  const addRoutine = async ({ fields, defaultName, message }) => {
+    const input = await showPrompt("새 루틴 이름", defaultName);
+    if (input == null) return;
+    const name = (input.trim() || defaultName).slice(0, 40);
+    const n = normalizeWorkoutPlan(plan);
     const id = `routine-${crypto.randomUUID()}`;
-    await savePlan(el, monday, { ...fields, name: name.trim().slice(0, 40),
-      activeRoutineId: id,
-      routines: [...routines, { id, name: name.trim().slice(0, 40), ...fields }] },
-      `“${name.trim()}” 루틴을 추가했습니다. 현재 패턴을 복사했습니다.`);
+    editingRoutineId = id; editingDay = 1;
+    await savePlan(el, monday, { ...n, ...fields, name, activeRoutineId: id,
+      routines: [...n.routines, { id, name, ...fields }] }, message(name));
+  };
+  const copyRoutine = (source) => addRoutine({
+    fields: cloneRoutineFields(source),
+    defaultName: `${source.name} 복사`.slice(0, 40),
+    message: (name) => `“${name}” 루틴을 복사해서 추가했습니다. 아래 수정 폼에서 바로 고칠 수 있습니다.`,
   });
-  el.querySelectorAll("[data-workout-routine-use]").forEach((b) =>
-    b.addEventListener("click", () => {
+  el.querySelector("[data-workout-routine-add-copy]")?.addEventListener("click", () => {
+    const n = normalizeWorkoutPlan(plan);
+    const source = n.routines.find((r) => r.id === n.activeRoutineId);
+    if (source) copyRoutine(source);
+  });
+  el.querySelectorAll("[data-workout-routine-copy]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const source = normalizeWorkoutPlan(plan).routines
+        .find((r) => r.id === btn.dataset.workoutRoutineCopy);
+      if (source) copyRoutine(source);
+    }));
+  el.querySelectorAll("[data-workout-routine-add-empty]").forEach((btn) =>
+    btn.addEventListener("click", () => addRoutine({
+      fields: emptyWorkoutRoutineFields(), defaultName: "새 루틴",
+      message: (name) => `“${name}” 빈 루틴을 추가했습니다. 종목이 없어도 그대로 저장됩니다.`,
+    })));
+  el.querySelectorAll("[data-workout-routine-add-default]").forEach((btn) =>
+    btn.addEventListener("click", () => addRoutine({
+      fields: { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {}, targets: {} },
+      defaultName: "푸시풀하체",
+      message: (name) => `“${name}” 기본 루틴을 추가했습니다.`,
+    })));
+  el.querySelectorAll("[data-workout-routine-edit]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      editingRoutineId = btn.dataset.workoutRoutineEdit;
+      draw(el, monday);
+      el.querySelector(".workout-routine-edit")?.scrollIntoView({ block: "start" });
+    }));
+  el.querySelectorAll("[data-routine-edit-day]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      editingDay = Number(btn.dataset.routineEditDay) || 1;
+      draw(el, monday);
+    }));
+  el.querySelectorAll("[data-workout-routine-use]").forEach((btn) =>
+    btn.addEventListener("click", () => {
       const n = normalizeWorkoutPlan(plan);
-      const target = n.routines.find((r) => r.id === b.dataset.workoutRoutineUse);
+      const target = n.routines.find((r) => r.id === btn.dataset.workoutRoutineUse);
       if (!target) return;
-      savePlan(el, monday, { ...target, activeRoutineId: target.id, routines: n.routines },
+      editingRoutineId = target.id;
+      savePlan(el, monday, { ...n, ...cloneRoutineFields(target), name: target.name,
+        activeRoutineId: target.id, routines: n.routines },
         `“${target.name}” 루틴으로 바꿨습니다.`);
     }));
-  el.querySelectorAll("[data-workout-routine-rename]").forEach((b) =>
-    b.addEventListener("click", async () => {
-      const n = normalizeWorkoutPlan(plan);
-      const target = n.routines.find((r) => r.id === b.dataset.workoutRoutineRename);
+  el.querySelectorAll("[data-workout-routine-rename]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const target = normalizeWorkoutPlan(plan).routines
+        .find((r) => r.id === btn.dataset.workoutRoutineRename);
       if (!target) return;
       const name = await showPrompt("루틴 이름", target.name);
       if (!name?.trim() || name.trim() === target.name) return;
-      const routines = n.routines.map((r) =>
-        r.id === target.id ? { ...r, name: name.trim().slice(0, 40) } : r);
-      savePlan(el, monday, { ...n, routines,
-        name: target.id === n.activeRoutineId ? name.trim().slice(0, 40) : n.name },
-        "루틴 이름을 바꿨습니다.");
+      updateRoutine(target.id, { name: name.trim().slice(0, 40) }, "루틴 이름을 바꿨습니다.");
     }));
-  el.querySelectorAll("[data-workout-routine-delete]").forEach((b) =>
-    b.addEventListener("click", async () => {
+  el.querySelectorAll("[data-workout-routine-delete]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
       const n = normalizeWorkoutPlan(plan);
-      const target = n.routines.find((r) => r.id === b.dataset.workoutRoutineDelete);
-      if (!target || n.routines.length <= 1) return;
-      const ok = await showConfirm(`“${target.name}” 루틴을 삭제할까요? 운동 기록은 그대로 남습니다.`);
+      const target = n.routines.find((r) => r.id === btn.dataset.workoutRoutineDelete);
+      if (!target) return;
+      const last = n.routines.length === 1;
+      const ok = await showConfirm(last
+        ? `마지막 루틴입니다. “${target.name}” 루틴을 삭제하면 루틴이 없어집니다. 그래도 삭제할까요? 운동 기록은 그대로 남습니다.`
+        : `“${target.name}” 루틴을 삭제할까요? 운동 기록은 그대로 남습니다.`);
       if (!ok) return;
       const routines = n.routines.filter((r) => r.id !== target.id);
-      const next = target.id === n.activeRoutineId
-        ? { ...routines[0], activeRoutineId: routines[0].id, routines }
-        : { ...n, routines };
-      savePlan(el, monday, next, `“${target.name}” 루틴을 삭제했습니다.`);
+      if (!routines.length) {
+        editingRoutineId = null;
+        savePlan(el, monday, { ...n, name: "", activeRoutineId: null, routines: [] },
+          `마지막 루틴 “${target.name}”을(를) 삭제했습니다.`);
+        return;
+      }
+      const nextActive = target.id === n.activeRoutineId
+        ? routines[0] : routines.find((r) => r.id === n.activeRoutineId);
+      if (editingRoutineId === target.id) editingRoutineId = nextActive.id;
+      savePlan(el, monday, { ...n, ...cloneRoutineFields(nextActive),
+        name: nextActive.name, activeRoutineId: nextActive.id, routines },
+        `“${target.name}” 루틴을 삭제했습니다.`);
     }));
   el.querySelector("[data-workout-routine-name]")?.addEventListener("change", (e) => {
+    const routineId = e.target.dataset.routineId;
+    const target = normalizeWorkoutPlan(plan).routines.find((r) => r.id === routineId);
+    if (!target) return;
     const name = e.target.value.trim().slice(0, 40);
-    const n = normalizeWorkoutPlan(plan);
-    if (!name || name === n.name) { e.target.value = n.name; return; }
-    savePlan(el, monday, { ...n, name }, "루틴 이름을 바꿨습니다.");
+    if (!name || name === target.name) { e.target.value = target.name; return; }
+    updateRoutine(routineId, { name }, "루틴 이름을 바꿨습니다.");
   });
+  // 루틴 목표 횟수: 비워도 그대로 자동 저장된다 (기록의 횟수 없음과 다름).
+  el.querySelectorAll("[data-routine-target]").forEach((input) =>
+    input.addEventListener("change", () => {
+      const { target, day } = routineContext(input);
+      if (!target) return;
+      const key = input.dataset.exerciseKey;
+      const value = input.value.trim().slice(0, 20);
+      const targets = { ...(target.targets || {}) };
+      targets[day.day] = { ...(targets[day.day] || {}), [key]: value };
+      updateRoutine(target.id, { targets },
+        value ? "목표 횟수를 저장했습니다." : "목표 횟수를 비웠습니다. 루틴은 그대로 저장됩니다.");
+    }));
   // 신체도 호버/탭: 해당 근육을 다른 색으로 칠하고, 마우스(터치) 위치 옆에 작은 카드로 부위명을 띄운다.
   // 아래쪽에 글자로 표시하지 않는다.
   el.querySelectorAll(".workout-body-figure").forEach((figure) => {
@@ -1297,16 +1486,22 @@ function bind(el, monday) {
   });
   el.querySelectorAll("[data-workout-date]").forEach((b) =>
     b.addEventListener("click", () => { selectedDate = b.dataset.workoutDate; draw(el, mondayOf(selectedDate)); }));
-  // 휴식일 추가·해제 (최대 4일). 바꿔도 DAY 순서는 끊기지 않는다.
-  el.querySelectorAll("[data-workout-rest]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const value = b.dataset.workoutRest;
-      const current = workoutRestDows(plan);
+  // 휴식일 추가·해제 (최대 4일). 홈과 루틴 수정 폼이 함께 쓰며,
+  // 대상 루틴에만 저장되고 DAY 순서는 끊기지 않는다.
+  el.querySelectorAll("[data-workout-rest]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const { target } = routineContext(btn);
+      if (!target) return;
+      const value = btn.dataset.workoutRest;
+      const current = workoutRestDows(target);
+      const applyRest = (nextDows, message) => {
+        const next = workoutPlanWithRestDows(target, nextDows, selectedDate);
+        updateRoutine(target.id, { rest: next.rest, restDow: next.restDow,
+          restDows: next.restDows, offset: next.offset }, message);
+      };
       if (value === "none") {
         if (current.length === 0) return;
-        savePlan(el, monday,
-          workoutPlanWithRestDows(plan, [], selectedDate),
-          "휴식일을 모두 해제했습니다. DAY 순서는 그대로 이어집니다.");
+        applyRest([], "휴식일을 모두 해제했습니다. DAY 순서는 그대로 이어집니다.");
         return;
       }
       const targetDow = Number(value);
@@ -1316,50 +1511,49 @@ function bind(el, monday) {
         return;
       }
       const next = on ? current.filter((d) => d !== targetDow) : [...current, targetDow];
-      savePlan(el, monday,
-        workoutPlanWithRestDows(plan, next, selectedDate),
+      applyRest(next,
         on ? `${DOW[targetDow]}요일 휴식을 해제했습니다. DAY 순서는 그대로 이어집니다.`
           : `${DOW[targetDow]}요일을 휴식일로 추가했습니다. DAY 순서는 그대로 이어집니다.`);
     }));
 
   // 순서 밀기/당기기 (운동 순서는 유지, 할당만 하루 이동)
-  el.querySelectorAll("[data-workout-shift]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const delta = Number(b.dataset.workoutShift);
-      const base = normalizeWorkoutPlan(plan);
-      savePlan(el, monday,
-        { ...base, offset: (Number(base.offset) || 0) + delta },
+  el.querySelectorAll("[data-workout-shift]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const { target } = routineContext(btn);
+      if (!target) return;
+      const delta = Number(btn.dataset.workoutShift);
+      updateRoutine(target.id, { offset: (Number(target.offset) || 0) + delta },
         delta > 0 ? "휴식일은 그대로 두고 운동을 하루 밀었습니다."
           : "휴식일은 그대로 두고 운동을 하루 당겼습니다.");
     }));
 
   // 종목별 세트 수 줄이기/늘리기 (1세트에서 줄이면 종목 삭제)
-  el.querySelectorAll("[data-workout-set-delta]").forEach((b) =>
-    b.addEventListener("click", async () => {
-      const routine = routineOf(selectedDate);
-      if (!routine) return;
-      const name = b.dataset.exercise;
-      const delta = Number(b.dataset.workoutSetDelta);
-      const current = exercisesOf(routine).find((e) => e.name === name);
+  el.querySelectorAll("[data-workout-set-delta]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const { target, day, exercises } = routineContext(btn);
+      if (!target) return;
+      const name = btn.dataset.exercise;
+      const delta = Number(btn.dataset.workoutSetDelta);
+      const current = exercises.find((e) => e.name === name);
       if (!current) return;
       const nextSets = current.sets + delta;
-      if (nextSets > 10) return;
-      if (nextSets <= 0) {
-        const ok = await showConfirm(`“${name}” 종목을 DAY ${routine.day}에서 삭제할까요? 이미 기록한 세트 기록은 그대로 남습니다.`);
+      if (nextSets > 10 || nextSets < 0) return;
+      if (nextSets === 0) {
+        const ok = await showConfirm(`“${name}” 종목을 DAY ${day.day}에서 삭제할까요? 이미 기록한 세트 기록은 그대로 남습니다.`);
         if (!ok) return;
       }
       if (current.custom) {
-        const extra = { ...(plan.extra || {}) };
-        extra[routine.day] = (extra[routine.day] || [])
+        const extra = { ...(target.extra || {}) };
+        extra[day.day] = (extra[day.day] || [])
           .map((e) => e.name === name ? { ...e, sets: nextSets } : e)
           .filter((e) => e.sets > 0);
-        savePlan(el, monday, { ...plan, extra },
-          nextSets <= 0 ? `“${name}” 종목을 삭제했습니다.` : `“${name}”을 ${nextSets}세트로 바꿨습니다.`);
+        updateRoutine(target.id, { extra },
+          nextSets === 0 ? `“${name}” 종목을 삭제했습니다.` : `“${name}”을 ${nextSets}세트로 바꿨습니다.`);
       } else {
-        const sets = { ...(plan.sets || {}) };
-        sets[routine.day] = { ...(sets[routine.day] || {}), [current.key || name]: Math.max(0, nextSets) };
-        savePlan(el, monday, { ...plan, sets },
-          nextSets <= 0 ? `“${name}” 종목을 삭제했습니다.` : `“${name}”을 ${nextSets}세트로 바꿨습니다.`);
+        const sets = { ...(target.sets || {}) };
+        sets[day.day] = { ...(sets[day.day] || {}), [current.key || name]: nextSets };
+        updateRoutine(target.id, { sets },
+          nextSets === 0 ? `“${name}” 종목을 삭제했습니다.` : `“${name}”을 ${nextSets}세트로 바꿨습니다.`);
       }
     }));
 
@@ -1390,9 +1584,9 @@ function bind(el, monday) {
           <input id="wo-ex-name" type="text" maxlength="80" placeholder="예: 인클라인 덤벨 플라이" value="${esc(initialName)}"></label>
         <div class="field-row">
           ${showSets ? `<label class="field"><span>세트 수</span>
-            <input id="wo-ex-sets" type="number" inputmode="numeric" min="1" max="10" value="${initialSets}"></label>` : ""}
+            <input id="wo-ex-sets" type="number" inputmode="numeric" min="0" max="10" value="${initialSets}"></label>` : ""}
           <label class="field"><span>목표 횟수</span>
-            <input id="wo-ex-target" type="text" maxlength="20" value="${esc(initialTarget)}"></label>
+            <input id="wo-ex-target" type="text" maxlength="20" placeholder="비워도 됩니다" value="${esc(initialTarget ?? "")}"></label>
         </div>
         <p class="muted" style="font-size:13px">${esc(note)}</p>`,
       onOpen: () => {
@@ -1448,10 +1642,10 @@ function bind(el, monday) {
       onSave: async () => {
         const name = $("#wo-ex-name").value.trim();
         const sets = showSets ? Number($("#wo-ex-sets").value) : initialSets;
-        const target = $("#wo-ex-target").value.trim() || "10~12";
+        const target = $("#wo-ex-target").value.trim(); // 비워도 루틴에 그대로 저장된다
         if (!name) throw new Error("운동 이름을 입력해 주세요.");
-        if (showSets && (!Number.isInteger(sets) || sets < 1 || sets > 10)) {
-          throw new Error("세트 수는 1부터 10 사이로 입력해 주세요.");
+        if (showSets && (!Number.isInteger(sets) || sets < 0 || sets > 10)) {
+          throw new Error("세트 수는 0부터 10 사이로 입력해 주세요.");
         }
         // 고정 ID: DB 종목은 db:<id>, DB에 없는 종목은 custom:<uuid>를 발급해
         // plan에 저장한다. 자극 비율은 DB에 있을 때만, 없으면 빈 배열(피로도 제외).
@@ -1463,68 +1657,76 @@ function bind(el, monday) {
     });
   };
 
-  el.querySelector("[data-workout-add-exercise]")?.addEventListener("click", () => {
-    const routine = routineOf(selectedDate);
-    if (!routine) return;
-    openExercisePicker({
-      routine, title: `DAY ${routine.day} 종목 추가`,
-      note: `추가한 종목은 DAY ${routine.day}이 돌아올 때마다 함께 표시됩니다. 타깃 비율 DB에 있는 종목만 자극 비율이 저장되고, 없는 종목은 피로도 계산에서 제외됩니다.`,
-      onSave: async ({ name, sets, target, id, muscles }) => {
-        if (exercisesOf(routine).some((e) => e.name === name)) {
-          throw new Error("이미 DAY " + routine.day + "에 있는 종목입니다.");
-        }
-        const extra = { ...(plan.extra || {}) };
-        extra[routine.day] = [...(extra[routine.day] || []),
-          { name, sets, target, id, muscles }];
-        await savePlan(el, monday, { ...plan, extra }, `“${name}” 종목을 추가했습니다.`);
-      },
-    });
-  });
+  el.querySelectorAll("[data-workout-add-exercise]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const { target, day, exercises } = routineContext(btn);
+      if (!target) return;
+      openExercisePicker({
+        routine: day, title: `DAY ${day.day} 종목 추가`,
+        note: `추가한 종목은 DAY ${day.day}이 돌아올 때마다 함께 표시됩니다. 세트 수와 목표 횟수는 비워도 루틴에 그대로 저장됩니다. 타깃 비율 DB에 있는 종목만 자극 비율이 저장되고, 없는 종목은 피로도 계산에서 제외됩니다.`,
+        onSave: async ({ name, sets, target: goal, id, muscles }) => {
+          if (exercises.some((e) => e.name === name)) {
+            throw new Error("이미 DAY " + day.day + "에 있는 종목입니다.");
+          }
+          const extra = { ...(target.extra || {}) };
+          extra[day.day] = [...(extra[day.day] || []),
+            { name, sets, target: goal, id, muscles }];
+          const targets = { ...(target.targets || {}) };
+          targets[day.day] = { ...(targets[day.day] || {}), [name]: goal };
+          await updateRoutine(target.id, { extra, targets }, `“${name}” 종목을 추가했습니다.`);
+        },
+      });
+    }));
 
   // 종목 교체: 순서·세트 수 유지, 종목만 변경. 원래 종목으로 되돌리기도 같은 모달에서.
-  el.querySelectorAll("[data-workout-replace-exercise]").forEach((b) =>
-    b.addEventListener("click", async () => {
-      const routine = routineOf(selectedDate);
-      if (!routine) return;
-      const key = b.dataset.workoutReplaceExercise;
-      const current = exercisesOf(routine).find((e) => (e.key || e.name) === key);
+  el.querySelectorAll("[data-workout-replace-exercise]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const { target, day, exercises } = routineContext(btn);
+      if (!target) return;
+      const key = btn.dataset.workoutReplaceExercise;
+      const current = exercises.find((e) => (e.key || e.name) === key);
       if (!current) return;
       if (current.replacedFrom) {
         const revert = await showConfirm(
           `“${current.name}”은(는) “${current.replacedFrom}”에서 교체된 종목입니다. 원래 종목으로 되돌릴까요? 취소하면 다른 종목으로 교체합니다.`);
         if (revert) {
-          const replace = { ...(plan.replace || {}) };
-          replace[routine.day] = { ...(replace[routine.day] || {}) };
-          delete replace[routine.day][key];
-          await savePlan(el, monday, { ...plan, replace },
+          const replace = { ...(target.replace || {}) };
+          replace[day.day] = { ...(replace[day.day] || {}) };
+          delete replace[day.day][key];
+          const targets = { ...(target.targets || {}) };
+          targets[day.day] = { ...(targets[day.day] || {}) };
+          delete targets[day.day][key];
+          await updateRoutine(target.id, { replace, targets },
             `“${current.replacedFrom}”(으)로 되돌렸습니다.`);
           return;
         }
       }
       openExercisePicker({
-        routine, title: `DAY ${routine.day} 종목 교체`,
-        initialName: current.name, initialTarget: current.target,
+        routine: day, title: `DAY ${day.day} 종목 교체`,
+        initialName: current.name, initialTarget: current.target ?? "",
         initialSets: current.sets, showSets: false,
-        note: `순서와 세트 수(${current.sets}세트)는 그대로 두고 종목만 바꿉니다. 기록은 종목 고정 ID로 연결되어 원래 종목 기록은 그대로 남고, 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외됩니다.`,
-        onSave: async ({ name, target, id, muscles }) => {
-          if (name === current.name && target === current.target) {
+        note: `순서와 세트 수(${current.sets}세트)는 그대로 두고 종목만 바꿉니다. 목표 횟수는 비워도 그대로 저장됩니다. 기록은 종목 고정 ID로 연결되어 원래 종목 기록은 그대로 남고, 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외됩니다.`,
+        onSave: async ({ name, target: goal, id, muscles }) => {
+          if (name === current.name && goal === (current.target ?? "")) {
             throw new Error("바뀐 내용이 없습니다.");
           }
-          if (exercisesOf(routine).some((e) => e.name === name && (e.key || e.name) !== key)) {
-            throw new Error("이미 DAY " + routine.day + "에 있는 종목입니다.");
+          if (exercises.some((e) => e.name === name && (e.key || e.name) !== key)) {
+            throw new Error("이미 DAY " + day.day + "에 있는 종목입니다.");
           }
+          const targets = { ...(target.targets || {}) };
+          targets[day.day] = { ...(targets[day.day] || {}), [key]: goal };
           if (current.custom) {
-            const extra = { ...(plan.extra || {}) };
-            extra[routine.day] = (extra[routine.day] || []).map((e) =>
-              e.name === key ? { ...e, name, target, id, muscles } : e);
-            await savePlan(el, monday, { ...plan, extra },
+            const extra = { ...(target.extra || {}) };
+            extra[day.day] = (extra[day.day] || []).map((e) =>
+              e.name === key ? { ...e, name, target: goal, id, muscles } : e);
+            await updateRoutine(target.id, { extra, targets },
               `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`);
           } else {
-            const replace = { ...(plan.replace || {}) };
-            replace[routine.day] = { ...(replace[routine.day] || {}) };
-            if (name === key) delete replace[routine.day][key];
-            else replace[routine.day][key] = { name, target, id, muscles };
-            await savePlan(el, monday, { ...plan, replace },
+            const replace = { ...(target.replace || {}) };
+            replace[day.day] = { ...(replace[day.day] || {}) };
+            if (name === key) delete replace[day.day][key];
+            else replace[day.day][key] = { name, target: goal, id, muscles };
+            await updateRoutine(target.id, { replace, targets },
               `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`);
           }
         },
@@ -1532,19 +1734,22 @@ function bind(el, monday) {
     }));
 
   // 추가 종목 삭제
-  el.querySelectorAll("[data-workout-delete-exercise]").forEach((b) =>
-    b.addEventListener("click", async () => {
-      const routine = routineOf(selectedDate);
-      const name = b.dataset.workoutDeleteExercise;
-      if (!routine) return;
-      const ok = await showConfirm(`“${name}” 종목을 DAY ${routine.day}에서 삭제할까요? 이미 기록한 세트 기록은 그대로 남습니다.`);
+  el.querySelectorAll("[data-workout-delete-exercise]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const { target, day } = routineContext(btn);
+      const name = btn.dataset.workoutDeleteExercise;
+      if (!target) return;
+      const ok = await showConfirm(`“${name}” 종목을 DAY ${day.day}에서 삭제할까요? 이미 기록한 세트 기록은 그대로 남습니다.`);
       if (!ok) return;
-      const extra = { ...(plan.extra || {}) };
-      extra[routine.day] = (extra[routine.day] || []).filter((e) => e.name !== name);
-      savePlan(el, monday, { ...plan, extra }, `“${name}” 종목을 삭제했습니다.`);
+      const extra = { ...(target.extra || {}) };
+      extra[day.day] = (extra[day.day] || []).filter((e) => e.name !== name);
+      const targets = { ...(target.targets || {}) };
+      targets[day.day] = { ...(targets[day.day] || {}) };
+      delete targets[day.day][name];
+      updateRoutine(target.id, { extra, targets }, `“${name}” 종목을 삭제했습니다.`);
     }));
 
-  el.querySelectorAll(".workout-set").forEach((row) => {
+  el.querySelectorAll(".workout-set:not(.workout-set-routine)").forEach((row) => {
     const exercise = row.dataset.exercise;
     const exerciseId = row.dataset.exerciseId;
     const setNo = Number(row.dataset.set);
