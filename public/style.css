@@ -383,19 +383,20 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .perf-foot-right { color: var(--ok); font-weight: 700; text-align: right; flex-shrink: 0; }
 .perf-track { height: 6px; border-radius: 999px; background: var(--muted); margin-top: var(--sp-2); overflow: hidden; }
 .perf-fill { height: 100%; border-radius: 999px; background: var(--ok); transform-origin: left; }
-.perf-trend { margin-top: var(--sp-4); border-top: 1px solid var(--border); padding-top: var(--sp-4); min-width: 0; }
-.perf-trend-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
-.perf-trend-head .stat-label { min-width: 0; overflow-wrap: anywhere; }
-.perf-trend .chart-wrap { margin-top: var(--sp-3); }
-.perf-trend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); margin-top: var(--sp-4); }
-.perf-trend-panel { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-3); background: var(--card); }
-.perf-trend-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
-.perf-trend-panel-head .stat-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.perf-trend-latest { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.perf-trend-panel .chart-wrap { margin-top: var(--sp-2); }
-@media (max-width: 1100px) { .perf-grid, .perf-trend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.perf-head-badges { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+/* 환율 카드처럼 내부 타일 안에 항목값+선 그래프(스파크라인)를 함께 둔다 */
+.perf-spark-wrap { margin-top: var(--sp-3); min-width: 0; }
+.perf-tile .fx-spark { height: 44px; margin-top: 0; padding-top: 0; }
+.perf-spark-note { color: var(--muted-foreground); font-size: 11.5px; font-weight: 550; margin: var(--sp-1) 0 0; overflow-wrap: anywhere; }
+.perf-spark-spacer { height: 44px; margin-top: 0; padding-top: 0; }
+.perf-spark-dual { display: flex; flex-direction: column; gap: var(--sp-1); }
+.perf-spark-mini { min-width: 0; }
+.perf-spark-mini span { display: block; color: var(--muted-foreground); font-size: 11.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.perf-spark-mini .fx-spark { height: 24px; }
+.perf-spark-mini .spark-spacer { height: 24px; margin-top: 0; padding-top: 0; }
+@media (max-width: 1100px) { .perf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) {
-  .perf-grid, .perf-trend-grid { grid-template-columns: minmax(0, 1fr); }
+  .perf-grid { grid-template-columns: minmax(0, 1fr); }
   .perf-value { font-size: 26px; }
   .perf-tile { padding: var(--sp-3); }
 }

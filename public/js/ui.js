@@ -704,7 +704,7 @@ export function skeletonHtml(view, opts = {}) {
           <div class="skel skel-chart" style="height:200px"></div>`)}${skelRowsCard(6)}</div>
         <div style="margin-top:20px">${skeletonStats(4, "grid-4")}</div>
         <div class="stack">${skeletonCard(`${skelHead("90px")}<div class="perf-grid">${Array.from({ length: 6 }, () =>
-          `<div class="skel-card">${skelLine("45%", 12)}${skelLine("65%", 28, "margin-top:12px")}${skelLine("55%", 12, "margin-top:8px")}<div class="skel skel-bar"></div></div>`).join("")}</div><div class="perf-trend">${skelLine("55%", 12)}<div class="perf-trend-grid">${Array.from({ length: 6 }, () => `<div class="skel-card">${skelLine("45%", 12)}<div class="skel skel-chart" style="height:96px;margin-top:8px"></div></div>`).join("")}</div></div>`)}</div>
+          `<div class="skel-card">${skelLine("45%", 12)}${skelLine("65%", 28, "margin-top:12px")}${skelLine("55%", 12, "margin-top:8px")}<div class="skel skel-chart perf-spark-skel" style="height:44px;margin-top:12px"></div>${skelLine("70%", 12, "margin-top:8px")}</div>`).join("")}</div>`)}</div>
         <div class="grid grid-2 stack admin-quota-grid">${skelRowsCard(4)}<div class="admin-health-col">${skelRowsCard(8)}<div class="stack">${skelRowsCard(4)}</div></div></div>`;
     }
     case "tx":

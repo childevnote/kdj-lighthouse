@@ -48,8 +48,9 @@ check("KPI 타일 그리드 디자인 (큰 숫자·뱃지·기준선 바)",
   admin.includes("perf-badge") && admin.includes("perf-fill"));
 check("스켈레톤에 성능 카드 자리",
   skeletonHtml("admin").includes("perf-grid"));
-check("스켈레톤에 적재 추이 자리",
-  skeletonHtml("admin").includes("perf-trend"));
+check("스켈레톤 타일 안에 선 그래프 자리 (별도 막대 카드 없음)",
+  skeletonHtml("admin").includes("perf-spark-skel") &&
+  !skeletonHtml("admin").includes("perf-trend"));
 
 // ---- 실측 적재: 관리 열 때마다 1건, KST 하루 최대 20건 ----
 const postSample = async (body, headers = { cookie }) => {
@@ -88,16 +89,19 @@ check("통계 응답에 적재 추이 포함", d2.perf?.history?.today_count ===
   d2.perf.history.daily_limit === 20 && Array.isArray(d2.perf.history.daily));
 check("테이블 행수에 perf_samples 포함",
   d2.tables.some((t) => t.name === "perf_samples" && t.rows === 20));
-check("체크항목별 추이 그래프 (적재 항목 6패널)",
-  admin.includes("체크항목 추이") && admin.includes("perfTrendDefs") &&
-  admin.includes("perf-trend-grid") && admin.includes('"폰트 전송량"') &&
-  admin.includes('"적재 건수"') && admin.includes("고정값이라 추이에서 제외"));
+check("내부 타일 안 선 그래프 (막대그래프 카드 전부 삭제)",
+  admin.includes("sparkline") && admin.includes("perfSpark") &&
+  admin.includes('perfSpark("ttfb_ms"') && admin.includes('perfSpark("api_ms"') &&
+  admin.includes('perfTrendFor("db_ms"') && admin.includes('perfTrendFor("stats_ms"') &&
+  admin.includes('perfSpark("font_bytes"') &&
+  !admin.includes("perf-trend") && !admin.includes("perfTrendPanel") &&
+  admin.includes("고정값이라 추이에서 제외"));
 check("일별 중앙값에 폰트 전송량 포함",
   first.body.history.daily[0].font_bytes === 0);
-check("스켈레톤에 항목별 추이 자리",
-  skeletonHtml("admin").includes("perf-trend-grid"));
+check("스켈레톤에 막대 추이 카드 없음",
+  !skeletonHtml("admin").includes("perf-trend-grid"));
 check("클라이언트가 열 때마다 적재 요청",
   admin.includes('"/api/admin/perf-samples"') && admin.includes("하루 최대 20건") &&
-  admin.includes("perf-trend") && admin.includes("오늘 ${perfHist.today_count}/${perfHist.daily_limit}건"));
+  admin.includes("perf-spark-wrap") && admin.includes("오늘 ${perfHist.today_count}/${perfHist.daily_limit}건"));
 
 finish();

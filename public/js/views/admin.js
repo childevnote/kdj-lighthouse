@@ -1,6 +1,6 @@
 // 관리 (사이트 상태 · 헬스체크 · 요청 통계 · 데이터 현황 대시보드)
 import { $, $$, api, apiWrite, esc, num, colorOf, bindSearchInput, pagerHtml, bindPager, clampPage, listCountHtml, friendlyErrorMessage, navigateTo } from "../core.js";
-import { card, statCard, barChart, bindTips, viewShellHtml, skeletonRows, openGenericModal, mountLineCharts, showAlert, showConfirm } from "../ui.js";
+import { card, statCard, barChart, sparkline, bindTips, viewShellHtml, skeletonRows, openGenericModal, mountLineCharts, showAlert, showConfirm } from "../ui.js";
 import { pageHead, fileName, segTabs } from "../components.js";
 
 function parseDbTime(v) {
@@ -1227,11 +1227,12 @@ export async function renderAdmin() {
     now == null || !before ? null : Math.round(((before - now) / before) * 100);
   const perfBadge = (text, ok = false) =>
     `<span class="badge perf-badge${ok ? " perf-badge-ok" : ""}">${esc(text)}</span>`;
-  const perfTile = ({ label, badge, value, unit = "", sub, footLeft, footRight, ratio = null }) => `
+  const perfTile = ({ label, badge, value, unit = "", sub, footLeft, footRight, ratio = null, trend = "" }) => `
     <div class="perf-tile">
       <div class="perf-tile-head"><span class="stat-label">${esc(label)}</span>${badge}</div>
       <div class="perf-value">${esc(value)}${unit ? `<span class="perf-unit">${esc(unit)}</span>` : ""}</div>
       <p class="perf-sub">${esc(sub)}</p>
+      ${trend}
       <div class="perf-foot">
         <span>${esc(footLeft)}</span><span class="perf-foot-right">${esc(footRight)}</span>
       </div>
@@ -1262,55 +1263,33 @@ export async function renderAdmin() {
     const mid = Math.floor(a.length / 2);
     return a.length % 2 ? a[mid] : Math.round((a[mid - 1] + a[mid]) / 2);
   };
-  const perfTrendDefs = [
-    { key: "ttfb_ms", label: "문서 TTFB", fmt: (v) => `${num(v, 0)}ms` },
-    { key: "api_ms", label: "API 왕복", fmt: (v) => `${num(v, 0)}ms` },
-    { key: "db_ms", label: "DB 응답", fmt: (v) => `${num(v, 0)}ms` },
-    { key: "stats_ms", label: "통계 집계", fmt: (v) => `${num(v, 0)}ms` },
-    { key: "font_bytes", label: "폰트 전송량", fmt: (v) => fmtBytes(v) },
-    { key: "count", label: "적재 건수", fmt: (v) => `${num(v, 0)}건`, neutral: true },
-  ];
-  const perfTrendPanel = (def) => {
-    const items = perfDaily.map((x) => ({
-      label: x.day.slice(5), value: x[def.key] ?? 0,
-      tip: `${x.day} · ${x.count}건 중 중앙값`,
-    }));
-    const vals = perfDaily.map((x) => x[def.key]).filter((v) => Number.isFinite(v));
-    const latest = vals.length ? vals[vals.length - 1] : null;
-    const recent = perfMedianOf(perfDaily.slice(-7).map((x) => x[def.key]));
-    const prev = perfMedianOf(perfDaily.slice(-14, -7).map((x) => x[def.key]));
-    const delta = !def.neutral && recent != null && prev
-      ? Math.round(((prev - recent) / prev) * 100) : null;
-    const deltaText = def.neutral
-      ? `오늘 ${perfHist?.today_count ?? 0}/${perfHist?.daily_limit ?? 20}건`
-      : delta == null ? "비교 기록 부족"
-        : delta >= 0 ? `최근 7일 ${delta}% 개선` : `최근 7일 ${-delta}% 증가`;
-    return `<div class="perf-trend-panel">
-        <div class="perf-trend-panel-head">
-          <span class="stat-label">${esc(def.label)}</span>
-          <span class="perf-trend-latest">${latest == null ? "-" : esc(def.fmt(latest))}</span>
-        </div>
-        ${items.length
-          ? barChart(items, { height: 96, colorFn: () => "var(--down)",
-              tipFn: (d) => [d.tip, def.fmt(d.value)] })
-          : '<p class="empty">아직 적재된 실측이 없습니다</p>'}
-        <p class="perf-sub">${esc(deltaText)}</p>
-      </div>`;
+  // 환율 카드처럼 각 내부 타일 안에 항목값과 선 그래프(스파크라인)를 함께 둔다.
+  // 별도 막대그래프 카드는 두지 않는다. 워커 크기·홈 초기 API는 고정값이라 그래프 없이 자리만 맞춘다.
+  const perfTrendFor = (key, fmt) => {
+    const pts = perfDaily
+      .filter((x) => Number.isFinite(x[key]))
+      .map((x) => ({ x: x.day, y: x[key] }));
+    const recent = perfMedianOf(perfDaily.slice(-7).map((x) => x[key]));
+    const prev = perfMedianOf(perfDaily.slice(-14, -7).map((x) => x[key]));
+    const delta = recent != null && prev ? Math.round(((prev - recent) / prev) * 100) : null;
+    const deltaText = delta == null ? "비교 기록 부족"
+      : delta >= 0 ? `최근 7일 ${delta}% 개선` : `최근 7일 ${-delta}% 증가`;
+    const color = delta == null || delta === 0 ? "var(--down)" : delta > 0 ? "var(--ok)" : "var(--up)";
+    return { pts, deltaText, spark: sparkline(pts, { color, fmt }) };
   };
-  const perfTrendHtml = `
-      <div class="perf-trend">
-        <div class="perf-trend-head">
-          <span class="stat-label">체크항목 추이 · 일별 중앙값 (최근 14일)</span>
-          ${perfBadge(perfHist
-            ? `오늘 ${perfHist.today_count}/${perfHist.daily_limit}건 · 전체 ${num(perfHist.total, 0)}건`
-            : "적재 기록 없음", perfRecorded === true)}
-        </div>
-        <p class="perf-sub">${perfRecorded === false
-          ? "오늘 적재 상한(20건)에 도달해 이번 실측은 기록하지 않았습니다."
-          : "관리 화면을 열 때마다 1건씩 적재합니다 (하루 최대 20건 · 365일 보관)."}
-          워커 크기·홈 초기 API는 고정값이라 추이에서 제외합니다.</p>
-        <div class="perf-trend-grid">${perfTrendDefs.map(perfTrendPanel).join("")}</div>
-      </div>`;
+  const perfSpark = (key, fmt) => {
+    const t = perfTrendFor(key, fmt);
+    return `<div class="perf-spark-wrap">${t.spark}<p class="perf-spark-note">최근 14일 일별 중앙값 · ${esc(t.deltaText)}</p></div>`;
+  };
+  const perfDbSpark = () => {
+    const db = perfTrendFor("db_ms", (v) => `${num(v, 0)}ms`);
+    const stats = perfTrendFor("stats_ms", (v) => `${num(v, 0)}ms`);
+    return `<div class="perf-spark-wrap perf-spark-dual">
+      <div class="perf-spark-mini"><span>DB 응답 · ${esc(db.deltaText)}</span>${db.spark}</div>
+      <div class="perf-spark-mini"><span>통계 집계 · ${esc(stats.deltaText)}</span>${stats.spark}</div>
+    </div>`;
+  };
+  const perfFixedSpark = `<div class="perf-spark-wrap"><div class="spark-spacer perf-spark-spacer"></div><p class="perf-spark-note">고정값이라 추이에서 제외합니다</p></div>`;
   const ttfbDelta = pctDelta(navTtfb, base.root_ttfb_ms);
   const workerDelta = pctDelta(base.worker_bytes_after, base.worker_bytes_before);
   const dbMs = perf.current?.db_ms ?? h.db_ms;
@@ -1321,9 +1300,12 @@ export async function renderAdmin() {
           <h3 class="card-title">성능 실측</h3>
           ${perfBadge("이번 로드 실측", true)}
         </div>
-        <span class="badge perf-baseline">기준선 ${esc(base.measured_at || "-")} 조건 안내</span>
+        <div class="perf-head-badges">
+          ${perfBadge(perfHist ? `오늘 ${perfHist.today_count}/${perfHist.daily_limit}건 · 전체 ${num(perfHist.total, 0)}건` : "적재 기록 없음", perfRecorded === true)}
+          <span class="badge perf-baseline">기준선 ${esc(base.measured_at || "-")} 조건 안내</span>
+        </div>
       </div>
-      <p class="card-desc perf-desc">기준선은 최적화 전 비인증 실측, 현재는 이번 로드 실측입니다. 조건이 달라 방향 확인용입니다.</p>
+      <p class="card-desc perf-desc">기준선은 최적화 전 비인증 실측, 현재는 이번 로드 실측입니다. 조건이 달라 방향 확인용입니다. ${perfRecorded === false ? "오늘 적재 상한(20건)에 도달해 이번 실측은 기록하지 않았습니다." : "관리 화면을 열 때마다 1건씩 적재합니다 (하루 최대 20건 · 365일 보관)."}</p>
       <div class="perf-grid">
         ${perfTile({
           label: "문서 TTFB",
@@ -1332,18 +1314,20 @@ export async function renderAdmin() {
           sub: "이번 문서 기준",
           footLeft: `기준 ${base.root_ttfb_ms ?? "-"}ms (홈 302)`,
           footRight: navTtfb == null || base.root_ttfb_ms == null ? "" : `${navTtfb - base.root_ttfb_ms > 0 ? "+" : ""}${navTtfb - base.root_ttfb_ms}ms`,
-          ratio: navTtfb != null && base.root_ttfb_ms ? navTtfb / base.root_ttfb_ms : null,
+          trend: perfSpark("ttfb_ms", (v) => `${num(v, 0)}ms`),
         })}
         ${perfTile({
           label: "API 왕복", badge: perfBadge("신규 실측"),
           value: String(pingMs), unit: "ms", sub: "통계 + 핑 합산",
           footLeft: "기준선 없음", footRight: "이번 로드",
+          trend: perfSpark("api_ms", (v) => `${num(v, 0)}ms`),
         })}
         ${perfTile({
           label: "DB 응답", badge: perfBadge("신규 실측"),
           value: String(dbMs ?? "-"), unit: "ms",
           sub: `핑 ${dbMs ?? "-"}ms · 통계 집계 ${perf.current?.stats_ms ?? "-"}ms`,
           footLeft: "기준선 없음", footRight: "서버 실측",
+          trend: perfDbSpark(),
         })}
         ${perfTile({
           label: "워커 크기",
@@ -1356,20 +1340,22 @@ export async function renderAdmin() {
             ? `${((base.worker_bytes_after / base.worker_bytes_before) * 100).toFixed(1)}% 수준` : "",
           ratio: base.worker_bytes_before && base.worker_bytes_after
             ? base.worker_bytes_after / base.worker_bytes_before : null,
+          trend: perfFixedSpark,
         })}
         ${perfTile({
           label: "폰트", badge: perfBadge(fontBytes > 0 ? "CDN 전송" : "캐시됨", true),
           value: "CDN 서브셋", sub: fontBytes > 0 ? `이번 로드 ${fmtBytes(fontBytes)} 전송` : "브라우저 캐시 사용",
           footLeft: `기준 ${fmtBytes(base.font_bytes)} 자체 서빙 ${base.font_ms ?? "-"}ms`,
           footRight: "최적화 완료",
+          trend: perfSpark("font_bytes", (v) => fmtBytes(v)),
         })}
         ${perfTile({
           label: "홈 초기 API", badge: perfBadge("구조 유지"),
           value: "병렬 유지", sub: `초기 ${base.home_api_count ?? "-"}개 요청 병렬 처리`,
           footLeft: `기준 ${base.home_api_count ?? "-"}개 병렬`, footRight: "동일 구조",
+          trend: perfFixedSpark,
         })}
       </div>
-      ${perfTrendHtml}
     </section>`;
 
   // 인프라 구성도(실제 노드·연결선, 클릭 하이라이트) + 전체 헬스체크
