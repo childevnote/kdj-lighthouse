@@ -774,4 +774,27 @@ check("토스 상세 값→라벨 순서·띄어쓰기 기록", r.status === 200
   exp.method === "토스페이" && exp.prime === 111 &&
   exp.paid_at === "2026-12-20T14:05", JSON.stringify(r.data) + JSON.stringify(exp));
 
+// 토스카드 결제방법은 신용카드로 뭉개지 않고 토스카드 종류로 기록한다.
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "상세 내역 숨기기", "가짜토스카드", "-6,600원",
+  "결제방법 토스카드 국내", "결제일시 2026년 12월 20일 15:00",
+].join("\n") } });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜토스카드'").get();
+check("토스 상세 토스카드 종류 기록", r.status === 200 && r.data.created === 1 &&
+  !!exp && exp.method === "토스카드", JSON.stringify(r.data) + JSON.stringify(exp));
+
+// 결제수단이 토스뱅크 체크카드면 결제방법 체크카드여도 토스카드로 기록하고,
+// 같은 건 재전송 시 기존 행 종류도 토스카드로 수정한다 (잠기지 않은 경우).
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '가짜토스뱅크체크', '2026-12-20T16:00', 4400, 4400, '기타', '계좌이체', '지출', '2026-12', '사진입력')`).run();
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "상세 내역 숨기기", "가짜토스뱅크체크", "-4,400원",
+  "결제수단 토스뱅크 체크카드", "결제방법 체크카드 국내",
+  "결제일시 2026년 12월 20일 16:00",
+].join("\n") } });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜토스뱅크체크'").get();
+check("토스뱅크 체크카드 기존 행 토스카드로 수정", r.status === 200 &&
+  r.data.created === 0 && r.data.duplicate === 1 &&
+  !!exp && exp.method === "토스카드", JSON.stringify(r.data) + JSON.stringify(exp));
+
 finish();

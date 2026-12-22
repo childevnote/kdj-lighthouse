@@ -3183,7 +3183,8 @@ function parsePhotoExpenseOcr(text) {
       /(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(오전|오후)?\s*(\d{1,2})\s*[:：]\s*(\d{2})/;
     const dt = dateSeg.match(dtRe) || dateSeg.match(dtNumRe) ||
       flat.match(dtRe) || flat.match(dtNumRe);
-    const methodOf = (seg) => /체크\s*카드/.test(seg) ? "계좌이체"
+    const methodOf = (seg) => /토스\s*카드/.test(seg) ? "토스카드"
+      : /체크\s*카드/.test(seg) ? "계좌이체"
       : /토스\s*페이/.test(seg) ? "토스페이"
       : /카카오\s*페이/.test(seg) ? "카카오페이"
       : /페이스\s*페이/.test(seg) ? "페이스페이"
@@ -3202,8 +3203,12 @@ function parsePhotoExpenseOcr(text) {
       // 가장 뒤에 나오는 방법 키워드가 결제수단이 아니라 결제방법 값이다.
       const before = flat.slice(Math.max(0, dt.index - 80), dt.index);
       const kw = [...before.matchAll(
-        /체크\s*카드|토스\s*페이|카카오\s*페이|페이스\s*페이|페이코|네이버\s*페이|계좌\s*결제|계좌\s*이체|현금|포인트|신용\s*카드/g)];
+        /토스\s*카드|체크\s*카드|토스\s*페이|카카오\s*페이|페이스\s*페이|페이코|네이버\s*페이|계좌\s*결제|계좌\s*이체|현금|포인트|신용\s*카드/g)];
       if (kw.length) method = methodOf(kw[kw.length - 1][0]);
+    }
+    // 결제방법이 체크카드여도 결제수단이 토스뱅크 체크카드면 토스카드다.
+    if (method === "계좌이체" && /토스\s*뱅크\s*체크\s*카드/.test(flat)) {
+      method = "토스카드";
     }
     const cashbackSeg = segmentAfter(/캐\s*시\s*백/,
       /사\s*용\s*처|더\s*치\s*페\s*이/);
@@ -3490,7 +3495,7 @@ function parsePhotoExpenseOcr(text) {
     if (month === 12 && now.getUTCMonth() === 0) year -= 1;
     if (month === 1 && now.getUTCMonth() === 11) year += 1;
   }
-  const labelSrc = String.raw`Toss\s*One|토스원|내\s*\S+\s*계좌|(?:토스뱅크\s*)?체크카드|\S+은행`;
+  const labelSrc = String.raw`Toss\s*One|토스원|토스\s*카드|내\s*\S+\s*계좌|(?:토스뱅크\s*)?체크카드|\S+은행`;
   // 진단: 토큰 유형 순서 패턴만 기록한다 (원문·값·이름 없음).
   // D=날짜구분 L=결제수단라벨 a=음수금액 A=양수금액 t=시간 M=월헤더 n=기타텍스트
   const diagTokens = [];
@@ -3540,7 +3545,8 @@ function parsePhotoExpenseOcr(text) {
            /[가-힣]/.test(toks.slice(i + 1).join(" "))) i++;
     return i > 0 ? toks.slice(i).join(" ") : s;
   };
-  const methodOfLabel = (label) => /Toss\s*One|토스원/i.test(label) ? "신용카드"
+  const methodOfLabel = (label) => /토스\s*카드|토스\s*뱅크\s*체크\s*카드/.test(label) ? "토스카드"
+    : /Toss\s*One|토스원/i.test(label) ? "신용카드"
     : /체크카드/.test(label) ? "계좌이체"
     : /내\s*\S*\s*계좌/.test(label) ? "계좌이체"
     : "계좌결제"; // 은행 라벨

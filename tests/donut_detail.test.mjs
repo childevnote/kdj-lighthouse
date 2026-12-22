@@ -23,6 +23,7 @@ check("닫기는 ✕ 하나만 (하단 닫기 버튼 없음)", ui.includes('id="
 // 지출 화면 연결
 check("유형별 도넛 clickKey=category", exp.includes('clickKey: "category"'));
 check("결제수단별 도넛 clickKey=method", exp.includes('clickKey: "method"'));
+check("결제수단 종류에 토스카드 포함", exp.includes('"토스카드": "pink"'));
 check("금액 큰 순 정렬", exp.includes(".sort((a, b) => basis(b) - basis(a))"));
 check("현재 달 rows 기준 필터", exp.includes("const list = rows"));
 check("합계·비중·건수 헤더", exp.includes("비중 ${pct}%") && exp.includes("${list.length}건"));

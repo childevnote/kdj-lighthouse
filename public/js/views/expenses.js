@@ -21,7 +21,7 @@ const EXPENSE_CATEGORIES = {
 };
 const EXPENSE_METHODS = {
   "페이코": "red", "카카오페이": "yellow", "신용카드": "default", "현금": "green",
-  "포인트": "purple", "계좌이체": "brown", "계좌결제": "gray", "페이스페이": "blue", "토스페이": "blue",
+  "포인트": "purple", "계좌이체": "brown", "계좌결제": "gray", "페이스페이": "blue", "토스페이": "blue", "토스카드": "pink",
 };
 
 const EXPENSE_SOURCES = {
