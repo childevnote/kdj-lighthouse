@@ -21,8 +21,14 @@ check("접힘 시 라벨·번호 숨김",
   css.includes("html.sidebar-collapsed .nav-label") &&
   css.includes("html.sidebar-collapsed .nav-num") &&
   css.includes("html.sidebar-collapsed .brand-name"));
-check("접힌 상태 아이콘 간격 8px·아이콘 20px",
-  css.includes("html.sidebar-collapsed .nav { gap: var(--sp-2); }") &&
+check("펼침/접힘 메뉴 행 높이·간격 동일",
+  css.includes(".nav { display: flex; flex-direction: column; gap: 2px; }") &&
+  !css.includes("html.sidebar-collapsed .nav { gap:") &&
+  css.includes("height: 40px; padding: 0 10px;") &&
+  css.includes(".sidebar-foot .ghost-btn { justify-content: flex-start; height: 38px; }"));
+check("접힘 시 그룹 라벨 자리 유지 (아이콘 위치 불변)",
+  css.includes("html.sidebar-collapsed .nav-label { visibility: hidden;"));
+check("접힌 상태 아이콘 20px",
   css.includes("html.sidebar-collapsed .nav button svg") &&
   css.includes("width: 20px; height: 20px"));
 check("핸들 기본 숨김 (모바일 무영향)",
