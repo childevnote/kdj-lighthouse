@@ -271,7 +271,22 @@ export const muscleText = (muscles) =>
 // 유효세트 = 완료 세트 × 부위 자극 비율 × 강도계수(실패지점 1.25, 그 외 1.0)
 //   × 횟수계수(10회 기준, 0.7~1.3으로 제한 — 무게는 개인 1RM을 모르므로
 //   절대 볼륨 대신 횟수 구간으로 강도를 근사한다)
-// 잔여 피로 = Σ 유효세트 × exp(-경과일/2)  (회복 반감기 약 1.4일, 48~72시간 회복)
+// 잔여 피로 = Σ 유효세트 × exp(-경과일/τ_부위)
+// τ_부위(일) = (2.8 - 1.8 × 지근(Type I) 비율) × 손상 민감도 보정.
+// 지근 비율이 높은 근육일수록 미토콘드리아·모세혈관 밀도가 높아 피로 저항과
+// 산화적 회복이 빠르다는 생리학(Schiaffino & Reggiani 2011, Physiol Rev)을
+// 시간상수에 반영한다. 부위별 지근 비율은 Johnson et al. 1973(J Neurol Sci,
+// 36개 근육 분포)과 이를 종합한 리뷰(예: erector spinae Type I 약 61%,
+// soleus 약 81%, triceps 약 36%, rectus femoris 약 38%, tibialis anterior
+// 약 74%)의 대표값을 쓰고, 직접 측정값이 없는 세부 부위는 같은 근육·기능군의
+// 값으로 보간한 추정치다. 개인차가 커서 절대값이 아니라 부위 간 상대 속도로만
+// 해석한다. 손상 민감도 보정은 Chen et al. 2011(Eur J Appl Physiol: 팔 근육 >
+// 무릎 굴곡근 > 무릎 신전근 순으로 손상 지표 변화가 큼)과 Jamurtas et al.
+// 2005(팔꿈치 굴곡근이 무릎 신전근보다 회복 느림)를 반영해 팔·햄스트링 1.15,
+// 척추기립근 1.20(축성 부하 누적), 가슴·광배·대둔근 1.05, 대퇴사두 0.95,
+// 가자미근·전경골근 0.90(일상 보행 부하 적응)으로 둔다. 문헌에 부위별 회복
+// 반감기를 직접 측정한 표는 없으므로, 위 두 근거를 결합한 모델 추정치임을
+// 화면에도 명시한다.
 // 피로도% = min(100, 잔여 유효세트 / 8 × 100)
 //   (8유효세트 잔여 = 주간 MRV 하단 수준의 피로가 한 번에 쌓인 상태로 본다)
 // 세부 근육 부위 (앞면/뒷면 대분류 → 세부 부위)
@@ -303,6 +318,42 @@ export const FATIGUE_BACK_GROUPS = [
 ];
 const FATIGUE_PARTS = [...new Set([...FATIGUE_FRONT_GROUPS, ...FATIGUE_BACK_GROUPS]
   .flatMap(([, parts]) => parts))];
+// 세부 부위별 지근(Type I) 비율 대표값과 손상 민감도 보정 (근거는 위 주석).
+export const FATIGUE_TYPE_I = {
+  "전면 삼각근": 0.57, "측면 삼각근": 0.57, "후면 삼각근": 0.60,
+  "대흉근 상부": 0.45, "대흉근 중부": 0.45, "대흉근 하부": 0.45,
+  "이두근": 0.46, "상완근": 0.66,
+  "전완 굴곡근": 0.55, "전완 신전근": 0.50,
+  "상복근": 0.46, "중복근": 0.46, "하복근": 0.46,
+  "외복사근": 0.55, "내복사근": 0.55,
+  "대퇴직근": 0.38, "외측광근": 0.46, "내측광근": 0.53,
+  "박근": 0.66, "장내전근": 0.58,
+  "장요근": 0.45, "대퇴근막장근": 0.55,
+  "전경골근": 0.74, "장지신근": 0.65,
+  "승모근 상부": 0.54, "승모근 중부": 0.54, "승모근 하부": 0.54,
+  "광배근 상부": 0.51, "광배근 하부": 0.51,
+  "능형근": 0.45, "대원근": 0.50, "소원근": 0.55,
+  "삼두근 장두": 0.40, "삼두근 외측두": 0.33, "삼두근 내측두": 0.35,
+  "척추기립근": 0.61, "대둔근": 0.52, "중둔근": 0.60,
+  "대퇴이두근": 0.54, "반건양근": 0.48, "반막양근": 0.49,
+  "비복근 내측두": 0.44, "비복근 외측두": 0.51, "가자미근": 0.81,
+};
+const FATIGUE_SUSCEPTIBILITY = {
+  "이두근": 1.15, "상완근": 1.15,
+  "삼두근 장두": 1.15, "삼두근 외측두": 1.15, "삼두근 내측두": 1.15,
+  "대퇴이두근": 1.15, "반건양근": 1.15, "반막양근": 1.15,
+  "척추기립근": 1.20,
+  "대흉근 상부": 1.05, "대흉근 중부": 1.05, "대흉근 하부": 1.05,
+  "광배근 상부": 1.05, "광배근 하부": 1.05, "대둔근": 1.05,
+  "대퇴직근": 0.95, "외측광근": 0.95, "내측광근": 0.95,
+  "가자미근": 0.90, "전경골근": 0.90,
+};
+// 부위별 회복 시간상수 τ와 반감기(일). 지근 비율이 높을수록 τ가 짧다.
+export function fatigueRecoveryOf(part) {
+  const typeI = FATIGUE_TYPE_I[part] ?? 0.50;
+  const tauDays = (2.8 - 1.8 * typeI) * (FATIGUE_SUSCEPTIBILITY[part] ?? 1);
+  return { typeI, tauDays, halfLifeDays: tauDays * Math.LN2 };
+}
 // 구 대분류 자극(추가 종목·기존 저장분)은 세부 부위로 나눠 매핑한다 (합계 100%).
 const COARSE_PART_SPLIT = {
   "가슴": [["대흉근 상부", 25], ["대흉근 중부", 50], ["대흉근 하부", 25]],
@@ -468,18 +519,19 @@ export function muscleFatigue(logRows, planArg, asOfDate, targets) {
     const ageDays = Math.max(0, Math.round(
       (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(l.date + "T00:00:00Z")) / 86400000));
     if (ageDays > 14) continue;
-    const decay = Math.exp(-ageDays / 2);
     const intensity = l.to_failure ? 1.25 : 1.0;
     const repFactor = Math.min(1.3, Math.max(0.7, (Number(l.reps) || 10) / 10));
     for (const [part, pct] of expandMuscleParts(exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
       const row = acc.get(part);
       if (!row) continue;
-      row.residual += (pct / 100) * intensity * repFactor * decay;
+      row.residual += (pct / 100) * intensity * repFactor
+        * Math.exp(-ageDays / fatigueRecoveryOf(part).tauDays);
       if (!row.lastDate || l.date > row.lastDate) row.lastDate = l.date;
     }
   }
   return [...acc.values()].map((row) => ({
     ...row,
+    ...fatigueRecoveryOf(row.part),
     fatigue: Math.min(100, Math.round(row.residual / 8 * 100)),
     daysAgo: row.lastDate ? Math.max(0, Math.round(
       (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(row.lastDate + "T00:00:00Z")) / 86400000)) : null,
@@ -891,7 +943,7 @@ function fatigueHtml() {
         <span class="workout-body-dot ${levelOf(row)}" aria-hidden="true"></span>
         <span class="workout-body-part">${esc(part)}</span>
         <span class="workout-fatigue-pct ${levelOf(row)}">${row.fatigue}%</span>
-        <span class="workout-fatigue-ago">${agoOf(row)} · 회복 ${100 - row.fatigue}%</span>
+        <span class="workout-fatigue-ago">${agoOf(row)} · 회복 ${100 - row.fatigue}% · 지근 ${Math.round(row.typeI * 100)}% · 반감기 ${row.halfLifeDays.toFixed(1)}일</span>
       </div>`;
     }).join("")}`).join("");
   // 전신 근육 구획은 첨부 이미지 앞면/뒷면을 그대로 벡터화한 body-map.js를 쓴다.
@@ -923,7 +975,7 @@ function fatigueHtml() {
       ${panel("앞면", BODY_FRONT, FATIGUE_FRONT_GROUPS)}
       ${panel("뒷면", BODY_BACK, FATIGUE_BACK_GROUPS)}
     </div>
-    <p class="card-desc workout-fatigue-basis">산정 근거: IUSCA 근비대 포지션 스탠드(Schoenfeld et al., 2021)의 볼륨·실패지점 근접도, RP(Israetel) SFR·볼륨 랜드마크(MV·MEV·MAV·MRV), Schoenfeld 『Science and Development of Muscle Hypertrophy』의 자극 대 피로 균형, ACSM·NSCA 가이드라인의 회복 주기를 참고했습니다. 실패지점 세트는 1.25배, 회복은 약 48~72시간에 걸쳐 지수 감소로 반영합니다.</p>
+    <p class="card-desc workout-fatigue-basis">산정 근거: IUSCA 근비대 포지션 스탠드(Schoenfeld et al., 2021)의 볼륨·실패지점 근접도, RP(Israetel) SFR·볼륨 랜드마크(MV·MEV·MAV·MRV), Schoenfeld 『Science and Development of Muscle Hypertrophy』의 자극 대 피로 균형, ACSM·NSCA 가이드라인의 회복 주기를 참고했습니다. 실패지점 세트는 1.25배로 반영하고, 회복 속도는 부위마다 다르게 둡니다. 지근(Type I) 비율이 높은 부위(가자미근·전경골근 등)는 산화 능력과 피로 저항이 높아 빨리 회복하고, 속근 비중이 높은 부위(삼두근·대퇴직근 등)와 손상 민감도가 큰 부위(팔·햄스트링·척추기립근)는 느리게 회복하도록 부위별 반감기를 계산합니다(Johnson et al., 1973의 근육별 지근 분포, Schiaffino & Reggiani, 2011의 섬유형 생리학, Chen et al., 2011의 부위별 손상 비교를 결합한 추정 모델이며, 부위 목록에 지근 비율과 반감기를 함께 표시합니다).</p>
   </div>`;
 }
 
@@ -1202,9 +1254,32 @@ function exercisesTabHtml() {
 // ---------- 기록 탭: 이전 기록 읽기 전용 (수정·삭제 불가) ----------
 // 날짜 카드마다 간단한 부위 설명을 보여주고, 종목·세트 상세는 기본 접힌
 // 상태로 둔다. 날짜별 펼치기/접기와 전체 펼치기/접기 버튼으로 연다.
+// 기록 탭 최하단: 운동 계산 방법 총정리 (고정 안내 카드)
+function workoutCalcSummaryHtml() {
+  const rows = [
+    ["운동 볼륨", "완료한 세트만 부하(kg) × 횟수를 합산합니다. 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계입니다."],
+    ["맨몸·어시스트", "맨몸 부하는 체중 × 종목별 체중 비율입니다(푸시업 0.64·풀업/딥스 0.95·스쿼트/런지 0.88·행잉 레그 레이즈 0.32 등, Ebben et al. 2011 실측과 de Leva 1996 분절 질량 기준). 체중을 입력하지 않으면 맨몸 볼륨은 제외됩니다. 어시스트 종목은 (체중 × 비율 − 보조 무게) × 횟수로, 보조 무게만큼 빠집니다."],
+    ["부위별 피로도", "완료 세트마다 자극 비율 × 강도계수(실패지점 1.25배, 그 외 1.0) × 횟수계수(10회 기준 0.7~1.3)를 유효세트로 환산해 세부 부위 44종에 나눠 쌓고, 잔여 유효세트 8개를 피로도 100%로 표시합니다."],
+    ["부위별 회복 속도", "잔여 피로는 exp(−경과일 ÷ τ)로 줄고, τ = (2.8 − 1.8 × 지근 비율) × 손상 민감도 보정입니다. 지근이 많은 가자미근(81%)은 반감기 약 0.8일, 속근이 많은 삼두근 외측두(지근 33%)는 약 1.8일로, 부위 목록에서 지근 비율과 반감기를 확인할 수 있습니다. 근거는 Johnson et al. 1973의 근육별 지근 분포, Schiaffino & Reggiani 2011의 섬유형 생리학, Chen et al. 2011의 부위별 손상 비교를 결합한 추정 모델입니다."],
+    ["날짜별 주요 부위", "그날 기록한 세트의 자극 비율을 큰 부위(가슴·등·어깨·팔·하체·복근·전완·종아리)로 합산해 비중 높은 순 상위 3개를 표시합니다."],
+    ["연속 운동주", "월요일부터 일요일까지 한 주에 완료 세트가 1개라도 있으면 운동한 주로 셉니다. 이번 주 기록이 아직 없으면 지난주까지의 연속을 유지합니다."],
+    ["참고 문서", "Johnson MA et al. (1973) Data on the distribution of fibre types in thirty-six human muscles. J Neurol Sci 18(1):111–129. DOI 10.1016/0022-510X(73)90023-3 · Schiaffino S, Reggiani C (2011) Fiber types in mammalian skeletal muscles. Physiol Rev 91(4):1447–1531 · Chen TC et al. (2011) Comparison in eccentric exercise-induced muscle damage among four limb muscles. Eur J Appl Physiol 111(2):211–223 · Jamurtas AZ et al. (2005) Comparison between leg and arm eccentric exercises of the same relative intensity on indices of muscle damage. Eur J Appl Physiol 95:179–185 · Ebben WP et al. (2011) 푸시업 지면반력 실측, J Strength Cond Res · de Leva P (1996) Adjustments to Zatsiorsky-Seluyanov's segment inertia parameters. J Biomech 29(9):1223–1230 · Schoenfeld BJ et al. (2021) IUSCA 근비대 포지션 스탠드. 부위별 회복 반감기를 직접 측정한 표는 문헌에 없어, 지근 분포와 손상 비교를 결합한 추정 모델입니다."],
+    ["기록 규칙", "기록은 오늘 날짜만 저장되고, 횟수가 0이거나 비어 있는 세트는 기록하지 않습니다. 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외됩니다."],
+  ];
+  return `<div class="card stack workout-calc-summary">
+    <h3 class="card-title">계산 방법 총정리</h3>
+    <p class="card-desc">볼륨·피로도·회복·연속 운동주가 어떻게 계산되는지 한곳에 정리했습니다. 모두 추정값이며 의학적 진단이 아닙니다.</p>
+    <div class="workout-history-body">
+      ${rows.map(([name, desc]) => `<div class="workout-history-ex">
+        <span class="workout-history-name">${esc(name)}</span>
+        <span class="workout-history-sets">${esc(desc)}</span>
+      </div>`).join("")}
+    </div>
+  </div>`;
+}
 function historyTabHtml() {
   const rows = [...(historyLogs || [])].filter((l) => l.date <= todayIso() && isWorkoutSetRecorded(l));
-  if (!rows.length) return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>`;
+  if (!rows.length) return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>` + workoutCalcSummaryHtml();
   const byDate = new Map();
   for (const l of rows) {
     if (!byDate.has(l.date)) byDate.set(l.date, new Map());
@@ -1246,7 +1321,7 @@ function historyTabHtml() {
         </div>`).join("")}
       </div>
     </div>`;
-  }).join("");
+  }).join("") + workoutCalcSummaryHtml();
 }
 
 // ---------- 루틴 탭: 일주일 사이클 루틴 목록·수정 폼 (2열 1:3) ----------

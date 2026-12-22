@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -89,6 +89,20 @@ const f3 = muscleFatigue(fatigueLogs, {rest:true,offset:0,extra:{}}, "2026-12-25
 check("피로도 대흉근 중부>삼두근 장두·경과일",
   f0.find(r=>r.part==="대흉근 중부").fatigue > f0.find(r=>r.part==="삼두근 장두").fatigue
   && f0.find(r=>r.part==="대흉근 중부").daysAgo === 0);
+// 부위별 회복 속도: 지근 비율·손상 민감도로 반감기가 부위마다 다르다
+check("부위별 회복 반감기 차등", Object.keys(FATIGUE_TYPE_I).length === 44
+  && fatigueRecoveryOf("가자미근").halfLifeDays < fatigueRecoveryOf("전경골근").halfLifeDays
+  && fatigueRecoveryOf("전경골근").halfLifeDays < fatigueRecoveryOf("대흉근 중부").halfLifeDays
+  && fatigueRecoveryOf("대흉근 중부").halfLifeDays < fatigueRecoveryOf("삼두근 외측두").halfLifeDays
+  && f0.every((r) => r.typeI > 0 && r.halfLifeDays > 0.7 && r.halfLifeDays < 1.9)
+  && new Set(f0.map((r) => r.halfLifeDays.toFixed(3))).size >= 20);
+check("같은 자극이면 지근 많은 부위가 빨리 회복", (() => {
+  const logs = [{ date: "2026-12-20", exercise: "테스트", set_no: 1, reps: 10, done: 1, exercise_id: "db:1" }];
+  const tg = { "테스트": [["가자미근", 50], ["삼두근 외측두", 50]] };
+  const rows = muscleFatigue(logs, { extra: {} }, "2026-12-22", tg);
+  return rows.find((r) => r.part === "가자미근").residual
+    < rows.find((r) => r.part === "삼두근 외측두").residual;
+})());
 check("피로도 회복 감소", f3.find(r=>r.part==="대흉근 중부").fatigue < f0.find(r=>r.part==="대흉근 중부").fatigue
   && f3.find(r=>r.part==="대흉근 중부").daysAgo === 3);
 check("자극 비율 숫자 표기", muscleText([["대흉근 중부",45],["삼두근 장두",8]]) === "대흉근 중부 45% · 삼두근 장두 8%");
@@ -505,6 +519,12 @@ check("기록 탭 날짜별 부위 설명·기본 접힘·전체 펼치기/접�
     && styleCss.includes(".workout-history-body[hidden] { display: none; }")
     && skeletonHtml("workout", { workoutTab: "history" }).includes("skel-card");
 })());
+check("기록 탭 최하단 계산 방법 총정리 카드", workoutSrc.includes("계산 방법 총정리")
+  && workoutSrc.includes("workout-calc-summary")
+  && workoutSrc.includes("부위별 회복 속도")
+  && workoutSrc.includes("연속 운동주")
+  && workoutSrc.includes("참고 문서") && workoutSrc.includes("10.1016/0022-510X(73)90023-3")
+  && workoutSrc.lastIndexOf("workoutCalcSummaryHtml()") > workoutSrc.indexOf("data-workout-history-day"));
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
 check("종목 탭 신체도 동일 기능 + 큰 부위 라디오 선택",
   workoutTabSrc.includes("return `${fatigueHtml()}<div class=\"card stack workout-catalog-card\">")

@@ -592,12 +592,13 @@ export function skeletonHtml(view, opts = {}) {
           <div class="stack">${skelRowsCard(8)}</div>`;
       }
       if (wtab === "history") {
-        // 안내·전체 펼치기/접기 줄 + 기본 접힌 날짜 카드(제목·부위·세트 수) 반복
+        // 안내·전체 펼치기/접기 줄 + 기본 접힌 날짜 카드 반복 + 최하단 계산 방법 총정리 카드
         const dayCard = skeletonCard(`${skelHead("150px")}
           ${skelLine("55%", 12, "margin-top:8px")}${skelLine("35%", 12, "margin-top:8px")}`);
         return `${whead}<div class="stack">${skelLine("45%", 12)}</div>
           <div class="stack">${dayCard}</div><div class="stack">${dayCard}</div>
-          <div class="stack">${dayCard}</div>`;
+          <div class="stack">${dayCard}</div>
+          <div class="stack">${skelRowsCard(8)}</div>`;
       }
       if (wtab === "routine") {
         // 루틴 목록(1) + 수정 폼 빈 안내 카드(3) 2열 배치
