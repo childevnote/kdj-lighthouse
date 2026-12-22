@@ -5973,13 +5973,12 @@ const TABLE_COUNTS_SQL = "SELECT " + ADMIN_TABLES.map((t) => `(SELECT COUNT(*) F
 
 
 // 자동 스킬 크론 일정 (KST)과 사이트에 남는 실행 근거.
-// 근거가 없는 조회 전용 스킬(vc·wb)은 확인 불가로 표시한다 (지어내지 않음).
+// 근거가 없는 조회 전용 스킬(wb)은 확인 불가로 표시한다 (지어내지 않음).
 const SKILL_SCHEDULES = [
   { id: "dq", name: "dq 매일묵상", label: "매일 05:00", days: [0,1,2,3,4,5,6], hour: 5, min: 0, evidence: "qt_date" },
   { id: "gm", name: "gm 아침브리핑", label: "매일 08:30", days: [0,1,2,3,4,5,6], hour: 8, min: 30, evidence: "briefing_date" },
   { id: "ts", name: "ts 주식리포트", label: "평일 16:00", days: [1,2,3,4,5], hour: 16, min: 0, evidence: "report_date" },
   { id: "mo", name: "mo 메일정리", label: "화·목·토·일 19:00", days: [0,2,4,6], hour: 19, min: 0, evidence: "mail_date" },
-  { id: "vc", name: "vc 예산검증", label: "화·금 00:00", days: [2,5], hour: 0, min: 0, evidence: null },
   { id: "wb", name: "wb 주간예산", label: "월 08:16", days: [1], hour: 8, min: 16, evidence: null },
   { id: "cs", name: "cs 일정동기화", label: "월·목 14:00 + 즉시 훅", days: [1,4], hour: 14, min: 0, evidence: "cs_date" },
 ];

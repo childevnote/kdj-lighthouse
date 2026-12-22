@@ -24,11 +24,10 @@ const d = await res.json();
 check("admin stats 200", res.status === 200);
 check("health_extra 포함", d.health_extra && "news" in d.health_extra && "shortcut" in d.health_extra
   && typeof d.health_extra.errors_24h === "number");
-check("스킬 7종 상태", Array.isArray(d.skills) && d.skills.length === 7
+check("스킬 6종 상태(vc 제거)", Array.isArray(d.skills) && d.skills.length === 6 && !d.skills.some((s) => s.id === "vc")
   && d.skills.every((s) => ["ok", "late", "due", "unknown"].includes(s.status)));
-check("조회 전용 vc·wb 확인 불가",
-  d.skills.find((s) => s.id === "vc")?.status === "unknown"
-  && d.skills.find((s) => s.id === "wb")?.status === "unknown");
+check("조회 전용 wb 확인 불가",
+  d.skills.find((s) => s.id === "wb")?.status === "unknown");
 check("구성도·헬스·스킬 카드 렌더",
   admin.includes('"인프라 구성도"') && admin.includes('"자동 스킬 실행 상태"')
   && admin.includes("${infraHtml}") && admin.includes("${skillsHtml}"));

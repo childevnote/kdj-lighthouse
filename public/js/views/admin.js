@@ -905,7 +905,7 @@ export async function renderAdmin() {
         ["Bing 뉴스 · jsDelivr", "뉴스 수집 · Pretendard 폰트 CDN"],
       ])}
       ${infraZone("Muse VM (자동화)", [
-        ["스킬 크론", "gm · ts · dq · mo · vc · wb · cs 정기 실행"],
+        ["스킬 크론", "gm · ts · dq · mo · wb · cs 정기 실행"],
         ["cs 즉시 동기화 훅", "60초 해시 감지 → 약 1분 내 구글 반영"],
       ])}
       ${infraZone("GitHub", [
@@ -932,7 +932,7 @@ export async function renderAdmin() {
     : st === "late" ? '<span class="badge tag-red">지연</span>'
     : st === "due" ? '<span class="badge tag-yellow">실행 대기</span>'
     : '<span class="badge tag-gray">확인 불가</span>';
-  const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(vc·wb)은 기록이 없어 확인 불가", `
+  const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(wb)은 기록이 없어 확인 불가", `
     <div class="legend" style="gap:12px">
       ${(d.skills || []).map((sk) => `
         <div class="legend-row"><span class="name">${esc(sk.name)} <span class="muted">${esc(sk.schedule)}</span></span>
