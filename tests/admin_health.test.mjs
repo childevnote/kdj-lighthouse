@@ -45,4 +45,8 @@ check("연결선은 둥근 직각 라우팅 (곡선 베지어 아님)",
 check("노드 클릭 하이라이트·토글 해제",
   admin.includes("is-connected") && admin.includes("is-dim")
   && admin.includes("selected === g.dataset.infraNode ? null"));
+check("구성도 연결 정확성 (폰트 양쪽 기기·cs 정기·Worker 환율)",
+  admin.includes('["iphone", "cdn"') && admin.includes('["pc", "cdn"')
+  && admin.includes('["skills", "gcal"') && admin.includes('["worker", "yahoo"')
+  && admin.includes('"iphone>cdn"') && admin.includes('"skills>gcal"') && admin.includes('"worker>yahoo"'));
 finish();
