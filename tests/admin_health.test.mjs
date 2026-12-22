@@ -32,21 +32,14 @@ check("구성도·헬스·스킬 카드 렌더",
   admin.includes('"인프라 구성도"') && admin.includes('"자동 스킬 실행 상태"')
   && admin.includes("${infraHtml}") && admin.includes("${skillsHtml}"));
 check("옛 repo 표기 없음", !admin.includes("kdj-dashboard") && !admin.includes("옛 repo"));
-check("구성도는 그림 이미지 그대로 (박스 재구성 없음)",
-  admin.includes('src="/infra-diagram.webp"') && !admin.includes("infra-grid") && !admin.includes("infraZone"));
-// 구성도 그림 서빙: 로그인 세션에서만, 비인증은 로그인으로 차단
-const imgRes = await worker.fetch(new Request(HOST + "/infra-diagram.webp", {
-  headers: { cookie },
-}), env, ctx);
-await Promise.all(pending.splice(0));
-const imgBytes = new Uint8Array(await imgRes.arrayBuffer());
-check("구성도 이미지 서빙 (webp)",
-  imgRes.status === 200
-  && (imgRes.headers.get("content-type") || "").includes("image/webp")
-  && imgBytes.length > 50000
-  && String.fromCharCode(...imgBytes.slice(0, 4)) === "RIFF"
-  && String.fromCharCode(...imgBytes.slice(8, 12)) === "WEBP");
-const anonRes = await worker.fetch(new Request(HOST + "/infra-diagram.webp"), env, ctx);
-await Promise.all(pending.splice(0));
-check("구성도 비인증 차단", anonRes.status === 302);
+check("구성도는 실제 노드·연결선 (이미지 아님)",
+  admin.includes("INFRA_NODES") && admin.includes("INFRA_EDGES")
+  && admin.includes("data-infra-node") && admin.includes("bindInfra")
+  && !admin.includes("infra-diagram.webp"));
+check("구성도는 현황 탭 최상단",
+  admin.indexOf('panel("status"') < admin.indexOf("${infraHtml}")
+  && admin.indexOf("${infraHtml}") < admin.indexOf("요청 추이"));
+check("노드 클릭 하이라이트·토글 해제",
+  admin.includes("is-connected") && admin.includes("is-dim")
+  && admin.includes("selected === g.dataset.infraNode ? null"));
 finish();

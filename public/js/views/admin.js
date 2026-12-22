@@ -46,6 +46,170 @@ const KIND_LABELS = {
   worklog: "업무", briefing: "보고", mail: "메일",
 };
 
+
+// ---------- 인프라 구성도 (실제 노드·연결선, 클릭 시 연결 하이라이트) ----------
+const INFRA_ZONES = [
+  { id: "device", label: "사용자 기기" },
+  { id: "cf", label: "Cloudflare (운영)" },
+  { id: "ext", label: "외부 서비스" },
+  { id: "vm", label: "Muse VM (자동화)" },
+  { id: "gh", label: "GitHub" },
+];
+const INFRA_NODES = [
+  { id: "iphone", zone: "device", title: "iPhone 웹앱·단축어", sub: "패스키 · 승인문자/사진 OCR", desc: "웹앱 접속과 단축어(승인문자·사진 OCR) 전송" },
+  { id: "pc", zone: "device", title: "PC 브라우저", sub: "패스키 로그인", desc: "PC에서 사이트 접속·편집" },
+  { id: "pages", zone: "cf", title: "Pages 프론트", sub: "정적 HTML/CSS/JS", desc: "화면 서빙 (main 푸시 시 자동 배포)" },
+  { id: "worker", zone: "cf", title: "Worker API", sub: "인증 · 단축어 파서 · CRUD", desc: "패스키 인증, 단축어 파싱, 데이터 API" },
+  { id: "d1", zone: "cf", title: "D1 데이터베이스", sub: "데이터 정본", desc: "일정·지출·주식·노트 등 모든 데이터의 정본" },
+  { id: "newscron", zone: "cf", title: "뉴스 크론 워커", sub: "매시 수집", desc: "매시 뉴스 수집·정리 후 D1 저장" },
+  { id: "workersai", zone: "cf", title: "Workers AI", sub: "뉴스 정리·번역", desc: "수집한 뉴스를 한국어로 정리" },
+  { id: "gcal", zone: "ext", title: "Google Calendar", sub: "사이트 → 구글 동기화", desc: "사이트 일정이 구글 캘린더로 단방향 동기화" },
+  { id: "gmail", zone: "ext", title: "Gmail", sub: "mo 메일 분류", desc: "인박스 라벨 분류·정리" },
+  { id: "yahoo", zone: "ext", title: "Yahoo Finance", sub: "시세 · 환율", desc: "ts 시세와 환율 조회" },
+  { id: "weather", zone: "ext", title: "Open-Meteo", sub: "날씨 (wttr.in 대체)", desc: "홈 날씨 조회, 실패 시 wttr.in" },
+  { id: "newssrc", zone: "ext", title: "Bing 뉴스·트렌드", sub: "뉴스 원천", desc: "종목/경제/국내/인기 뉴스 수집 원천" },
+  { id: "cdn", zone: "ext", title: "jsDelivr CDN", sub: "Pretendard 폰트", desc: "폰트 동적 서브셋 로드" },
+  { id: "skills", zone: "vm", title: "스킬 크론", sub: "gm·ts·dq·mo·wb·cs", desc: "정해진 시간에 브리핑·시세·묵상·메일·예산·동기화 실행" },
+  { id: "hook", zone: "vm", title: "cs 즉시 동기화 훅", sub: "60초 해시 감지", desc: "사이트 일정 변경을 감지해 약 1분 내 구글 캘린더 반영" },
+  { id: "groot", zone: "vm", title: "Groot 채팅", sub: "지시 · 기록 · 배포", desc: "채팅 지시로 데이터 기록과 코드 수정·배포" },
+  { id: "github", zone: "gh", title: "kdj-lighthouse repo", sub: "main 푸시 → 자동 배포", desc: "코드 원본, main 푸시 시 Pages 자동 배포" },
+];
+// kind: req(사용자 요청) auto(자동화) store(저장·배포) ext(외부 조회)
+const INFRA_EDGES = [
+  ["iphone", "worker", "req", "패스키·단축어 전송"],
+  ["pc", "pages", "req", "화면 접속"],
+  ["pc", "cdn", "ext", "폰트 로드"],
+  ["pages", "worker", "req", "API 호출"],
+  ["worker", "d1", "store", "읽기·쓰기"],
+  ["worker", "weather", "ext", "날씨 조회"],
+  ["newscron", "newssrc", "ext", "뉴스 수집"],
+  ["newscron", "workersai", "auto", "정리 요청"],
+  ["newscron", "d1", "store", "정리본 저장"],
+  ["skills", "worker", "auto", "API 토큰 기록"],
+  ["skills", "gmail", "auto", "메일 분류"],
+  ["skills", "yahoo", "ext", "시세·환율 조회"],
+  ["hook", "worker", "auto", "일정 해시 감지"],
+  ["hook", "gcal", "auto", "캘린더 동기화"],
+  ["groot", "worker", "auto", "기록·조회"],
+  ["groot", "github", "store", "코드 푸시"],
+  ["github", "pages", "store", "자동 배포"],
+];
+// [x, y, w, h] — 데스크톱 / 모바일(좁은 너비) 배치
+const INFRA_LAYOUT = {
+  desktop: {
+    vb: [1240, 720],
+    zones: { device: [20, 20, 250, 440], cf: [300, 20, 440, 440], ext: [770, 20, 450, 440], vm: [20, 490, 720, 210], gh: [770, 490, 450, 210] },
+    nodes: {
+      iphone: [45, 80, 200, 68], pc: [45, 190, 200, 68],
+      pages: [330, 80, 180, 68], worker: [530, 80, 180, 68], d1: [430, 210, 180, 68],
+      newscron: [330, 340, 180, 68], workersai: [530, 340, 180, 68],
+      gcal: [795, 75, 195, 60], gmail: [1005, 75, 195, 60], yahoo: [795, 165, 195, 60],
+      weather: [1005, 165, 195, 60], newssrc: [795, 255, 195, 60], cdn: [1005, 255, 195, 60],
+      skills: [45, 560, 200, 68], hook: [275, 560, 200, 68], groot: [505, 560, 200, 68],
+      github: [880, 560, 230, 68],
+    },
+  },
+  mobile: {
+    vb: [720, 1420],
+    zones: { device: [20, 20, 680, 190], cf: [20, 240, 680, 400], ext: [20, 670, 680, 330], vm: [20, 1030, 680, 200], gh: [20, 1260, 680, 140] },
+    nodes: {
+      iphone: [45, 80, 300, 84], pc: [375, 80, 300, 84],
+      pages: [45, 300, 300, 84], worker: [375, 300, 300, 84], d1: [210, 420, 300, 84],
+      newscron: [45, 530, 300, 84], workersai: [375, 530, 300, 84],
+      gcal: [45, 730, 300, 72], gmail: [375, 730, 300, 72], yahoo: [45, 820, 300, 72],
+      weather: [375, 820, 300, 72], newssrc: [45, 910, 300, 72], cdn: [375, 910, 300, 72],
+      skills: [45, 1090, 200, 84], hook: [260, 1090, 200, 84], groot: [475, 1090, 200, 84],
+      github: [210, 1310, 300, 72],
+    },
+  },
+};
+const infraNodeById = Object.fromEntries(INFRA_NODES.map((n) => [n.id, n]));
+function infraSvgHtml(mobile) {
+  const L = mobile ? INFRA_LAYOUT.mobile : INFRA_LAYOUT.desktop;
+  const center = (id) => { const [x, y, w, h] = L.nodes[id]; return [x + w / 2, y + h / 2]; };
+  const zones = INFRA_ZONES.map((z) => {
+    const [x, y, w, h] = L.zones[z.id];
+    return `<g class="infra-zone"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14"/>` +
+      `<text class="infra-zone-label" x="${x + 18}" y="${y + 34}">${esc(z.label)}</text></g>`;
+  }).join("");
+  const edges = INFRA_EDGES.map(([a, b, kind, label]) => {
+    const [x1, y1] = center(a), [x2, y2] = center(b);
+    return `<line class="infra-edge infra-edge-${kind}" data-from="${a}" data-to="${b}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#infra-arrow-${kind})"><title>${esc(infraNodeById[a].title)} → ${esc(infraNodeById[b].title)} · ${esc(label)}</title></line>`;
+  }).join("");
+  const markers = ["req", "auto", "store", "ext"].map((k) =>
+    `<marker id="infra-arrow-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="infra-arrow infra-arrow-${k}" d="M0,0 L10,5 L0,10 z"/></marker>`).join("");
+  const nodes = INFRA_NODES.map((n) => {
+    const [x, y, w, h] = L.nodes[n.id];
+    return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기">` +
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>` +
+      `<text class="infra-node-title" x="${x + w / 2}" y="${y + h / 2 - 4}" text-anchor="middle">${esc(n.title)}</text>` +
+      `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle">${esc(n.sub)}</text></g>`;
+  }).join("");
+  return `<svg class="infra-svg${mobile ? " is-mobile" : ""}" viewBox="0 0 ${L.vb[0]} ${L.vb[1]}" role="group" aria-label="인프라 구성도">` +
+    `<defs>${markers}</defs>${zones}${edges}${nodes}</svg>`;
+}
+function bindInfra(el) {
+  const wrap = el.querySelector(".infra-wrap");
+  if (!wrap) return;
+  const detail = el.querySelector(".infra-detail");
+  let selected = null;
+  const apply = () => {
+    const connected = new Set();
+    if (selected) {
+      connected.add(selected);
+      INFRA_EDGES.forEach(([a, b]) => {
+        if (a === selected) connected.add(b);
+        if (b === selected) connected.add(a);
+      });
+    }
+    wrap.classList.toggle("has-selection", !!selected);
+    wrap.querySelectorAll("[data-infra-node]").forEach((g) => {
+      const on = connected.has(g.dataset.infraNode);
+      g.classList.toggle("is-selected", g.dataset.infraNode === selected);
+      g.classList.toggle("is-connected", on && g.dataset.infraNode !== selected);
+      g.classList.toggle("is-dim", !!selected && !on);
+      g.setAttribute("aria-pressed", String(g.dataset.infraNode === selected));
+    });
+    wrap.querySelectorAll(".infra-edge").forEach((line) => {
+      const on = selected && (line.dataset.from === selected || line.dataset.to === selected);
+      line.classList.toggle("is-on", !!on);
+      line.classList.toggle("is-dim", !!selected && !on);
+    });
+    if (detail) {
+      if (!selected) {
+        detail.textContent = "노드를 누르면 연결된 구성 요소가 강조됩니다. 다시 누르면 해제됩니다.";
+      } else {
+        const n = infraNodeById[selected];
+        const links = INFRA_EDGES
+          .filter(([a, b]) => a === selected || b === selected)
+          .map(([a, b, , label]) => a === selected
+            ? `→ ${infraNodeById[b].title} (${label})`
+            : `← ${infraNodeById[a].title} (${label})`);
+        detail.textContent = `${n.title} — ${n.desc} · ${links.join(" · ")}`;
+      }
+    }
+  };
+  const render = () => {
+    const mobile = wrap.clientWidth > 0 && wrap.clientWidth < 700;
+    if (wrap.dataset.mode === String(mobile) && wrap.querySelector("svg")) return;
+    wrap.dataset.mode = String(mobile);
+    wrap.innerHTML = infraSvgHtml(mobile);
+    wrap.querySelectorAll("[data-infra-node]").forEach((g) => {
+      const toggle = () => { selected = selected === g.dataset.infraNode ? null : g.dataset.infraNode; apply(); };
+      g.addEventListener("click", toggle);
+      g.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
+      });
+    });
+    wrap.querySelector("svg")?.addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) { selected = null; apply(); }
+    });
+    apply();
+  };
+  render();
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(render).observe(wrap);
+}
+
 // ---------- 섹션 탭 (기존 seg 탭 패턴, ?tab= 쿼리로 상태 유지) ----------
 const ADMIN_TABS = [
   { id: "status", label: "현황" },
@@ -885,12 +1049,16 @@ export async function renderAdmin() {
       </div>
     </section>`;
 
-  // 인프라 구성도(그림 이미지 그대로) + 전체 헬스체크 + 자동 스킬 실행 상태
-  const infraHtml = card("인프라 구성도", "데이터 정본은 Cloudflare D1 · 인증은 패스키(WebAuthn)", `
-    <a class="infra-diagram" href="/infra-diagram.webp" target="_blank" rel="noopener">
-      <img src="/infra-diagram.webp" alt="KDJ Lighthouse 인프라 구성도" width="1680" height="1150" loading="lazy">
-    </a>
-    <p class="muted" style="margin-top:12px">이미지를 누르면 크게 볼 수 있습니다.</p>`);
+  // 인프라 구성도(실제 노드·연결선, 클릭 하이라이트) + 전체 헬스체크
+  const infraHtml = card("인프라 구성도", "데이터 정본은 Cloudflare D1 · 인증은 패스키(WebAuthn) · 노드를 누르면 연결이 강조됩니다", `
+    <div class="infra-wrap"></div>
+    <div class="infra-legend">
+      <span><i class="infra-key infra-key-req"></i>사용자 요청</span>
+      <span><i class="infra-key infra-key-auto"></i>자동화</span>
+      <span><i class="infra-key infra-key-store"></i>저장·배포</span>
+      <span><i class="infra-key infra-key-ext"></i>외부 조회</span>
+    </div>
+    <p class="muted infra-detail"></p>`);
 
   const hx = d.health_extra || {};
   const newsOk = (hx.news?.recent_26h ?? 0) > 0;
@@ -962,6 +1130,7 @@ export async function renderAdmin() {
       `<div class="admin-tabs-wrap">${segTabs(ADMIN_TABS, tab,
         { dataAttr: "admin-tab", label: "관리 섹션", mini: false, cls: "admin-tabs" })}</div>`)}
     ${panel("status", `
+    <div style="margin-bottom:20px">${infraHtml}</div>
     <div class="card" style="margin-bottom:20px">
       <div class="card-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
         <div>
@@ -985,7 +1154,6 @@ export async function renderAdmin() {
     </div>
     <div class="stack">${perfHtml}</div>
     <div class="stack">${quotaHtml}</div>
-    <div class="stack">${infraHtml}</div>
     <div class="stack">${healthHtml}</div>
     <div class="stack">${card("상태코드 (최근 7일)", "2xx 정상 · 3xx 리다이렉트 · 4xx/5xx 에러", `
         <div class="legend" style="gap:12px">
@@ -1063,6 +1231,7 @@ export async function renderAdmin() {
     e.currentTarget.textContent = foldState.err ? "접기" : `펼치기 · 전체 ${num(errDetail.length, 0)}건 보기`;
   });
   bindAdminTabs(el);
+  bindInfra(el);
   bindTips(el);
   bindStorage();
   bindRegistry();

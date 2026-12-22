@@ -379,12 +379,40 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
   .perf-tile { padding: var(--sp-3); }
 }
 
-/* 인프라 구성도 (관리): 그림 이미지 그대로, 카드 너비에 맞춰 축소 */
-.infra-diagram { display: block; min-width: 0; }
-.infra-diagram img {
-  display: block; width: 100%; height: auto; max-width: 100%;
-  border: 1px solid var(--border); border-radius: var(--radius); background: #fff;
-}
+/* 인프라 구성도 (관리): 실제 노드·연결선 SVG, 클릭 시 연결 하이라이트 */
+.infra-wrap { min-width: 0; }
+.infra-svg { display: block; width: 100%; height: auto; }
+.infra-zone rect { fill: var(--muted); stroke: var(--border); stroke-width: 1; }
+.infra-zone-label { fill: var(--muted-foreground); font-size: 19px; font-weight: 700; }
+.infra-edge { stroke-width: 2; opacity: .55; transition: opacity .16s ease; }
+.infra-edge-req { stroke: var(--down); }
+.infra-edge-auto { stroke: #9a3412; }
+.infra-edge-store { stroke: var(--ok); }
+.infra-edge-ext { stroke: var(--faint); }
+.infra-arrow-req { fill: var(--down); }
+.infra-arrow-auto { fill: #9a3412; }
+.infra-arrow-store { fill: var(--ok); }
+.infra-arrow-ext { fill: var(--faint); }
+.infra-edge.is-on { opacity: 1; stroke-width: 3.5; }
+.infra-edge.is-dim { opacity: .08; }
+.infra-node { cursor: pointer; transition: opacity .16s ease; outline: none; }
+.infra-node rect { fill: var(--card); stroke: var(--input); stroke-width: 1.5; }
+.infra-node:hover rect, .infra-node:focus-visible rect { stroke: var(--foreground); }
+.infra-node.is-selected rect { stroke: var(--foreground); stroke-width: 3; }
+.infra-node.is-connected rect { stroke: var(--down); stroke-width: 2.5; }
+.infra-node.is-dim { opacity: .28; }
+.infra-node-title { fill: var(--foreground); font-size: 19px; font-weight: 700; pointer-events: none; }
+.infra-node-sub { fill: var(--muted-foreground); font-size: 15px; pointer-events: none; }
+.infra-legend { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-top: var(--sp-3); font-size: 13px; color: var(--muted-foreground); }
+.infra-key { display: inline-block; width: 22px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+.infra-key-req { background: var(--down); }
+.infra-key-auto { background: #9a3412; }
+.infra-key-store { background: var(--ok); }
+.infra-key-ext { background: var(--faint); }
+.infra-svg.is-mobile .infra-zone-label { font-size: 30px; }
+.infra-svg.is-mobile .infra-node-title { font-size: 26px; }
+.infra-svg.is-mobile .infra-node-sub { font-size: 19px; }
+.infra-detail { margin-top: var(--sp-3); overflow-wrap: anywhere; }
 
 /* ---------- 차트 ---------- */
 .chart-wrap { position: relative; }
