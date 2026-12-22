@@ -384,7 +384,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-svg { display: block; width: 100%; height: auto; }
 .infra-zone rect { fill: var(--muted); stroke: var(--border); stroke-width: 1; }
 .infra-zone-label { fill: var(--muted-foreground); font-size: 19px; font-weight: 700; }
-.infra-edge { stroke-width: 2; opacity: .55; transition: opacity .16s ease; }
+.infra-edge { fill: none; stroke-width: 2; opacity: .55; transition: opacity .16s ease; }
 .infra-edge-req { stroke: var(--down); }
 .infra-edge-auto { stroke: #9a3412; }
 .infra-edge-store { stroke: var(--ok); }

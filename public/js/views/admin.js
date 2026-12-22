@@ -56,7 +56,8 @@ const INFRA_ZONES = [
   { id: "gh", label: "GitHub" },
 ];
 const INFRA_NODES = [
-  { id: "iphone", zone: "device", title: "iPhone 웹앱·단축어", sub: "패스키 · 승인문자/사진 OCR", desc: "웹앱 접속과 단축어(승인문자·사진 OCR) 전송" },
+  { id: "iphone", zone: "device", title: "iPhone 웹앱", sub: "패스키 로그인", desc: "홈 화면 웹앱으로 사이트 접속" },
+  { id: "shortcut", zone: "device", title: "iPhone 단축어", sub: "승인문자 · 사진 OCR", desc: "승인문자 원문과 사진 OCR 텍스트를 서버로 직접 전송 (Bearer 토큰)" },
   { id: "pc", zone: "device", title: "PC 브라우저", sub: "패스키 로그인", desc: "PC에서 사이트 접속·편집" },
   { id: "pages", zone: "cf", title: "Pages 프론트", sub: "정적 HTML/CSS/JS", desc: "화면 서빙 (main 푸시 시 자동 배포)" },
   { id: "worker", zone: "cf", title: "Worker API", sub: "인증 · 단축어 파서 · CRUD", desc: "패스키 인증, 단축어 파싱, 데이터 API" },
@@ -76,7 +77,8 @@ const INFRA_NODES = [
 ];
 // kind: req(사용자 요청) auto(자동화) store(저장·배포) ext(외부 조회)
 const INFRA_EDGES = [
-  ["iphone", "worker", "req", "패스키·단축어 전송"],
+  ["iphone", "pages", "req", "화면 접속"],
+  ["shortcut", "worker", "req", "승인문자·사진 OCR 전송"],
   ["pc", "pages", "req", "화면 접속"],
   ["pc", "cdn", "ext", "폰트 로드"],
   ["pages", "worker", "req", "API 호출"],
@@ -100,7 +102,7 @@ const INFRA_LAYOUT = {
     vb: [1240, 720],
     zones: { device: [20, 20, 250, 440], cf: [300, 20, 440, 440], ext: [770, 20, 450, 440], vm: [20, 490, 720, 210], gh: [770, 490, 450, 210] },
     nodes: {
-      iphone: [45, 80, 200, 68], pc: [45, 190, 200, 68],
+      iphone: [45, 70, 200, 68], shortcut: [45, 175, 200, 68], pc: [45, 280, 200, 68],
       pages: [330, 80, 180, 68], worker: [530, 80, 180, 68], d1: [430, 210, 180, 68],
       newscron: [330, 340, 180, 68], workersai: [530, 340, 180, 68],
       gcal: [795, 75, 195, 60], gmail: [1005, 75, 195, 60], yahoo: [795, 165, 195, 60],
@@ -110,31 +112,50 @@ const INFRA_LAYOUT = {
     },
   },
   mobile: {
-    vb: [720, 1420],
-    zones: { device: [20, 20, 680, 190], cf: [20, 240, 680, 400], ext: [20, 670, 680, 330], vm: [20, 1030, 680, 200], gh: [20, 1260, 680, 140] },
+    vb: [720, 1530],
+    zones: { device: [20, 20, 680, 300], cf: [20, 350, 680, 400], ext: [20, 780, 680, 330], vm: [20, 1140, 680, 200], gh: [20, 1370, 680, 140] },
     nodes: {
-      iphone: [45, 80, 300, 84], pc: [375, 80, 300, 84],
-      pages: [45, 300, 300, 84], worker: [375, 300, 300, 84], d1: [210, 420, 300, 84],
-      newscron: [45, 530, 300, 84], workersai: [375, 530, 300, 84],
-      gcal: [45, 730, 300, 72], gmail: [375, 730, 300, 72], yahoo: [45, 820, 300, 72],
-      weather: [375, 820, 300, 72], newssrc: [45, 910, 300, 72], cdn: [375, 910, 300, 72],
-      skills: [45, 1090, 200, 84], hook: [260, 1090, 200, 84], groot: [475, 1090, 200, 84],
-      github: [210, 1310, 300, 72],
+      iphone: [45, 80, 300, 84], pc: [375, 80, 300, 84], shortcut: [210, 190, 300, 84],
+      pages: [45, 410, 300, 84], worker: [375, 410, 300, 84], d1: [210, 530, 300, 84],
+      newscron: [45, 640, 300, 84], workersai: [375, 640, 300, 84],
+      gcal: [45, 840, 300, 72], gmail: [375, 840, 300, 72], yahoo: [45, 930, 300, 72],
+      weather: [375, 930, 300, 72], newssrc: [45, 1020, 300, 72], cdn: [375, 1020, 300, 72],
+      skills: [45, 1200, 200, 84], hook: [260, 1200, 200, 84], groot: [475, 1200, 200, 84],
+      github: [210, 1420, 300, 72],
     },
   },
 };
 const infraNodeById = Object.fromEntries(INFRA_NODES.map((n) => [n.id, n]));
 function infraSvgHtml(mobile) {
   const L = mobile ? INFRA_LAYOUT.mobile : INFRA_LAYOUT.desktop;
-  const center = (id) => { const [x, y, w, h] = L.nodes[id]; return [x + w / 2, y + h / 2]; };
+  // 연결선은 직선이 아니라 노드 경계에서 나가고 들어오는 곡선(베지어)으로 그린다
+  const edgePath = (a, b) => {
+    const A = L.nodes[a], B = L.nodes[b];
+    const ca = [A[0] + A[2] / 2, A[1] + A[3] / 2], cb = [B[0] + B[2] / 2, B[1] + B[3] / 2];
+    const dx = cb[0] - ca[0], dy = cb[1] - ca[1];
+    let p1, p2, d1, d2;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      const sgn = dx >= 0 ? 1 : -1;
+      p1 = [ca[0] + sgn * A[2] / 2, ca[1]]; p2 = [cb[0] - sgn * B[2] / 2, cb[1]];
+      d1 = [sgn, 0]; d2 = [-sgn, 0];
+    } else {
+      const sgn = dy >= 0 ? 1 : -1;
+      p1 = [ca[0], ca[1] + sgn * A[3] / 2]; p2 = [cb[0], cb[1] - sgn * B[3] / 2];
+      d1 = [0, sgn]; d2 = [0, -sgn];
+    }
+    const k = Math.max(48, Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) * 0.38);
+    const c1 = [p1[0] + d1[0] * k, p1[1] + d1[1] * k];
+    const c2 = [p2[0] + d2[0] * k, p2[1] + d2[1] * k];
+    const f = (n) => Math.round(n * 10) / 10;
+    return `M${f(p1[0])},${f(p1[1])} C${f(c1[0])},${f(c1[1])} ${f(c2[0])},${f(c2[1])} ${f(p2[0])},${f(p2[1])}`;
+  };
   const zones = INFRA_ZONES.map((z) => {
     const [x, y, w, h] = L.zones[z.id];
     return `<g class="infra-zone"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14"/>` +
       `<text class="infra-zone-label" x="${x + 18}" y="${y + 34}">${esc(z.label)}</text></g>`;
   }).join("");
   const edges = INFRA_EDGES.map(([a, b, kind, label]) => {
-    const [x1, y1] = center(a), [x2, y2] = center(b);
-    return `<line class="infra-edge infra-edge-${kind}" data-from="${a}" data-to="${b}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#infra-arrow-${kind})"><title>${esc(infraNodeById[a].title)} → ${esc(infraNodeById[b].title)} · ${esc(label)}</title></line>`;
+    return `<path class="infra-edge infra-edge-${kind}" data-from="${a}" data-to="${b}" d="${edgePath(a, b)}" marker-end="url(#infra-arrow-${kind})"><title>${esc(infraNodeById[a].title)} → ${esc(infraNodeById[b].title)} · ${esc(label)}</title></path>`;
   }).join("");
   const markers = ["req", "auto", "store", "ext"].map((k) =>
     `<marker id="infra-arrow-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="infra-arrow infra-arrow-${k}" d="M0,0 L10,5 L0,10 z"/></marker>`).join("");
@@ -249,7 +270,10 @@ function bindAdminTabs(el) {
       });
       $$("[data-admin-panel]", el).forEach((p) =>
         p.classList.toggle("hidden", p.dataset.adminPanel !== id));
-      navigateTo(id === "status" ? "/admin" : `/admin?tab=${id}`);
+      // 현황도 ?tab=status를 명시한다. 쿼리 없는 /admin은 navigate()의
+      // 같은 화면 가드에 걸려 옛 ?tab=가 URL에 남아, 새로고침하면
+      // 화면과 다른 탭(예: 데이터)이 다시 열렸다.
+      navigateTo(`/admin?tab=${id}`);
       window.scrollTo({ top: 0 });
       fade();
     }));
