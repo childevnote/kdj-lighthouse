@@ -96,9 +96,15 @@ check("자극 그래프 제거·피로도 근거 명시", !workoutSrc.includes("
 check("피로도 전신 앞면·뒷면 표시", workoutSrc.includes('panel("앞면"')
   && workoutSrc.includes('panel("뒷면"') && workoutSrc.includes("workout-body-svg"));
 const bodyMap = await import("../public/js/body-map.js");
-check("신체 구획 벡터(앞43·뒤25)", bodyMap.BODY_FRONT.length === 43
-  && bodyMap.BODY_BACK.length === 25
-  && bodyMap.BODY_FRONT.every((x) => x.d.startsWith("M") && x.d.endsWith("Z")));
+check("신체 구획 벡터(앞51·뒤33·세분화)", bodyMap.BODY_FRONT.length === 51
+  && bodyMap.BODY_BACK.length === 33
+  && bodyMap.BODY_FRONT.every((x) => x.d.startsWith("M") && x.d.endsWith("Z"))
+  && ["대흉근 상부", "대흉근 중부", "대흉근 하부", "전면 삼각근", "측면 삼각근", "이두근", "상완근"]
+    .every((part) => bodyMap.BODY_FRONT.some((x) => x.part === part))
+  && ["후면 삼각근", "측면 삼각근", "비복근 내측두", "비복근 외측두", "가자미근"]
+    .every((part) => bodyMap.BODY_BACK.some((x) => x.part === part))
+  && ![...bodyMap.BODY_FRONT, ...bodyMap.BODY_BACK]
+    .some((x) => ["어깨", "가슴", "이두", "종아리"].includes(x.part)));
 check("부위 목록 접힘 기본·펼치기 토글", workoutSrc.includes("data-workout-fatigue-toggle")
   && workoutSrc.includes("부위 목록 펼치기") && workoutSrc.includes("let fatigueListOpen = false"));
 check("신체도 호버 강조+마우스 옆 카드", workoutSrc.includes("data-body-part")
