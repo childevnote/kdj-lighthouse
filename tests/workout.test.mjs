@@ -443,6 +443,18 @@ check("서버 마지막 루틴 삭제 저장", r.status === 200 && r.data.plan.r
   && r.data.plan.activeRoutineId === null);
 r = await call("GET", "/api/workouts/plan");
 check("서버 루틴 없음 조회 유지", r.status === 200 && r.data.plan.routines.length === 0);
+r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", bodyWeightKg: 72.5 });
+check("서버 체중 저장", r.status === 200 && r.data.plan.bodyWeightKg === 72.5);
+r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", bodyWeightKg: 74.2 });
+check("서버 체중 수정", r.status === 200 && r.data.plan.bodyWeightKg === 74.2);
+r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "" });
+check("서버 체중 생략 시 기존 값 유지", r.status === 200 && r.data.plan.bodyWeightKg === 74.2);
+r = await call("GET", "/api/workouts/plan");
+check("서버 체중 조회 유지", r.status === 200 && r.data.plan.bodyWeightKg === 74.2);
+r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", bodyWeightKg: 10 });
+check("서버 체중 범위 검증 400", r.status === 400);
+r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", bodyWeightKg: null });
+check("서버 체중 명시적 null 삭제", r.status === 200 && r.data.plan.bodyWeightKg === null);
 const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
@@ -562,6 +574,24 @@ check("맨몸 볼륨 체중 있을 때만 포함·추가 무게 합산",
   && normalizeWorkoutPlan({ bodyWeightKg: 999 }).bodyWeightKg === null
   && workoutPlanPayload({ bodyWeightKg: 70 }).bodyWeightKg === 70
   && workoutTabSrc.includes("data-workout-body-weight"));
+{
+  const tabLoadFn = workoutTabSrc.slice(
+    workoutTabSrc.indexOf("function beginWorkoutTabLoading"),
+    workoutTabSrc.indexOf("function endWorkoutTabLoading"),
+  );
+  const bindFn = workoutTabSrc.slice(
+    workoutTabSrc.indexOf("function bind("),
+    workoutTabSrc.indexOf("function bind(") + 2500,
+  );
+  check("체중 입력 이벤트가 bind()에 연결되고 탭 전환 함수에 없음",
+    !tabLoadFn.includes("data-workout-body-weight")
+    && bindFn.includes('el.querySelector("[data-workout-body-weight]")')
+    && bindFn.includes("commitBodyWeight")
+    && bindFn.includes('addEventListener("input"')
+    && bindFn.includes('addEventListener("change"')
+    && bindFn.includes('addEventListener("keydown"')
+    && workoutTabSrc.includes("data-workout-bw-status"));
+}
 check("홈 최상단 볼륨·연속주 2열 카드", workoutTabSrc.includes("workout-overview")
   && workoutTabSrc.includes("grid grid-2 workout-overview")
   && workoutTabSrc.includes("workout-volume-mode")

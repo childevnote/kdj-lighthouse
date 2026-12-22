@@ -5896,18 +5896,26 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         activeRoutineId = "routine-1";
         routines = [{ id: activeRoutineId, name, ...fields }];
       }
-      // 체중(kg)은 루틴이 아니라 사용자 값이라 최상위에 둔다. 없으면 맨몸 볼륨 제외.
-      let bodyWeightKg = null;
-      if (b.bodyWeightKg != null && b.bodyWeightKg !== "") {
-        bodyWeightKg = Number(b.bodyWeightKg);
-        if (!Number.isFinite(bodyWeightKg) || bodyWeightKg < 20 || bodyWeightKg > 300) {
-          throw new HttpError(400, "체중은 20~300kg 사이여야 합니다.");
-        }
-      }
-      const plan = { ...fields, name, activeRoutineId, routines, bodyWeightKg };
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
+      // 체중(kg)은 루틴이 아니라 사용자 값이라 최상위에 둔다. 없으면 맨몸 볼륨 제외.
+      // PUT이어도 필드를 생략하면 기존 체중을 유지한다 (명시적 null/""만 삭제).
+      let bodyWeightKg = null;
+      if (Object.prototype.hasOwnProperty.call(b, "bodyWeightKg") && b.bodyWeightKg !== undefined) {
+        if (b.bodyWeightKg !== null && b.bodyWeightKg !== "") {
+          bodyWeightKg = Number(b.bodyWeightKg);
+          if (!Number.isFinite(bodyWeightKg) || bodyWeightKg < 20 || bodyWeightKg > 300) {
+            throw new HttpError(400, "체중은 20~300kg 사이여야 합니다.");
+          }
+        }
+      } else if (before?.value) {
+        try {
+          const prevBw = Number(JSON.parse(before.value)?.bodyWeightKg);
+          if (Number.isFinite(prevBw) && prevBw >= 20 && prevBw <= 300) bodyWeightKg = prevBw;
+        } catch { /* 기본값 null 유지 */ }
+      }
+      const plan = { ...fields, name, activeRoutineId, routines, bodyWeightKg };
       await atomicWrite(db, [{
         sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
          ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,

@@ -606,6 +606,9 @@ const workoutTab = () => {
   return WORKOUT_TABS.some((x) => x.id === t) ? t : "home";
 };
 const saveTimers = new Map();
+let planSaveSeq = 0;
+let planSavePending = 0;
+let bodyWeightTimer = null;
 
 const dowOf = (dateIso) => new Date(dateIso + "T00:00:00").getDay();
 const mondayOf = (dateIso) => {
@@ -705,35 +708,59 @@ export async function renderWorkout() {
       draw(el, monday);
     }
   });
+  const saveSeqBefore = planSaveSeq;
   const [data, planData] = await Promise.all([
     api(`/api/workouts?from=${from}&to=${to}`),
     api("/api/workouts/plan"),
   ]);
   logs = (data.workouts || []).filter(isWorkoutSetRecorded);
   historyLogs = logs;
-  if (planData?.plan) plan = normalizeWorkoutPlan(planData.plan);
+  if (planData?.plan && planSaveSeq === saveSeqBefore && planSavePending === 0) {
+    plan = normalizeWorkoutPlan(planData.plan);
+  }
   draw(el, monday);
   await targetsDone;
 }
 
-async function savePlan(el, monday, next, message, { onCommit } = {}) {
+function setBodyWeightStatus(el, text) {
+  const s = el.querySelector("[data-workout-bw-status]");
+  if (s) s.textContent = text;
+}
+
+async function savePlan(el, monday, next, message, { onCommit, redraw = true, onUpdate = null, onRollback = null, showBwStatus = false } = {}) {
+  const seq = ++planSaveSeq;
   const before = plan;
   plan = normalizeWorkoutPlan(next);
-  draw(el, monday);
-  setSaveState(el, "저장 중입니다.");
+  planSavePending += 1;
+  if (redraw) draw(el, monday);
+  else if (onUpdate) onUpdate();
+  const report = (text) => {
+    setSaveState(el, text);
+    if (showBwStatus) setBodyWeightStatus(el, text);
+  };
+  report("저장 중입니다.");
   try {
     const saved = await apiWrite("/api/workouts/plan", "PUT",
       workoutPlanPayload(plan), { silent: true });
+    if (seq !== planSaveSeq) return true;
     if (saved?.plan) plan = normalizeWorkoutPlan(saved.plan);
     onCommit?.();
-    draw(el, monday);
-    setSaveState(el, message || "저장했습니다.");
+    if (redraw) draw(el, monday);
+    else if (onUpdate) onUpdate();
+    report(message || "저장했습니다.");
     return true;
   } catch (e) {
+    if (seq !== planSaveSeq) return false;
     plan = before;
-    draw(el, monday);
-    setSaveState(el, friendlyErrorMessage(e, "저장하지 못했습니다. 다시 시도해 주세요."));
+    if (redraw) draw(el, monday);
+    else {
+      if (onRollback) onRollback();
+      if (onUpdate) onUpdate();
+    }
+    report(friendlyErrorMessage(e, "저장하지 못했습니다. 다시 시도해 주세요."));
     return false;
+  } finally {
+    planSavePending = Math.max(0, planSavePending - 1);
   }
 }
 
@@ -821,7 +848,7 @@ function fatigueHtml() {
 }
 
 // 홈 최상단 2열: 운동 볼륨 그래프(하루·한달·6개월·1년) + 연속 운동주
-function overviewHtml() {
+function volumeCardParts() {
   const series = workoutVolumeSeries(logs, volumeMode, todayIso(), plan.bodyWeightKg);
   const total = series.reduce((sum, d) => sum + d.value, 0);
   const rangeLabel = volumeMode === "day" ? "오늘 종목별"
@@ -829,28 +856,48 @@ function overviewHtml() {
     : volumeMode === "year" ? "최근 1년" : "최근 한달";
   const streak = workoutStreakWeeks(logs, todayIso(), plan.bodyWeightKg);
   const fmtKg = (v) => `${Math.round(v).toLocaleString("ko-KR")}kg`;
+  const desc = `${rangeLabel} 합계 ${fmtKg(total)} · 완료 세트의 부하 × 횟수입니다. ${plan.bodyWeightKg
+    ? `맨몸 운동은 체중 ${plan.bodyWeightKg}kg에 종목별 체중 비율을 곱해 포함합니다.`
+    : "체중을 입력하면 맨몸 운동도 체중 비율로 볼륨에 포함됩니다."}`;
+  const chart = barChart(series, { height: 180, colorFn: () => "var(--ok)",
+    tipFn: (d) => [d.tipLabel, `볼륨 ${fmtKg(d.value)}`, `완료 ${d.sets}세트 · ${d.days}일`] });
   const streakSub = !streak.lastDate
     ? "완료한 세트를 기록하면 연속 운동주가 시작됩니다."
     : streak.thisWeekDone
       ? `이번 주 ${streak.thisWeekDays}일 · 완료 ${streak.thisWeekSets}세트 · 볼륨 ${fmtKg(streak.thisWeekVolume)}입니다.`
       : `이번 주 기록이 아직 없습니다. 이번 주 운동하면 ${streak.nextWeekStreak}주차가 됩니다.`;
+  return { streak, fmtKg, desc, chart, streakSub };
+}
+
+function patchBodyWeightUi(el) {
+  const { fmtKg, desc, chart, streakSub } = volumeCardParts();
+  const descEl = el.querySelector("[data-workout-volume-desc]");
+  if (descEl) descEl.textContent = desc;
+  const chartBox = el.querySelector("[data-workout-volume-chart]");
+  if (chartBox) { chartBox.innerHTML = chart; bindTips(chartBox); }
+  const streakEl = el.querySelector("[data-workout-streak-sub]");
+  if (streakEl) streakEl.textContent = streakSub;
+  const sumVal = el.querySelector("[data-workout-summary-volume] .stat-value");
+  if (sumVal) sumVal.textContent = fmtKg(dayStats(selectedDate).volume);
+}
+
+function overviewHtml() {
+  const { streak, desc, chart, streakSub } = volumeCardParts();
   const weekDots = streak.weekDayDone.map((done, i) =>
     `<span class="workout-streak-day ${done ? "done" : ""}" title="${DOW[(i + 1) % 7]}요일${done ? " 운동 완료" : ""}">${DOW[(i + 1) % 7]}</span>`).join("");
   return `<div class="grid grid-2 workout-overview">
     <div class="card workout-volume-card">
       <div class="workout-ex-head"><div class="workout-ex-main">
         <h3 class="card-title">운동 볼륨</h3>
-        <p class="card-desc">${rangeLabel} 합계 ${fmtKg(total)} · 완료 세트의 부하 × 횟수입니다. ${plan.bodyWeightKg
-          ? `맨몸 운동은 체중 ${plan.bodyWeightKg}kg에 종목별 체중 비율을 곱해 포함합니다.`
-          : "체중을 입력하면 맨몸 운동도 체중 비율로 볼륨에 포함됩니다."}</p>
+        <p class="card-desc" data-workout-volume-desc>${esc(desc)}</p>
         <label class="workout-bw-field"><span>체중(kg)</span>
           <input type="number" inputmode="decimal" min="20" max="300" step="0.1"
             data-workout-body-weight placeholder="입력 안 하면 맨몸 제외"
-            value="${plan.bodyWeightKg ?? ""}"></label>
+            value="${plan.bodyWeightKg ?? ""}">
+          <span class="workout-bw-status" data-workout-bw-status aria-live="polite"></span></label>
       </div>
       ${segTabs(WORKOUT_VOLUME_MODES, volumeMode, { dataAttr: "workout-volume-mode", label: "볼륨 기간" })}</div>
-      ${barChart(series, { height: 180, colorFn: () => "var(--ok)",
-        tipFn: (d) => [d.tipLabel, `볼륨 ${fmtKg(d.value)}`, `완료 ${d.sets}세트 · ${d.days}일`] })}
+      <div data-workout-volume-chart>${chart}</div>
     </div>
     <div class="card workout-streak-card">
       <div class="workout-ex-head"><div class="workout-ex-main">
@@ -858,7 +905,7 @@ function overviewHtml() {
         <p class="card-desc">월요일부터 일요일까지 한 주에 완료 세트가 있으면 운동한 주로 셉니다.</p>
       </div></div>
       <p class="workout-streak-value">${streak.current}<span>주차 연속</span></p>
-      <p class="card-desc workout-streak-sub">${esc(streakSub)}</p>
+      <p class="card-desc workout-streak-sub" data-workout-streak-sub>${esc(streakSub)}</p>
       <div class="workout-streak-week" aria-label="이번 주 요일별 운동 여부">${weekDots}</div>
       <div class="workout-streak-meta">
         <span>최장 연속 <strong>${streak.longest}주</strong></span>
@@ -1203,7 +1250,7 @@ function draw(el, monday) {
     <div class="card">${statBlock({ label: isToday ? "오늘 진행" : "선택일 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
       sub: routine ? `${fmtDate(selectedDate)} · DAY ${routine.day} ${routine.title}` : fmtDate(selectedDate),
       bar: routine ? { ratio: stats.total ? stats.done / stats.total : 0 } : null })}</div>
-    <div class="card">${statBlock({ label: isToday ? "오늘 볼륨" : "선택일 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
+    <div class="card" data-workout-summary-volume>${statBlock({ label: isToday ? "오늘 볼륨" : "선택일 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
       sub: "완료 세트의 무게 × 횟수 합계입니다." })}</div>
     <div class="card">${statBlock({ label: "이번 주 진행", value: `${weekDone} / ${weekTotal}세트`,
       sub: `이번 주 운동일 ${7 - restDows.length}일 기준입니다.`,
@@ -1259,17 +1306,6 @@ function beginWorkoutTabLoading(el, btn) {
   const seq = ++workoutTabLoadSeq;
   el.setAttribute("aria-busy", "true");
   el.classList.add("workout-switching");
-  el.querySelector("[data-workout-body-weight]")?.addEventListener("change", (e) => {
-    const v = e.target.value.trim() === "" ? null : Number(e.target.value);
-    if (v != null && (!Number.isFinite(v) || v < 20 || v > 300)) {
-      draw(el, monday);
-      setSaveState(el, "체중은 20~300kg 사이로 입력해 주세요.");
-      return;
-    }
-    if (v === (plan.bodyWeightKg ?? null)) return;
-    savePlan(el, monday, { ...plan, bodyWeightKg: v },
-      v == null ? "체중을 지웠습니다. 맨몸 운동은 볼륨에서 제외됩니다." : "체중을 저장했습니다.");
-  });
   el.querySelectorAll("[data-workout-tab]").forEach((b) => {
     const on = b === btn;
     b.classList.toggle("active", on);
@@ -1309,6 +1345,53 @@ function endWorkoutTabLoading(el, seq) {
 
 function bind(el, monday) {
   bindTips(el);
+  const bwInput = el.querySelector("[data-workout-body-weight]");
+  const commitBodyWeight = (input, { allowEmpty = true } = {}) => {
+    if (!input || !input.isConnected) return;
+    const raw = input.value.trim();
+    const v = raw === "" ? null : Number(raw);
+    if (v == null && !allowEmpty) return;
+    if (v != null && (!Number.isFinite(v) || v < 20 || v > 300)) {
+      input.value = plan.bodyWeightKg ?? "";
+      setSaveState(el, "체중은 20~300kg 사이로 입력해 주세요.");
+      setBodyWeightStatus(el, "체중은 20~300kg 사이로 입력해 주세요.");
+      return;
+    }
+    if (v === (plan.bodyWeightKg ?? null)) return;
+    savePlan(el, monday, { ...plan, bodyWeightKg: v },
+      v == null ? "체중을 지웠습니다. 맨몸 운동은 볼륨에서 제외됩니다." : "체중을 저장했습니다.",
+      {
+        redraw: false,
+        showBwStatus: true,
+        onUpdate: () => patchBodyWeightUi(el),
+        onRollback: () => { if (input.isConnected) input.value = plan.bodyWeightKg ?? ""; },
+      });
+  };
+  if (bwInput) {
+    bwInput.addEventListener("input", () => {
+      clearTimeout(bodyWeightTimer);
+      const raw = bwInput.value.trim();
+      if (raw === "" || /[.,]$/.test(raw)) return;
+      const v = Number(raw);
+      if (!Number.isFinite(v) || v < 20 || v > 300) return;
+      bodyWeightTimer = setTimeout(() => {
+        bodyWeightTimer = null;
+        commitBodyWeight(bwInput, { allowEmpty: false });
+      }, 500);
+    });
+    bwInput.addEventListener("change", () => {
+      clearTimeout(bodyWeightTimer);
+      bodyWeightTimer = null;
+      commitBodyWeight(bwInput, { allowEmpty: true });
+    });
+    bwInput.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      clearTimeout(bodyWeightTimer);
+      bodyWeightTimer = null;
+      commitBodyWeight(bwInput, { allowEmpty: true });
+    });
+  }
   el.querySelectorAll("[data-workout-cols]").forEach((b) =>
     b.addEventListener("click", () => {
       const cols = Number(b.dataset.workoutCols);
@@ -1321,6 +1404,11 @@ function bind(el, monday) {
     b.addEventListener("click", () => { muscleDetailOpen = !muscleDetailOpen; draw(el, monday); }));
   el.querySelectorAll("[data-workout-volume-mode]").forEach((b) =>
     b.addEventListener("click", () => {
+      if (bwInput) {
+        clearTimeout(bodyWeightTimer);
+        bodyWeightTimer = null;
+        commitBodyWeight(bwInput, { allowEmpty: true });
+      }
       if (b.dataset.workoutVolumeMode === volumeMode) return;
       volumeMode = b.dataset.workoutVolumeMode;
       draw(el, monday);
@@ -1329,6 +1417,11 @@ function bind(el, monday) {
     b.addEventListener("click", async () => {
       const id = b.dataset.workoutTab;
       if (id === workoutTab() && !el.classList.contains("workout-switching")) return;
+      if (bwInput && bodyWeightTimer) {
+        clearTimeout(bodyWeightTimer);
+        bodyWeightTimer = null;
+        commitBodyWeight(bwInput, { allowEmpty: false });
+      }
       clearRoutineEdit(); // 다른 탭 이동 시 저장되지 않은 루틴 수정 내용은 버린다
       const seq = beginWorkoutTabLoading(el, b);
       try {
