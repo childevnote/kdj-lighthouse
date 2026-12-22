@@ -2437,15 +2437,24 @@ async function recordNewsError(db, tab, e) {
 // 크론 워커(kdj-news-cron)가 수집·정리한 뉴스를 D1에서 읽는다.
 // 최근 수집이 26시간 이내고 3건 이상일 때만 DB를 쓰고, 아니면 기존 RSS 방식으로 폴백.
 async function getNewsFromDb(tab, db) {
-  if (!db || tab === "popular") return null;
+  if (!db) return null;
   try {
-    const rows = (await db.prepare(
-      `SELECT title, source, tag, link, summary, published_at, collected_at
-         FROM news_items
-        WHERE tab = ? AND collected_at >= datetime('now', '-26 hours')
-        ORDER BY published_at DESC, collected_at DESC LIMIT ?`
+    // 인기는 최신 수집 배치(상위 7건, 크론이 매시 순위·수집 시각 갱신)를
+    // 순위 순서로 돌려준다. 나머지 탭은 발행 시각순.
+    const rows = (await db.prepare(tab === "popular"
+      ? `SELECT title, source, tag, link, summary, published_at, collected_at, rank
+           FROM news_items
+          WHERE tab = ? AND collected_at >= datetime('now', '-26 hours')
+            AND batch = (SELECT MAX(batch) FROM news_items WHERE tab = 'popular')
+          ORDER BY rank ASC LIMIT ?`
+      : `SELECT title, source, tag, link, summary, published_at, collected_at
+           FROM news_items
+          WHERE tab = ? AND collected_at >= datetime('now', '-26 hours')
+          ORDER BY published_at DESC, collected_at DESC LIMIT ?`
     ).bind(tab, NEWS_LIMIT).all()).results;
     if (!rows || rows.length < 3) return null;
+    if (tab === "popular")
+      rows.sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99));
     return {
       tab,
       as_of: new Date().toISOString(),
@@ -2454,7 +2463,7 @@ async function getNewsFromDb(tab, db) {
         summary: r.summary || null, published_at: r.published_at,
       })),
     };
-  } catch { return null; /* 테이블 없음 등 → RSS 폴백 */ }
+  } catch { return null; /* 테이블 없음·rank 열 없음 등 → RSS 폴백 */ }
 }
 
 async function getNews(tab, { ctx = null, origin = "https://kdj-lighthouse.pages.dev", db = null } = {}) {

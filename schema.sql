@@ -307,11 +307,14 @@ CREATE TABLE IF NOT EXISTS news_items (
   title TEXT NOT NULL,
   source TEXT,
   tag TEXT,
-  link TEXT NOT NULL UNIQUE,
+  link TEXT NOT NULL,
   summary TEXT,
   summary_kind TEXT,
   published_at TEXT,
-  collected_at TEXT NOT NULL DEFAULT (datetime('now'))
+  collected_at TEXT NOT NULL DEFAULT (datetime('now')),
+  rank INTEGER,
+  batch INTEGER,
+  UNIQUE (tab, link)
 );
 
 CREATE TABLE IF NOT EXISTS workout_logs (

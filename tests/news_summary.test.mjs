@@ -32,6 +32,10 @@ const { check, finish } = createChecker();
     p.includes("과하게 짧게 요약하지는 말되") && p.includes("핵심 수치") &&
     p.includes("한국어 문장으로만") && p.includes("2~4개 문단") &&
     p.includes("## 핵심") && p.includes("## 정리") && p.includes("NVDA 보유자 관점"));
+  const pp = summaryPrompt(
+    { title: "화제 기사", source: "예시신문", tag: "1위 화제검색어", tab: "popular" }, "본문");
+  check("프롬프트: 인기는 보유자 관점이 아니라 화제 이유",
+    pp.includes("왜 화제가 됐고") && !pp.includes("보유자 관점"));
 }
 
 // 품질 게이트: 외국어 혼입·형식 누락 거부
@@ -61,8 +65,18 @@ const { check, finish } = createChecker();
   const item = (title, link) =>
     `<item><title>${title}</title><link>${link}</link><description>설명 문장입니다. 자세한 내용은 본문에 있습니다.</description>` +
     `<pubDate>Sat, 19 Dec 2026 10:00:00 GMT</pubDate><News:Source>한국경제</News:Source></item>`;
+  let trendOrder = ["가", "나"];
+  const trendItem = (k) =>
+    `<item><title>화제${k}</title><link>https://trends.google.com/trending?geo=KR</link>` +
+    `<pubDate>Sat, 19 Dec 2026 10:00:00 GMT</pubDate>` +
+    `<ht:news_item><ht:news_item_title>화제${k} 관련 기사</ht:news_item_title>` +
+    `<ht:news_item_url>https://example.com/trend-${k === "가" ? "a" : "b"}</ht:news_item_url>` +
+    `<ht:news_item_source>예시신문</ht:news_item_source>` +
+    `<ht:news_item_snippet>화제${k} 설명 문장입니다.</ht:news_item_snippet></ht:news_item></item>`;
   const fetchFn = async (url) => {
     const u = decodeURIComponent(String(url));
+    if (u.includes("trends.google.com"))
+      return new Response(rss(trendOrder.map(trendItem).join("")), { status: 200 });
     if (u.includes("bing.com") && u.includes("엔비디아"))
       return new Response(rss(item("엔비디아 실적 서프라이즈", "https://example.com/a1")), { status: 200 });
     if (u.includes("bing.com") || u.includes("google.com") || u.includes("yna.co.kr")
@@ -81,14 +95,28 @@ const { check, finish } = createChecker();
     VALUES ('stocks','옛 기사','https://example.com/old','요약',datetime('now','-8 days'))`);
 
   const r1 = await collectNews(env, fetchFn);
-  check("수집 1회: 새 기사 AI 정리 저장",
-    r1.stored === 1 && r1.ai === 1, JSON.stringify(r1));
-  const rows = sqlite.prepare("SELECT * FROM news_items").all();
+  check("수집 1회: 새 기사 AI 정리 저장 (인기 2건 포함)",
+    r1.stored === 3 && r1.ai === 3, JSON.stringify(r1));
+  const rows = sqlite.prepare("SELECT * FROM news_items ORDER BY tab, rank").all();
   check("7일 지난 기사 삭제 + 정리본 저장",
-    rows.length === 1 && rows[0].title.includes("엔비디아") &&
-    rows[0].summary.includes("## 핵심") && rows[0].summary_kind.startsWith("ai:"));
+    rows.length === 3 && rows.some((r) => r.title.includes("엔비디아")) &&
+    rows.every((r) => r.summary.includes("## 핵심") && r.summary_kind.startsWith("ai:")));
+  const pop = rows.filter((r) => r.tab === "popular");
+  check("인기: 순위·태그·관련 기사로 저장",
+    pop.length === 2 && pop[0].rank === 1 && pop[0].tag === "1위 화제가" &&
+    pop[1].rank === 2 && pop[0].title === "화제가 관련 기사",
+    JSON.stringify(pop));
+  // 순위 뒤집어 재수집: 새 저장 없이 순위만 갱신
+  trendOrder = ["나", "가"];
   const r2 = await collectNews(env, fetchFn);
   check("재수집: 중복 기사 스킵", r2.stored === 0 && r2.fresh === 0, JSON.stringify(r2));
+  const pop2 = sqlite.prepare(
+    "SELECT * FROM news_items WHERE tab = 'popular' ORDER BY rank").all();
+  check("인기 재수집: 순위 갱신, 정리본 유지",
+    pop2[0].title === "화제나 관련 기사" && pop2[0].tag === "1위 화제나" &&
+    pop2[1].title === "화제가 관련 기사" &&
+    pop2.every((r) => r.summary.includes("## 핵심")),
+    JSON.stringify(pop2.map((r) => [r.rank, r.tag])));
 }
 
 // AI 실패 시 추출 폴백
@@ -99,7 +127,7 @@ const { check, finish } = createChecker();
   check("추출 폴백 형식", out.kind === "extract" && out.summary.includes("## 핵심"));
 }
 
-// 사이트: DB 정리본 우선, 없으면 RSS 폴백 / 인기 탭은 DB 안 씀
+// 사이트: DB 정리본 우선, 없으면 RSS 폴백 / 인기 탭도 DB 정리본(순위순)
 {
   const payload = `v1.${Date.now() + 30 * 86400000}`;
   const sig = createHmac("sha256", "test-secret").update(payload).digest("base64url");
@@ -122,6 +150,24 @@ const { check, finish } = createChecker();
     res.status === 200 && d.items.length === 4 &&
     d.items[0].summary.includes("정리본") && d.items[0].tag === "NVDA",
     JSON.stringify(d).slice(0, 200));
+  // 인기: 오래된 배치(2시간 전, 순위 다름)보다 최신 배치를 순위순으로
+  for (let i = 0; i < 3; i++) {
+    sqlite.exec(`INSERT INTO news_items (tab,title,source,tag,link,summary,summary_kind,published_at,collected_at,rank,batch)
+      VALUES ('popular','옛 인기 ${i}','예시신문','${i + 1}위 옛검색어${i}','https://example.com/oldpop${i}',
+        '## 핵심\n옛 정리본','ai:test','2026-12-19T10:00:00.000Z',datetime('now','-2 hours'),${i + 1},1)`);
+    sqlite.exec(`INSERT INTO news_items (tab,title,source,tag,link,summary,summary_kind,published_at,rank,batch)
+      VALUES ('popular','인기 기사 ${2 - i}','예시신문','${3 - i}위 검색어${2 - i}','https://example.com/pop${i}',
+        '## 핵심\n인기 정리본 ${2 - i}','ai:test','2026-12-19T10:00:00.000Z',${3 - i},2)`);
+  }
+  const pres = await worker.fetch(new Request(HOST + "/api/news?tab=popular", {
+    headers: { cookie },
+  }), env, {});
+  const pd = await pres.json();
+  check("사이트 인기 DB 정리본 순위순 반환 (모달용 summary 포함)",
+    pres.status === 200 && pd.items.length === 3 &&
+    pd.items.map((i) => i.title).join(",") === "인기 기사 0,인기 기사 1,인기 기사 2" &&
+    pd.items.every((i) => i.summary && i.summary.includes("인기 정리본")),
+    JSON.stringify(pd).slice(0, 300));
 }
 
 // 프론트: 모달 카드 + 원문 보기, 정리본 없으면 기존 링크

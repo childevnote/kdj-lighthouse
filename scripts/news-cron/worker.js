@@ -1,13 +1,13 @@
 // KDJ 뉴스 수집 크론 워커 (Cloudflare Cron Trigger, 매시 정각)
 // Pages Functions는 Cron Trigger를 지원하지 않아 별도 워커로 분리했다.
-// 종목/경제/국내 뉴스를 수집해 본문을 가져오고 Workers AI로 한국어 정리본을
+// 종목/경제/국내/인기 뉴스를 수집해 본문을 가져오고 Workers AI로 한국어 정리본을
 // 만들어 사이트와 같은 D1(news_items)에 저장한다. 사이트는 DB에서 읽어
 // 모달 카드로 보여주고, DB가 비면 기존 RSS 캐시 방식으로 폴백한다.
 // 배포: scripts/news-cron/deploy.py (바인딩 DB·AI·CRON_KEY, 크론 0 * * * *)
 
 const NEWS_LIMIT = 7;
 const CANDIDATES_PER_TAB = 10;
-const MAX_SUMMARIZE_PER_RUN = 12; // Workers AI 무료 한도(일 10,000 뉴런) 보호
+const MAX_SUMMARIZE_PER_RUN = 16; // Workers AI 무료 한도(일 10,000 뉴런) 보호 (인기 탭 포함)
 const RETENTION_DAYS = 7;
 
 const googleNewsUrl = (q) =>
@@ -29,6 +29,11 @@ const NEWS_SOURCES = {
     { tag: "경향신문", url: "https://www.khan.co.kr/rss/rssdata/total_news.xml", source: "경향신문" },
     { tag: "조선일보", url: "https://www.chosun.com/arc/outboundfeeds/rss/?outputType=xml", source: "조선일보" },
     { tag: "SBS", url: "https://news.sbs.co.kr/news/SectionRssFeed.do?sectionId=01&plink=RSSREADER", source: "SBS" },
+  ],
+  // 인기: 구글 트렌드 한국 일간 인기 검색어 RSS (검색어 순위 + 관련 기사).
+  // 사이트 워커 NEWS_SOURCES.popular와 같은 소스. 순위 순서 그대로 수집·저장한다.
+  popular: [
+    { tag: null, url: "https://trends.google.com/trending/rss?geo=KR", kind: "trends" },
   ],
 };
 
@@ -58,12 +63,55 @@ export const NEWS_DDL = `CREATE TABLE IF NOT EXISTS news_items (
   title TEXT NOT NULL,
   source TEXT,
   tag TEXT,
-  link TEXT NOT NULL UNIQUE,
+  link TEXT NOT NULL,
   summary TEXT,
   summary_kind TEXT,
   published_at TEXT,
-  collected_at TEXT NOT NULL DEFAULT (datetime('now'))
+  collected_at TEXT NOT NULL DEFAULT (datetime('now')),
+  rank INTEGER,
+  batch INTEGER,
+  UNIQUE (tab, link)
 )`;
+
+// 기존 테이블(link 단독 UNIQUE — 같은 기사가 인기+국내 양쪽에 못 들어감)을
+// (tab, link) UNIQUE + rank 열로 옮긴다. 중단돼도 다음 실행에서 이어서 복구한다.
+export async function ensureNewsSchema(db) {
+  const tables = (await db.prepare(
+    "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('news_items', 'news_items_new')"
+  ).all()).results || [];
+  const cur = tables.find((t) => t.name === "news_items");
+  const staged = tables.find((t) => t.name === "news_items_new");
+  if (staged && !cur) {
+    await db.prepare("ALTER TABLE news_items_new RENAME TO news_items").run();
+    return;
+  }
+  if (staged && cur) {
+    await db.prepare(`INSERT OR IGNORE INTO news_items_new
+      (id, tab, title, source, tag, link, summary, summary_kind, published_at, collected_at, rank, batch)
+      SELECT id, tab, title, source, tag, link, summary, summary_kind, published_at, collected_at,
+        ${/\brank\b/.test(cur.sql || "") ? "rank" : "NULL"},
+        ${/\bbatch\b/.test(cur.sql || "") ? "batch" : "NULL"} FROM news_items`).run();
+    await db.prepare("DROP TABLE news_items").run();
+    await db.prepare("ALTER TABLE news_items_new RENAME TO news_items").run();
+    return;
+  }
+  if (!cur) { await db.prepare(NEWS_DDL).run(); return; }
+  if (/link TEXT NOT NULL UNIQUE/.test(cur.sql || "")) {
+    await db.prepare(NEWS_DDL.replace("news_items", "news_items_new")).run();
+    await db.prepare(`INSERT OR IGNORE INTO news_items_new
+      (id, tab, title, source, tag, link, summary, summary_kind, published_at, collected_at, rank, batch)
+      SELECT id, tab, title, source, tag, link, summary, summary_kind, published_at, collected_at,
+        ${/\brank\b/.test(cur.sql || "") ? "rank" : "NULL"},
+        ${/\bbatch\b/.test(cur.sql || "") ? "batch" : "NULL"} FROM news_items`).run();
+    await db.prepare("DROP TABLE news_items").run();
+    await db.prepare("ALTER TABLE news_items_new RENAME TO news_items").run();
+    return;
+  }
+  for (const col of ["rank", "batch"]) {
+    try { await db.prepare(`ALTER TABLE news_items ADD COLUMN ${col} INTEGER`).run(); }
+    catch { /* 이미 있음 */ }
+  }
+}
 
 function decodeXmlEntities(s) {
   return String(s ?? "")
@@ -104,6 +152,36 @@ export function parseRssItems(xml, { source = null, tag = null, must = null } = 
     items.push({
       title, link, source: src, tag,
       description: rssField(raw, "description").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+      published_at: Number.isFinite(pub) ? new Date(pub).toISOString() : null,
+    });
+  }
+  return items;
+}
+
+// 구글 트렌드 RSS 파싱 → 순위 순서 그대로. 사이트 워커 parseTrendsItems와 동일 규칙,
+// 정리 입력용으로 관련 기사 요약(ht:news_item_snippet)을 description에 담는다.
+export function parseTrendsItems(xml) {
+  const items = [];
+  for (const m of String(xml).matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/g)) {
+    if (items.length >= NEWS_LIMIT) break;
+    const raw = m[1];
+    const keyword = rssField(raw, "title");
+    if (!keyword) continue;
+    const rank = items.length + 1;
+    const news = raw.match(/<ht:news_item>([\s\S]*?)<\/ht:news_item>/)?.[1] || "";
+    const artTitle = news ? rssField(news, "ht:news_item_title") : "";
+    const artUrl = news ? rssField(news, "ht:news_item_url") : "";
+    const artSource = news ? rssField(news, "ht:news_item_source") : "";
+    const snippet = news ? rssField(news, "ht:news_item_snippet") : "";
+    const pub = Date.parse(rssField(raw, "pubDate") || rssField(raw, "dc:date") || "");
+    items.push({
+      title: artTitle || keyword,
+      link: /^https?:\/\//i.test(artUrl) ? artUrl
+        : (rssField(raw, "link") || "https://trends.google.com/trending?geo=KR"),
+      source: artSource || "구글 트렌드",
+      tag: `${rank}위 ${keyword}`,
+      rank,
+      description: snippet.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
       published_at: Number.isFinite(pub) ? new Date(pub).toISOString() : null,
     });
   }
@@ -168,7 +246,9 @@ async function fetchSources(sources, fetchFn) {
           signal: AbortSignal.timeout(8000),
         });
         if (!r.ok) throw new Error(`rss ${r.status}`);
-        settled[i] = parseRssItems(await r.text(), sources[i]);
+        settled[i] = sources[i].kind === "trends"
+          ? parseTrendsItems(await r.text())
+          : parseRssItems(await r.text(), sources[i]);
       } catch { settled[i] = []; }
     }
   }));
@@ -224,9 +304,11 @@ export function summaryPrompt(item, body) {
     "## 정리",
     "(2~4개 문단. 배경, 구체적 수치와 사실, 관계자 발언·인용, 전망이나 쟁점을 나눠서)",
     "## 왜 중요한가",
-    item.tag
-      ? `(${item.tag} 보유자 관점에서 이 소식이 왜 중요한지 2~3문장)`
-      : "(이 소식이 시장·생활에 왜 중요한지 2~3문장)",
+    item.tab === "popular"
+      ? "(이 검색어가 왜 화제가 됐고 지금 어떤 상황인지 2~3문장)"
+      : item.tag && (!item.tab || item.tab === "stocks")
+        ? `(${item.tag} 보유자 관점에서 이 소식이 왜 중요한지 2~3문장)`
+        : "(이 소식이 시장·생활에 왜 중요한지 2~3문장)",
     "",
     `제목: ${item.title}`,
     `출처: ${item.source || "-"}`,
@@ -284,14 +366,21 @@ export function extractiveSummary(item, body) {
 
 export async function collectNews(env, fetchFn = fetch) {
   const db = env.DB;
-  await db.prepare(NEWS_DDL).run();
+  await ensureNewsSchema(db);
   await db.prepare(
     `DELETE FROM news_items WHERE collected_at < datetime('now', '-${RETENTION_DAYS} days')`
   ).run();
 
   const candidates = [];
-  for (const tab of ["stocks", "macro", "domestic"]) {
+  // 인기를 먼저 처리해 정리 상한에 걸려도 순위 건이 모달로 열리게 한다
+  for (const tab of ["popular", "stocks", "macro", "domestic"]) {
     const lists = await fetchSources(tab === "stocks" ? await newsStockSources(db) : NEWS_SOURCES[tab], fetchFn);
+    if (tab === "popular") {
+      // 순위가 곧 정렬이라 합병·시간순 정렬 없이 상위 7건 그대로
+      for (const it of lists.flat().slice(0, NEWS_LIMIT))
+        candidates.push({ tab, ...it });
+      continue;
+    }
     const filtered = tab === "stocks"
       ? lists.map((l) => l.filter((it) => /[가-힣]/.test(it.title)))
       : lists;
@@ -299,12 +388,21 @@ export async function collectNews(env, fetchFn = fetch) {
       candidates.push({ tab, ...it });
   }
 
-  // 이미 저장된 링크는 건너뛴다 (새 기사만 처리)
+  // 이미 저장된 링크는 건너뛴다 (새 기사만 처리). 같은 기사라도 탭이 다르면 별도 행.
+  // 인기는 이미 저장된 건도 순위·태그·수집 시각을 갱신해 최신 순위 배치가 유지되게 한다
+  // (정리본은 다시 만들지 않는다).
   const fresh = [];
+  const batch = Date.now(); // 이번 수집 배치 (인기 최신 순위 묶음 식별)
   for (const it of candidates) {
-    const seen = await db.prepare("SELECT id FROM news_items WHERE link = ?")
-      .bind(it.link).first();
-    if (!seen) fresh.push(it);
+    const seen = await db.prepare("SELECT id FROM news_items WHERE tab = ? AND link = ?")
+      .bind(it.tab, it.link).first();
+    if (!seen) { fresh.push(it); continue; }
+    if (it.tab === "popular") {
+      await db.prepare(
+        `UPDATE news_items SET title = ?, source = ?, tag = ?, rank = ?, batch = ?,
+           published_at = ?, collected_at = datetime('now') WHERE id = ?`
+      ).bind(it.title, it.source, it.tag, it.rank ?? null, batch, it.published_at, seen.id).run();
+    }
   }
 
   let stored = 0, aiCount = 0;
@@ -315,10 +413,11 @@ export async function collectNews(env, fetchFn = fetch) {
     if (result.kind.startsWith("ai:")) aiCount++;
     await db.prepare(
       `INSERT OR IGNORE INTO news_items
-         (tab, title, source, tag, link, summary, summary_kind, published_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+         (tab, title, source, tag, link, summary, summary_kind, published_at, rank, batch)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(it.tab, it.title, it.source, it.tag, it.link,
-      result.summary, result.kind, it.published_at).run();
+      result.summary, result.kind, it.published_at, it.rank ?? null,
+      it.tab === "popular" ? batch : null).run();
     stored++;
   }
   return {
