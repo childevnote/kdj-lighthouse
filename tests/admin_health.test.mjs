@@ -53,4 +53,37 @@ check("구성도 연결 정확성 (폰트 양쪽 기기·cs 정기·Worker 환�
   admin.includes('["iphone", "cdn"') && admin.includes('["pc", "cdn"')
   && admin.includes('["skills", "gcal"') && admin.includes('["worker", "yahoo"')
   && admin.includes('"iphone>cdn"') && admin.includes('"skills>gcal"') && admin.includes('"worker>yahoo"'));
+
+// 구성도 간격 통일: 노드-노드 40, 노드-영역 경계 24(상단 이름 자리 56), 영역-영역 64
+const infraLayout = Function("return " + admin.match(/const INFRA_LAYOUT = (\{[\s\S]*?\n\});/)[1])();
+const infraZoneOf = { iphone: "device", pc: "device", shortcut: "device", pages: "cf", worker: "cf", d1: "cf", newscron: "cf", workersai: "cf", weather: "ext", cdn: "ext", newssrc: "ext", gmail: "ext", yahoo: "ext", gcal: "ext", skills: "vm", hook: "vm", groot: "vm", github: "gh" };
+for (const mode of ["desktop", "mobile"]) {
+  const { zones, nodes } = infraLayout[mode];
+  const ids = Object.keys(nodes);
+  check(`구성도 ${mode} 노드 높이 통일`, new Set(ids.map((id) => nodes[id][3])).size === 1);
+  check(`구성도 ${mode} 노드-영역 간격 통일(24/상단56)`, ids.every((id) => {
+    const [x, y, w, h] = nodes[id], [zx, zy, zw, zh] = zones[infraZoneOf[id]];
+    const l = x - zx, r = zx + zw - (x + w), t = y - zy, b = zy + zh - (y + h);
+    return (l === 24 || r === 24 || l === r) && (t - 56) % (h + 40) === 0 && (b - 24) % (h + 40) === 0;
+  }));
+  let gapsOk = true;
+  for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+    if (infraZoneOf[ids[i]] !== infraZoneOf[ids[j]]) continue;
+    const a = nodes[ids[i]], b = nodes[ids[j]];
+    const yOv = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+    const xOv = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
+    if (yOv > 0) { const g = Math.max(b[0] - (a[0] + a[2]), a[0] - (b[0] + b[2])); if (g > 0 && g < 100 && g !== 40) gapsOk = false; }
+    if (xOv > 0) { const g = Math.max(b[1] - (a[1] + a[3]), a[1] - (b[1] + b[3])); if (g > 0 && g < 100 && g !== 40) gapsOk = false; }
+  }
+  check(`구성도 ${mode} 노드-노드 간격 40 통일`, gapsOk);
+}
+check("구성도 영역-영역 간격 64 통일",
+  infraLayout.desktop.zones.cf[0] - (infraLayout.desktop.zones.device[0] + infraLayout.desktop.zones.device[2]) === 64
+  && infraLayout.desktop.zones.ext[0] - (infraLayout.desktop.zones.cf[0] + infraLayout.desktop.zones.cf[2]) === 64
+  && infraLayout.desktop.zones.vm[1] - (infraLayout.desktop.zones.device[1] + infraLayout.desktop.zones.device[3]) === 64
+  && infraLayout.desktop.zones.gh[0] - (infraLayout.desktop.zones.vm[0] + infraLayout.desktop.zones.vm[2]) === 64
+  && ["cf", "ext", "vm", "gh"].every((z, i, arr) => {
+    const prev = infraLayout.mobile.zones[["device", "cf", "ext", "vm"][i]];
+    return infraLayout.mobile.zones[z][1] - (prev[1] + prev[3]) === 64;
+  }));
 finish();
