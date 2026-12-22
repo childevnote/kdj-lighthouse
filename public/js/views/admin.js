@@ -360,7 +360,7 @@ function bindAdminTabs(el) {
 
 // ---------- 긴 목록 접기 (기본 5건만, 펼치기 버튼) ----------
 const FOLD_SHOWN = 5;
-const foldState = { hist: false, registry: false, files: false, err: false };
+const foldState = { hist: false, registry: false, files: false, err: false, paths: false };
 const foldCls = (key) => `fold-list${foldState[key] ? "" : " folded"}`;
 const foldBtnHtml = (key, total, label, shown = FOLD_SHOWN) => total > shown
   ? `<button type="button" class="btn fold-toggle" data-fold="${key}" aria-expanded="${foldState[key]}">${
@@ -1243,6 +1243,18 @@ export async function renderAdmin() {
             || '<p class="empty">아직 데이터가 없습니다</p>'}
         </div>`);
 
+  const PATHS_SHOWN = 6;
+  const pathsHtml = card("경로별 요청 (최근 7일)", "많이 본 메뉴·API 순", `
+        <div class="legend paths-list${foldState.paths ? "" : " folded"}" style="gap:10px">
+          ${r.by_group_7d.map((x, i) => `
+            <div class="legend-row"><span class="dot" style="background:${colorOf(i + 1)}"></span>
+              <span class="name">${esc(x.path_group)}</span>
+              <span class="pct">${num(x.c, 0)}건</span></div>`).join("")
+            || '<p class="empty">아직 데이터가 없습니다</p>'}
+        </div>` + (r.by_group_7d.length > PATHS_SHOWN
+          ? `<button type="button" class="btn fold-toggle paths-fold-btn" data-fold="paths" aria-expanded="${foldState.paths}">${foldState.paths ? "접기" : `펼치기 · 전체 ${num(r.by_group_7d.length, 0)}건 보기`}</button>`
+          : ""));
+
   const tab = adminTabFromUrl();
   const panel = (id, inner) =>
     `<div class="admin-panel${id === tab ? "" : " hidden"}" data-admin-panel="${id}">${inner}</div>`;
@@ -1252,7 +1264,8 @@ export async function renderAdmin() {
         { dataAttr: "admin-tab", label: "관리 섹션", mini: false, cls: "admin-tabs" })}</div>`)}
     ${panel("status", `
     <div style="margin-bottom:20px">${infraHtml}</div>
-    <div class="card" style="margin-bottom:20px">
+    <div class="grid grid-3-1" style="margin-bottom:20px">
+    <div class="card">
       <div class="card-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
         <div>
           <h3 class="card-title">요청 추이</h3>
@@ -1266,6 +1279,8 @@ export async function renderAdmin() {
       </div>
       <div id="req-chart"></div>
     </div>
+    ${pathsHtml}
+    </div>
     <div class="grid grid-4">
       ${statCard("오늘 요청", num(r.today, 0) + "건", r.counting_since ? "카운팅 시작 " + esc(r.counting_since) : "카운팅 시작 전")}
       ${statCard("최근 7일 요청", num(r.d7, 0) + "건", "최근 30일 " + num(r.d30, 0) + "건")}
@@ -1275,16 +1290,6 @@ export async function renderAdmin() {
     </div>
     <div class="stack">${perfHtml}</div>
     <div class="grid grid-2 stack">${quotaHtml}<div>${healthHtml}<div class="stack">${statusHtml}</div></div></div>
-    <div class="stack">
-      ${card("경로별 요청 (최근 7일)", "많이 본 메뉴·API 순", `
-        <div class="legend" style="gap:10px">
-          ${r.by_group_7d.map((x, i) => `
-            <div class="legend-row"><span class="dot" style="background:${colorOf(i + 1)}"></span>
-              <span class="name">${esc(x.path_group)}</span>
-              <span class="pct">${num(x.c, 0)}건</span></div>`).join("")
-            || '<p class="empty">아직 데이터가 없습니다</p>'}
-        </div>`)}
-    </div>
     `)}
     ${panel("data", `
     <div class="grid grid-2">
@@ -1339,6 +1344,12 @@ export async function renderAdmin() {
     el.querySelector(".err-detail-wrap")?.classList.toggle("folded", !foldState.err);
     e.currentTarget.setAttribute("aria-expanded", String(foldState.err));
     e.currentTarget.textContent = foldState.err ? "접기" : `펼치기 · 전체 ${num(errDetail.length, 0)}건 보기`;
+  });
+  el.querySelector('[data-fold="paths"]')?.addEventListener("click", (e) => {
+    foldState.paths = !foldState.paths;
+    el.querySelector(".paths-list")?.classList.toggle("folded", !foldState.paths);
+    e.currentTarget.setAttribute("aria-expanded", String(foldState.paths));
+    e.currentTarget.textContent = foldState.paths ? "접기" : `펼치기 · 전체 ${num(r.by_group_7d.length, 0)}건 보기`;
   });
   bindAdminTabs(el);
   bindInfra(el);

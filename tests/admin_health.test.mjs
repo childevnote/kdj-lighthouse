@@ -43,6 +43,11 @@ check("구성도는 실제 노드·연결선 (이미지 아님)",
 check("구성도는 현황 탭 최상단",
   admin.indexOf('panel("status"') < admin.indexOf("${infraHtml}")
   && admin.indexOf("${infraHtml}") < admin.indexOf("요청 추이"));
+check("요청 추이·경로별 요청 3:1 2열 + 경로 접힘",
+  admin.includes('class="grid grid-3-1"') && admin.includes("${pathsHtml}")
+  && admin.indexOf("요청 추이") < admin.indexOf("${pathsHtml}")
+  && admin.indexOf("${pathsHtml}") < admin.indexOf("grid grid-4")
+  && admin.includes("paths-list") && admin.includes('data-fold="paths"'));
 check("연결선은 둥근 직각 라우팅 (곡선 베지어 아님)",
   admin.includes("rounded orthogonal") && admin.includes(" Q${f(cur[0])}")
   && !admin.includes(" C${f(c1[0])}"));
