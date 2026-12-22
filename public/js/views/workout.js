@@ -348,10 +348,12 @@ export function exerciseMuscles(name, planArg, targets, exerciseId) {
   }
   return [];
 }
+// 횟수가 0이거나 비어 있는 세트는 기록이 아니다 (저장·계산·표시 전부 제외)
+export const isWorkoutSetRecorded = (l) => Number(l?.reps) > 0;
 export function muscleFatigue(logRows, planArg, asOfDate, targets) {
   const acc = new Map(FATIGUE_PARTS.map((part) => [part, { part, residual: 0, lastDate: null }]));
   for (const l of logRows || []) {
-    if (!l.done || l.date > asOfDate) continue;
+    if (!l.done || !isWorkoutSetRecorded(l) || l.date > asOfDate) continue;
     const ageDays = Math.max(0, Math.round(
       (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(l.date + "T00:00:00Z")) / 86400000));
     if (ageDays > 14) continue;
@@ -439,7 +441,7 @@ export const WORKOUT_VOLUME_MODES = [
   { id: "half", label: "6개월" }, { id: "year", label: "1년" },
 ];
 export function workoutVolumeSeries(logRows, mode = "month", asOfDate = todayIso(), bodyWeightKg = null) {
-  const done = (logRows || []).filter((l) => l.done && l.date <= asOfDate);
+  const done = (logRows || []).filter((l) => l.done && isWorkoutSetRecorded(l) && l.date <= asOfDate);
   const buckets = [];
   const byKey = new Map();
   const addBucket = (key, label, tipLabel) => {
@@ -485,7 +487,7 @@ export function workoutVolumeSeries(logRows, mode = "month", asOfDate = todayIso
 // 이번 주에 아직 기록이 없으면 지난주까지의 연속을 유지해 표시하고(주가 끝나기
 // 전에는 끊긴 게 아니다), 이번 주 운동 시 몇 주차가 되는지 함께 알려준다.
 export function workoutStreakWeeks(logRows, asOfDate = todayIso(), bodyWeightKg = null) {
-  const done = (logRows || []).filter((l) => l.done && l.date <= asOfDate);
+  const done = (logRows || []).filter((l) => l.done && isWorkoutSetRecorded(l) && l.date <= asOfDate);
   const weekKeys = [...new Set(done.map((l) => mondayKeyOf(l.date)))].sort();
   const weekSet = new Set(weekKeys);
   const thisMonday = mondayKeyOf(asOfDate);
@@ -581,7 +583,7 @@ const fmtDate = (dateIso) => {
 function dayStats(dateIso) {
   const routine = routineOf(dateIso);
   if (!routine) return { done: 0, total: 0, volume: 0, failure: 0 };
-  const rows = logs.filter((l) => l.date === dateIso && l.done);
+  const rows = logs.filter((l) => l.date === dateIso && l.done && isWorkoutSetRecorded(l));
   return {
     done: rows.length,
     total: totalSetsOf(routine),
@@ -592,7 +594,7 @@ function dayStats(dateIso) {
 
 function prevSummary(exercise, beforeDate) {
   const eid = exerciseIdOf(exercise);
-  const rows = logs.filter((l) => logExerciseId(l) === eid && l.date < beforeDate && l.done);
+  const rows = logs.filter((l) => logExerciseId(l) === eid && l.date < beforeDate && l.done && isWorkoutSetRecorded(l));
   if (!rows.length) return "";
   const lastDate = rows.map((l) => l.date).sort().at(-1);
   const day = rows.filter((l) => l.date === lastDate).sort((a, b) => a.set_no - b.set_no);
@@ -627,7 +629,7 @@ export async function renderWorkout() {
     api(`/api/workouts?from=${from}&to=${to}`),
     api("/api/workouts/plan"),
   ]);
-  logs = data.workouts || [];
+  logs = (data.workouts || []).filter(isWorkoutSetRecorded);
   historyLogs = logs;
   if (planData?.plan) plan = normalizeWorkoutPlan(planData.plan);
   draw(el, monday);
@@ -844,7 +846,7 @@ function exercisesTabHtml() {
 
 // ---------- 기록 탭: 이전 기록 읽기 전용 (수정·삭제 불가) ----------
 function historyTabHtml() {
-  const rows = [...(historyLogs || [])].filter((l) => l.date <= todayIso());
+  const rows = [...(historyLogs || [])].filter((l) => l.date <= todayIso() && isWorkoutSetRecorded(l));
   if (!rows.length) return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>`;
   const byDate = new Map();
   for (const l of rows) {
@@ -930,6 +932,8 @@ function routineTabHtml(monday) {
 }
 
 function draw(el, monday) {
+  const isToday = selectedDate === todayIso();
+  const readOnly = !isToday; // 다른 요일은 보기만, 기록은 오늘만 저장한다
   const routine = routineOf(selectedDate);
   const stats = dayStats(selectedDate);
   const weekDays = Array.from({ length: 7 }, (_, i) => addDaysIso(monday, i));
@@ -963,19 +967,14 @@ function draw(el, monday) {
     : `${restDaysLabel(plan)}은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`,
     `<div class="workout-head-actions">
       ${segTabs(WORKOUT_TABS, tab, { dataAttr: "workout-tab", label: "운동 탭" })}
-      ${tab === "home" ? `<div class="workout-nav">
-        <button type="button" class="btn" data-workout-week="-7" aria-label="이전 주">‹</button>
-        <button type="button" class="btn" data-workout-today>오늘</button>
-        <button type="button" class="btn" data-workout-week="7" aria-label="다음 주">›</button>
-      </div>` : ""}
     </div>`);
 
   const failureRatio = stats.done ? stats.failure / stats.done : 0;
   const summary = `<div class="grid grid-4 stack">
-    <div class="card">${statBlock({ label: "선택일 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
+    <div class="card">${statBlock({ label: isToday ? "오늘 진행" : "선택일 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
       sub: routine ? `${fmtDate(selectedDate)} · DAY ${routine.day} ${routine.title}` : fmtDate(selectedDate),
       bar: routine ? { ratio: stats.total ? stats.done / stats.total : 0 } : null })}</div>
-    <div class="card">${statBlock({ label: "선택일 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
+    <div class="card">${statBlock({ label: isToday ? "오늘 볼륨" : "선택일 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
       sub: "완료 세트의 무게 × 횟수 합계입니다." })}</div>
     <div class="card">${statBlock({ label: "이번 주 진행", value: `${weekDone} / ${weekTotal}세트`,
       sub: `이번 주 운동일 ${7 - restDows.length}일 기준입니다.`,
@@ -989,8 +988,8 @@ function draw(el, monday) {
   let body;
   if (!routine) {
     body = `<div class="card stack"><div class="workout-rest">
-      <p class="workout-rest-title">오늘은 쉬는 날입니다.</p>
-      <p class="card-desc">${restDaysLabel(plan)}은 휴식입니다. 위 요일을 눌러 다른 날 기록을 확인하거나 미리 볼 수 있습니다.</p>
+      <p class="workout-rest-title">${isToday ? "오늘은" : `${fmtDate(selectedDate)}은`} 쉬는 날입니다.</p>
+      <p class="card-desc">${restDaysLabel(plan)}은 휴식입니다. 다른 요일은 보기만 할 수 있고, 기록은 오늘만 저장됩니다.</p>
     </div></div>`;
   } else {
     const dayLogs = logs.filter((l) => l.date === selectedDate);
@@ -1017,7 +1016,7 @@ function draw(el, monday) {
       </div>`;
     };
     const routineHead = `<div class="workout-routine-head">
-      <div class="workout-routine-title"><h2>오늘의 루틴 <span aria-hidden="true">·</span> ${esc(routine.title)}</h2>
+      <div class="workout-routine-title"><h2>${isToday ? "오늘의 루틴" : `${fmtDate(selectedDate)} 루틴`} <span aria-hidden="true">·</span> ${esc(routine.title)}</h2>
         <span class="workout-routine-done">완료 ${stats.done} / ${stats.total} 세트</span></div>
       <div class="workout-routine-controls">
         <button type="button" class="btn" data-workout-muscle-detail aria-expanded="${muscleDetailOpen}">
@@ -1026,7 +1025,7 @@ function draw(el, monday) {
           { dataAttr: "workout-cols", label: "종목 카드 열 수" })}</span>
       </div>
     </div>`;
-    body = `${routineHead}<div class="workout-exercises cols-${exerciseCols}">${exercisesOf(routine).map((exercise) => {
+    body = `${routineHead}${readOnly ? `<p class="card-desc workout-readonly-note">다른 요일은 보기만 할 수 있습니다. 기록은 오늘만 저장됩니다.</p>` : ""}<div class="workout-exercises cols-${exerciseCols}">${exercisesOf(routine).map((exercise) => {
       const { name, sets, target } = exercise;
       const eid = exerciseIdOf(exercise);
       const muscles = exerciseMuscles(name, plan, targetMuscles, eid);
@@ -1040,15 +1039,15 @@ function draw(el, monday) {
           <span class="workout-set-no">${setNo}</span>
           <label class="workout-field"><span class="sr-only">무게(kg)</span>
             <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="kg"
-              data-field="weight" value="${l.weight ?? ""}" aria-label="${esc(name)} ${setNo}세트 무게(kg)"></label>
+              data-field="weight" value="${l.weight ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 무게(kg)"></label>
           <label class="workout-field"><span class="sr-only">횟수</span>
-            <input type="number" inputmode="numeric" min="0" step="1" placeholder="회"
-              data-field="reps" value="${l.reps ?? ""}" aria-label="${esc(name)} ${setNo}세트 횟수"></label>
+            <input type="number" inputmode="numeric" min="1" step="1" placeholder="회"
+              data-field="reps" value="${l.reps ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 횟수"></label>
           <label class="workout-check workout-failure-check ${l.to_failure ? "active" : ""}" title="실패지점">
-            <input type="checkbox" data-field="to_failure" ${l.to_failure ? "checked" : ""}
+            <input type="checkbox" data-field="to_failure" ${l.to_failure ? "checked" : ""} ${readOnly ? "disabled" : ""}
               aria-label="${esc(name)} ${setNo}세트 실패지점">${flameIcon}</label>
           <label class="workout-check workout-done-check ${l.done ? "active" : ""}" title="완료">
-            <input type="checkbox" data-field="done" ${l.done ? "checked" : ""}
+            <input type="checkbox" data-field="done" ${l.done ? "checked" : ""} ${readOnly ? "disabled" : ""}
               aria-label="${esc(name)} ${setNo}세트 완료">${checkIcon}</label>
         </div>`;
       }).join("");
@@ -1059,23 +1058,23 @@ function draw(el, monday) {
             ${prev ? `<p class="workout-ex-meta workout-ex-prev">${esc(prev)}</p>` : ""}
           </div>
           <span class="workout-ex-actions"><span class="workout-ex-count">${doneCount}/${sets}</span>
-          <button type="button" class="workout-ex-replace"
+          <button type="button" class="workout-ex-replace" ${readOnly ? "disabled" : ""}
             data-workout-replace-exercise="${esc(exercise.key || name)}">교체</button>
-          ${exercise.custom ? `<button type="button" class="workout-ex-replace workout-ex-delete"
+          ${exercise.custom ? `<button type="button" class="workout-ex-replace workout-ex-delete" ${readOnly ? "disabled" : ""}
             data-workout-delete-exercise="${esc(name)}">삭제</button>` : ""}</span>
         </div>
         ${muscleBar(muscles)}
         <div class="workout-set-head" aria-hidden="true"><span>세트</span><span>무게(kg)</span><span>횟수</span><span>실패</span><span>완료</span></div>
         <div class="workout-sets">${rows}</div>
         <div class="workout-ex-foot">
-          <button type="button" data-workout-set-delta="-1" data-exercise="${esc(name)}"
+          <button type="button" data-workout-set-delta="-1" data-exercise="${esc(name)}" ${readOnly ? "disabled" : ""}
             aria-label="${esc(name)} 세트 삭제${sets === 1 ? " (종목 삭제)" : ""}">− 세트 삭제</button>
           <button type="button" data-workout-set-delta="1" data-exercise="${esc(name)}"
-            aria-label="${esc(name)} 세트 추가" ${sets >= 10 ? "disabled" : ""}>+ 세트 추가</button>
+            aria-label="${esc(name)} 세트 추가" ${readOnly || sets >= 10 ? "disabled" : ""}>+ 세트 추가</button>
         </div></div>`;
     }).join("")}</div>`
-    + `<div class="stack"><button type="button" class="btn workout-add-exercise"
-        data-workout-add-exercise>+ DAY ${routine.day}에 종목 추가</button></div>`;
+    + (readOnly ? "" : `<div class="stack"><button type="button" class="btn workout-add-exercise"
+        data-workout-add-exercise>+ DAY ${routine.day}에 종목 추가</button></div>`);
   }
 
   el.innerHTML = tab === "home"
@@ -1117,7 +1116,7 @@ function beginWorkoutTabLoading(el, btn) {
     b.setAttribute("aria-selected", String(on));
   });
   syncIndicatorNow(btn.closest(".seg"));
-  // 제목 줄은 유지하되 설명·주 이동 버튼은 대상 탭 기준으로 즉시 맞춘다
+  // 제목 줄은 유지하되 설명은 대상 탭 기준으로 즉시 맞춘다
   const id = btn.dataset.workoutTab;
   const desc = el.querySelector(".page-desc");
   if (desc) desc.textContent = id === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
@@ -1126,8 +1125,6 @@ function beginWorkoutTabLoading(el, btn) {
     : workoutRestDows(plan).length === 0
     ? "휴식 없이 DAY 1부터 DAY 6까지 순서대로 진행합니다."
     : `${restDaysLabel(plan)}은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`;
-  const nav = el.querySelector(".workout-nav");
-  if (nav) nav.style.display = id === "home" ? "" : "none";
   const head = el.querySelector(".page-head");
   const skeleton = document.createElement("div");
   skeleton.className = "workout-tab-skeleton";
@@ -1300,16 +1297,6 @@ function bind(el, monday) {
   });
   el.querySelectorAll("[data-workout-date]").forEach((b) =>
     b.addEventListener("click", () => { selectedDate = b.dataset.workoutDate; draw(el, mondayOf(selectedDate)); }));
-  el.querySelectorAll("[data-workout-week]").forEach((b) =>
-    b.addEventListener("click", async () => {
-      selectedDate = addDaysIso(selectedDate, Number(b.dataset.workoutWeek));
-      await renderWorkout();
-    }));
-  el.querySelector("[data-workout-today]")?.addEventListener("click", async () => {
-    selectedDate = todayIso();
-    await renderWorkout();
-  });
-
   // 휴식일 추가·해제 (최대 4일). 바꿔도 DAY 순서는 끊기지 않는다.
   el.querySelectorAll("[data-workout-rest]").forEach((b) =>
     b.addEventListener("click", () => {
@@ -1574,7 +1561,36 @@ function bind(el, monday) {
       };
     };
     const save = async () => {
+      if (selectedDate !== todayIso()) return; // 다른 요일은 보기만
       const payload = collect();
+      if (!isWorkoutSetRecorded(payload)) {
+        // 횟수가 0이거나 비어 있으면 기록하지 않는다. 기존 기록이 있으면 지운다.
+        const key = logKey(payload.date, payload.exercise_id, payload.set_no);
+        const idx = logs.findIndex((l) => logKey(l.date, logExerciseId(l), l.set_no) === key);
+        row.querySelector('[data-field="done"]').checked = false;
+        row.querySelector('[data-field="to_failure"]').checked = false;
+        row.classList.remove("done");
+        row.querySelectorAll(".workout-check.active").forEach((c) => c.classList.remove("active"));
+        if (idx < 0) {
+          setSaveState(el, "횟수를 입력해야 기록됩니다.");
+          return;
+        }
+        const before = logs[idx];
+        logs.splice(idx, 1);
+        historyLogs = logs;
+        setSaveState(el, "저장 중입니다.");
+        try {
+          await apiWrite("/api/workouts", "PUT", { ...payload, reps: null, done: 0, to_failure: 0 }, { silent: true });
+          refreshSummary(el, monday);
+          setSaveState(el, "횟수가 없어 기록을 삭제했습니다.");
+        } catch (e) {
+          logs.splice(idx, 0, before);
+          historyLogs = logs;
+          setSaveState(el, friendlyErrorMessage(e, "저장하지 못했습니다. 다시 시도해 주세요."));
+          draw(el, monday);
+        }
+        return;
+      }
       const key = logKey(payload.date, payload.exercise_id, payload.set_no);
       const idx = logs.findIndex((l) => logKey(l.date, logExerciseId(l), l.set_no) === key);
       const before = idx >= 0 ? logs[idx] : null;

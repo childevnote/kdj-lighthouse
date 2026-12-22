@@ -5614,6 +5614,9 @@ function ensureWorkouts(db) {
         `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
          ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`
       ).run();
+      // 횟수가 0이거나 비어 있는 세트는 기록이 아니다 — 기존 행도 지운다
+      await db.prepare(
+        "DELETE FROM workout_logs WHERE reps IS NULL OR reps <= 0").run();
       const targetCount = (await db.prepare(
         "SELECT COUNT(*) AS c FROM exercise_muscle_targets").first())?.c || 0;
       if (targetCount > 0) {
@@ -5896,7 +5899,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     }
     const rows = (await db.prepare(
       `SELECT id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, updated_at
-       FROM workout_logs WHERE user_id = ? AND date BETWEEN ? AND ?
+       FROM workout_logs WHERE user_id = ? AND date BETWEEN ? AND ? AND reps > 0
        ORDER BY date, exercise, set_no`
     ).bind(USER_ID, from, to).all()).results;
     return json({ workouts: rows });
@@ -5910,6 +5913,9 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     const weight = b.weight == null || b.weight === "" ? null : Number(b.weight);
     const reps = b.reps == null || b.reps === "" ? null : Number(b.reps);
     if (!isValidDateStr(date)) throw new HttpError(400, "날짜가 올바르지 않습니다.");
+    if (date !== kstToday()) {
+      throw new HttpError(400, "운동 기록은 오늘만 저장할 수 있습니다.");
+    }
     if (!exercise || exercise.length > 80) throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
     if (exerciseId != null && !/^(db:\d+|custom:[^\s]{1,80}|routine:[^\s]{1,80})$/.test(exerciseId)) {
       throw new HttpError(400, "종목 ID 형식이 올바르지 않습니다.");
@@ -5933,6 +5939,16 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       : await db.prepare(
         "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
       ).bind(USER_ID, date, exercise, setNo).first();
+    // 횟수가 0이거나 비어 있으면 기록하지 않는다. 기존 기록이 있으면 지운다.
+    if (reps == null || reps === 0) {
+      if (before) {
+        await atomicWrite(db, [{
+          sql: "DELETE FROM workout_logs WHERE id = ? AND user_id = ?",
+          binds: [before.id, USER_ID],
+        }], [rowChangeDesc(actor, "workout_logs", before, null)]);
+      }
+      return json({ ok: true, deleted: !!before, item: null });
+    }
     const now = new Date().toISOString();
     const rowId = before?.id ?? await nextRowId(db, "workout_logs");
     const after = { ...before, id: rowId, user_id: USER_ID, date, exercise,

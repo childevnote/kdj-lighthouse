@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -221,17 +221,19 @@ async function call(method, path, body, { session = true } = {}) {
   return { status: res.status, data: await res.json().catch(() => ({})) };
 }
 
-let r = await call("GET", "/api/workouts?from=2026-12-21&to=2026-12-27", null, { session: false });
+const todayKst = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+const shiftDay = (iso, n) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+let r = await call("GET", "/api/workouts?from=2000-01-01&to=2999-12-31", null, { session: false });
 check("비로그인 운동 조회 차단", r.status === 401 || r.status === 403);
 
 r = await call("PUT", "/api/workouts", {
-  date: "2026-12-22", exercise: "바벨 벤치프레스", set_no: 1,
+  date: todayKst, exercise: "바벨 벤치프레스", set_no: 1,
   weight: 60, reps: 8, to_failure: 0, done: 1,
 });
 check("세트 기록 생성", r.status === 200 && r.data.item?.weight === 60 && r.data.item?.done === 1);
 
 r = await call("PUT", "/api/workouts", {
-  date: "2026-12-22", exercise: "바벨 벤치프레스", set_no: 1,
+  date: todayKst, exercise: "바벨 벤치프레스", set_no: 1,
   weight: 62.5, reps: 6, to_failure: 1, done: 1,
 });
 check("같은 세트 upsert(실패지점 포함)",
@@ -239,21 +241,63 @@ check("같은 세트 upsert(실패지점 포함)",
 const count = sqlite.prepare("SELECT COUNT(*) AS c FROM workout_logs").get().c;
 check("upsert 후 행 1개", count === 1);
 
-r = await call("GET", "/api/workouts?from=2026-12-21&to=2026-12-27");
+r = await call("GET", "/api/workouts?from=2000-01-01&to=2999-12-31");
 check("기간 조회", r.status === 200 && r.data.workouts.length === 1
   && r.data.workouts[0].exercise === "바벨 벤치프레스");
 
 r = await call("PUT", "/api/workouts", {
-  date: "2026-12-22", exercise: "풀업", set_no: 1, weight: null, reps: 10, done: 1,
+  date: todayKst, exercise: "풀업", set_no: 1, weight: null, reps: 10, done: 1,
 });
 check("맨몸 운동 무게 비움 허용", r.status === 200 && r.data.item?.weight === null);
+
+// 기록은 오늘만: 과거·미래 날짜 저장은 서버가 거부한다
+r = await call("PUT", "/api/workouts", {
+  date: shiftDay(todayKst, -1), exercise: "풀업", set_no: 2, reps: 10, done: 1,
+});
+check("과거 날짜 기록 거부", r.status === 400);
+r = await call("PUT", "/api/workouts", {
+  date: shiftDay(todayKst, 1), exercise: "풀업", set_no: 2, reps: 10, done: 1,
+});
+check("미래 날짜 기록 거부", r.status === 400);
+// 횟수 0·빈 횟수는 기록하지 않고, 기존 기록은 지운다
+r = await call("PUT", "/api/workouts", {
+  date: todayKst, exercise: "풀업", set_no: 2, weight: 5, reps: 0, done: 1,
+});
+check("0회 세트 미기록", r.status === 200 && r.data.deleted === false
+  && sqlite.prepare("SELECT COUNT(*) AS c FROM workout_logs WHERE exercise = '풀업' AND set_no = 2").get().c === 0);
+r = await call("PUT", "/api/workouts", {
+  date: todayKst, exercise: "풀업", set_no: 2, weight: 5, reps: null, done: 1,
+});
+check("빈 횟수 세트 미기록", r.status === 200
+  && sqlite.prepare("SELECT COUNT(*) AS c FROM workout_logs WHERE exercise = '풀업' AND set_no = 2").get().c === 0);
+r = await call("PUT", "/api/workouts", {
+  date: todayKst, exercise: "풀업", set_no: 2, weight: 5, reps: 7, done: 1,
+});
+check("횟수 있는 세트 기록", r.status === 200
+  && sqlite.prepare("SELECT COUNT(*) AS c FROM workout_logs WHERE exercise = '풀업' AND set_no = 2").get().c === 1);
+r = await call("PUT", "/api/workouts", {
+  date: todayKst, exercise: "풀업", set_no: 2, weight: 5, reps: null, done: 0,
+});
+check("횟수 비우면 기존 기록 삭제", r.status === 200 && r.data.deleted === true
+  && sqlite.prepare("SELECT COUNT(*) AS c FROM workout_logs WHERE exercise = '풀업' AND set_no = 2").get().c === 0);
+check("0회·빈 횟수 계산 제외", !isWorkoutSetRecorded({ reps: 0 })
+  && !isWorkoutSetRecorded({ reps: null }) && isWorkoutSetRecorded({ reps: 1 })
+  && muscleFatigue([{ date: "2026-12-22", exercise: "바벨 벤치프레스", set_no: 1, reps: 0, done: 1 }],
+      { extra: {} }, "2026-12-22").every((row) => row.fatigue === 0)
+  && workoutVolumeSeries([{ date: "2026-12-22", exercise: "x", set_no: 1, weight: 100, reps: null, done: 1 }],
+      "day", "2026-12-22")[0].sets === 0);
+check("날짜 변경 버튼 제거·다른 요일 보기만", !workoutSrc.includes("data-workout-week")
+  && !workoutSrc.includes("data-workout-today")
+  && workoutSrc.includes("다른 요일은 보기만 할 수 있습니다")
+  && workoutSrc.includes('readOnly ? "disabled"')
+  && workoutSrc.includes("횟수를 입력해야 기록됩니다"));
 
 r = await call("PUT", "/api/workouts", {
   date: "22-12-2026", exercise: "풀업", set_no: 1, reps: 10,
 });
 check("잘못된 날짜 400", r.status === 400);
 r = await call("PUT", "/api/workouts", {
-  date: "2026-12-22", exercise: "풀업", set_no: 99, reps: 10,
+  date: todayKst, exercise: "풀업", set_no: 99, reps: 10,
 });
 check("잘못된 세트 번호 400", r.status === 400);
 
@@ -331,11 +375,11 @@ check("타깃 비율 DB 조회·별칭 연결", r.status === 200 && r.data.count
   && r.data.aliases["바벨 벤치프레스"] === "벤치 프레스");
 
 r = await call("PUT", "/api/workouts", {
-  date: "2026-12-23", exercise: "벤치 프레스", exercise_id: "db:4", set_no: 1,
+  date: todayKst, exercise: "벤치 프레스", exercise_id: "db:4", set_no: 3,
   weight: 70, reps: 5, done: 1,
 });
 const r2 = await call("PUT", "/api/workouts", {
-  date: "2026-12-23", exercise: "바벨 벤치프레스", exercise_id: "db:4", set_no: 1,
+  date: todayKst, exercise: "바벨 벤치프레스", exercise_id: "db:4", set_no: 3,
   weight: 72.5, reps: 5, done: 1,
 });
 check("고정 ID 기록 연결(이름 달라도 같은 행)", r.status === 200 && r2.status === 200
