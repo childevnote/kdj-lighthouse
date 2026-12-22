@@ -171,8 +171,9 @@ check("오늘 루틴 부위 테두리 없이 안 함 연두·운동함 피로도
   && !routineTargetParts(WORKOUT_DAYS[0], null, null).has("광배근 상부")
   && routineTargetParts(null, null, null).size === 0
   && workoutSrc.includes('data-body-today="1"')
-  && workoutSrc.includes("연두 = 아직 안 함")
-  && workoutSrc.includes("진홍 = 오늘 운동함")
+  && !workoutSrc.includes("workout-today-legend")
+  && !workoutSrc.includes("완료한 세트의 세부 부위 자극 비율·실패지점 여부·횟수를 유효세트로 환산")
+  && !styleCss.includes(".workout-today-swatch")
   && workoutSrc.includes('fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}" data-body-done="1"')
   && workoutSrc.includes("0.25 + 0.75 * Math.min(100, Math.max(0, fatigue || 0)) / 100")
   && !workoutSrc.includes('fill="#991b1b" fill-opacity="1"')
