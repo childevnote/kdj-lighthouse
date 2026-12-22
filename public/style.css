@@ -2264,24 +2264,6 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   html, body { overscroll-behavior-y: none; }
 }
 
-/* BlockNote 편집기 (editor-blocknote.js) — 사이트 톤 맞춤 */
-.blocknote-host .bn-container { font-family: "Pretendard Variable", Pretendard, -apple-system, sans-serif; }
-.blocknote-host .bn-editor { padding-inline: 0; font-size: 15.5px; line-height: 1.85; background: transparent; }
-.blocknote-host .bn-default-styles { font-family: inherit; }
-.kdj-callout { background: var(--muted); border-radius: 10px; padding: 12px 16px; }
-.kdj-raw { min-width: 0; }
-.bn-loading { color: var(--muted-foreground); padding: 24px 0; font-size: 14px; }
-@media (max-width: 768px) {
-  .blocknote-host .bn-editor { font-size: 16px; }
-}
-/* 콜아웃 프레임: 자식 블록 래퍼 자체를 박스로 (BlockNote display:contents 우회) */
-.blocknote-host .node-callout > [data-node-view-content-react] {
-  display: block !important; background: var(--muted);
-  border-radius: 10px; padding: 8px 16px;
-}
-.blocknote-host .kdj-callout { display: none; }
-.blocknote-host .bn-editor ::selection { background: rgba(51,126,169,.45); }
-
 /* 운동 루틴 체크 */
 .workout-nav { display: flex; gap: var(--sp-2); }
 .workout-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--sp-2); }

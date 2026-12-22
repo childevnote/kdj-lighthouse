@@ -11,4 +11,3 @@ __pycache__/
 wrangler.toml
 *.bak
 .DS_Store
-editor-src/node_modules/

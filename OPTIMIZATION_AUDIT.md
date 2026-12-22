@@ -74,13 +74,12 @@
 - 예상 이득: 응답 크기 감소.
 - 위험도: 낮음.
 
-## P7. tiptap vendor 파일 잔존 (공통)
+## P7. tiptap vendor 파일 잔존 (공통) — 해결됨 (2026-12-22)
 
-- 현재: `public/vendor/tiptap.js` 648KB와 `public/js/tiptap-convert.js` 22KB가 있으나
-  앱 코드에서 tiptap.js를 로드하는 곳이 없고, convert는 테스트에서만 import된다.
-  (편집기 교체 보류 상태와 연동)
+- 당시: `public/vendor/tiptap.js` 648KB와 `public/js/tiptap-convert.js` 22KB가 있었으나
+  앱 코드에서 로드하는 곳이 없었다. (편집기 교체 보류 상태와 연동)
 - 문제: 배포 용량·혼동. 런타임 영향은 없음(로드 안 됨).
-- 개선안: 편집기 교체 재개 전까지 vendor 파일만 제거하거나, 재개 계획이 있으면 유지 명시.
+- 해결: 2026-12-22 사용자 결정으로 tiptap 번들·변환 파일·editor-src·전용 테스트를 전부 삭제하고 자체 편집기(editor.js)를 현행으로 확정했다.
 - 예상 이득: repo·배포 크기 648KB 감소.
 - 위험도: 낮음. 단, 교체 재개 시 다시 받아야 함.
 
@@ -133,6 +132,9 @@
   통계 제외, req_stats+d1_usage를 batch 1회로 묶음.
 - P2: 아이콘 base64(54KB) 제거, public 정적 파일 + `_routes.json` 워커 우회 +
   `_headers` 캐시. 워커 1,062,177 → 1,008,359바이트.
+  **폐기됨 (2026-12-22 현행화)**: 바이너리 아이콘이 GitHub 텍스트 푸시로 repo에
+  올라가지 않아 정적 서빙이 깨졌고, 현재는 워커 base64 내장 직접 서빙이 현행이다
+  (`_routes.json`에서 아이콘 경로를 제외하지 않는다). UI_RULES.md가 정본.
   폰트 base64(730KB)는 바이너리 푸시 제약(GitHub 텍스트 전용)으로 보류했다가
   같은 날 사용자 결정으로 Pretendard 공식 CDN(jsDelivr) 동적 서브셋으로 전환.
   워커 1,008,359 → 278,293바이트. CSP style-src/font-src에 cdn.jsdelivr.net 허용,
