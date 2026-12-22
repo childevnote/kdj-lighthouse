@@ -385,8 +385,8 @@ function fatigueHtml() {
   const bodyPaths = (shapes) => shapes.map(({ part, d }) => part === "base"
     ? `<path d="${d}" class="workout-body-base"/>`
     : `<path d="${d}" ${fillOf(part)} data-body-part="${esc(part)}"
-        data-body-label="${esc(SHAPE_GROUPS[part] ? `${part} (${SHAPE_GROUPS[part].join("·")})` : part)} · 피로도 ${rowOf(part)?.fatigue ?? 0}%"
-        ><title>${esc(part)} 피로도 ${rowOf(part)?.fatigue ?? 0}%</title></path>`).join("");
+        data-body-name="${esc(SHAPE_GROUPS[part] ? `${part} (${SHAPE_GROUPS[part].join("·")})` : part)}"
+        data-body-fatigue="피로도 ${rowOf(part)?.fatigue ?? 0}% · 회복 ${100 - (rowOf(part)?.fatigue ?? 0)}%"></path>`).join("");
   const panel = (title, shapes, groups) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
       <h4 class="workout-body-title">${title}</h4>
       <div class="workout-body-figure">
@@ -549,22 +549,48 @@ function setSaveState(el, text) {
 }
 
 function bind(el, monday) {
-  // 신체도 부위 호버/탭 시 부위명·피로도 툴팁
+  // 신체도 호버/탭: 해당 근육을 다른 색으로 칠하고, 마우스(터치) 위치 옆에 작은 카드로 부위명을 띄운다.
+  // 아래쪽에 글자로 표시하지 않는다.
   el.querySelectorAll(".workout-body-figure").forEach((figure) => {
     const tip = figure.querySelector("[data-workout-body-tooltip]");
+    if (!tip) return;
+    const nameEl = document.createElement("span");
+    nameEl.className = "workout-body-tip-name";
+    const subEl = document.createElement("span");
+    subEl.className = "workout-body-tip-sub";
+    tip.replaceChildren(nameEl, subEl);
+    const root = figure.closest(".card") || el;
+    const clear = () => {
+      tip.hidden = true;
+      root.querySelectorAll(".workout-body-svg path.is-hovered")
+        .forEach((p) => p.classList.remove("is-hovered"));
+    };
     const show = (e) => {
       const path = e.target.closest?.("[data-body-part]");
-      if (!path || !tip) { if (tip) tip.hidden = true; return; }
-      const rect = figure.getBoundingClientRect();
-      tip.textContent = path.dataset.bodyLabel;
+      if (!path) { clear(); return; }
+      // 같은 부위 구획(좌우·앞뒤면)을 전부 강조 색으로
+      const part = path.dataset.bodyPart;
+      root.querySelectorAll(".workout-body-svg path[data-body-part]").forEach((p) =>
+        p.classList.toggle("is-hovered", p.dataset.bodyPart === part));
+      nameEl.textContent = path.dataset.bodyName;
+      subEl.textContent = path.dataset.bodyFatigue;
       tip.hidden = false;
-      const half = Math.min(tip.offsetWidth / 2, rect.width / 2);
-      tip.style.left = `${Math.min(Math.max(e.clientX - rect.left, half), rect.width - half)}px`;
-      tip.style.top = `${e.clientY - rect.top}px`;
+      // 커서 오른쪽 아래에 붙이고, 그림 밖으로 나가면 반대쪽으로 뒤집는다
+      const rect = figure.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const gap = 14;
+      let left = x + gap;
+      let top = y + gap;
+      if (left + tip.offsetWidth > rect.width) left = x - gap - tip.offsetWidth;
+      if (top + tip.offsetHeight > rect.height) top = y - gap - tip.offsetHeight;
+      tip.style.left = `${Math.max(0, Math.min(left, rect.width - tip.offsetWidth))}px`;
+      tip.style.top = `${Math.max(0, Math.min(top, rect.height - tip.offsetHeight))}px`;
     };
     figure.addEventListener("pointermove", show);
     figure.addEventListener("pointerdown", show);
-    figure.addEventListener("pointerleave", () => { if (tip) tip.hidden = true; });
+    figure.addEventListener("pointerleave", clear);
+    figure.addEventListener("pointercancel", clear);
   });
   el.querySelector("[data-workout-fatigue-toggle]")?.addEventListener("click", (e) => {
     fatigueListOpen = !fatigueListOpen;

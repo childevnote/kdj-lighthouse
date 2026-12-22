@@ -101,8 +101,14 @@ check("신체 구획 벡터(앞43·뒤25)", bodyMap.BODY_FRONT.length === 43
   && bodyMap.BODY_FRONT.every((x) => x.d.startsWith("M") && x.d.endsWith("Z")));
 check("부위 목록 접힘 기본·펼치기 토글", workoutSrc.includes("data-workout-fatigue-toggle")
   && workoutSrc.includes("부위 목록 펼치기") && workoutSrc.includes("let fatigueListOpen = false"));
-check("신체도 호버 부위명 툴팁", workoutSrc.includes("data-body-part")
-  && workoutSrc.includes("data-workout-body-tooltip") && workoutSrc.includes("pointermove"));
+check("신체도 호버 강조+마우스 옆 카드", workoutSrc.includes("data-body-part")
+  && workoutSrc.includes("data-workout-body-tooltip") && workoutSrc.includes("pointermove")
+  && workoutSrc.includes("is-hovered") && workoutSrc.includes("workout-body-tip-name")
+  && !workoutSrc.includes("data-body-label"));
+const styleCss = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+check("호버 근육 다른 색·카드 스타일", styleCss.includes("path[data-body-part].is-hovered")
+  && styleCss.includes("fill: var(--down)")
+  && styleCss.includes(".workout-body-tip-name"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
 check("종목 세트 수 조정·0이면 삭제", (() => {
