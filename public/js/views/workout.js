@@ -765,7 +765,7 @@ function settingsHtml() {
     </div>
     <p class="card-desc workout-setting-note">${restDows.length === 0
       ? "휴식이 없습니다. DAY 1부터 DAY 6까지 순서대로 계속 반복됩니다."
-      : `지금은 ${restDaysLabel(plan)}이 휴식입니다. 요일을 눌러 휴식일을 최대 4일까지 추가하거나 해제할 수 있습니다. 휴식일이 늘어나도 운동하는 날만 세어 DAY 1부터 DAY 6까지 순서가 그대로 이어져 반복되고, 밀기/당기기는 휴식일을 고정한 채 운동 할당만 이동합니다.`}</p>
+      : `지금은 ${restDaysLabel(plan)}이 휴식입니다. 요일을 눌러 휴식일을 최대 4일까지 추가하거나 해제할 수 있습니다.`}</p>
   </div>`;
 }
 
