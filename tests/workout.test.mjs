@@ -610,5 +610,19 @@ check("운동 탭 전환 즉시 스켈레톤",
   && !workoutTabSrc.includes("WORKOUT_TAB_LOADING_DELAY")
   && skeletonHtml("workout", { workoutTab: "exercises", head: false }).includes("skel-card")
   && !skeletonHtml("workout", { workoutTab: "exercises", head: false }).includes("page-head"));
+{
+  const pickerSlice = workoutTabSrc.slice(workoutTabSrc.indexOf("const openExercisePicker"));
+  check("종목 검색 전체 노출·3개 높이 내부 스크롤",
+    !pickerSlice.includes(".slice(0, 8)")
+    && !pickerSlice.includes(".slice(0, 4)")
+    && !pickerSlice.includes(".slice(0, 2)")
+    && pickerSlice.includes("fitThreeResults")
+    && pickerSlice.includes("resetResultBox")
+    && pickerSlice.includes("if (items.length <= 3) return;")
+    && pickerSlice.includes("items[2].offsetTop + items[2].offsetHeight - items[0].offsetTop")
+    && styleCss.includes(".workout-catalog-results { position: relative; display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }")
+    && styleCss.includes(".workout-catalog-results:empty { margin-bottom: 0; }")
+    && styleCss.includes(".workout-catalog-item { display: flex; flex: none;"));
+}
 
 finish();

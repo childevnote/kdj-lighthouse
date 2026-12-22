@@ -1837,17 +1837,31 @@ function bind(el, monday) {
       onOpen: () => {
         const search = $("#wo-ex-search");
         const results = $("#wo-ex-results");
+        const resetResultBox = () => {
+          results.style.maxHeight = "";
+          results.scrollTop = 0;
+        };
+        const fitThreeResults = () => {
+          results.style.maxHeight = "";
+          results.scrollTop = 0;
+          const items = results.querySelectorAll(".workout-catalog-item");
+          if (items.length <= 3) return;
+          const measure = () => Math.ceil(items[2].offsetTop + items[2].offsetHeight - items[0].offsetTop);
+          results.style.maxHeight = `${measure()}px`;
+          results.style.maxHeight = `${measure()}px`;
+        };
         const renderResults = () => {
           const q = search.value.trim().toLowerCase();
-          if (!q) { results.innerHTML = ""; return; }
+          if (!q) { results.innerHTML = ""; resetResultBox(); return; }
           const targetHits = Object.keys(targetMuscles)
-            .filter((n) => n.toLowerCase().includes(q)).slice(0, 8);
+            .filter((n) => n.toLowerCase().includes(q));
+          const targetSet = new Set(targetHits);
           const hits = catalog.filter((item) =>
             [item.names?.ko, item.names?.en].some((n) => n?.toLowerCase().includes(q))
-            && !targetHits.includes(item.names?.ko)).slice(0, 4);
+            && !targetSet.has(item.names?.ko));
+          const hitNames = new Set(hits.map((h) => h.names?.ko).filter(Boolean));
           const rawHits = rawNames.filter((n) => n.toLowerCase().includes(q)
-            && !targetHits.includes(n)
-            && !hits.some((h) => h.names?.ko === n)).slice(0, 2);
+            && !targetSet.has(n) && !hitNames.has(n));
           results.innerHTML = targetHits.map((n) =>
             `<button type="button" class="workout-catalog-item" data-target-name="${esc(n)}">
               <span>${esc(n)}</span>
@@ -1861,11 +1875,13 @@ function bind(el, monday) {
             + rawHits.map((n) =>
             `<button type="button" class="workout-catalog-item" data-raw-name="${esc(n)}"><span>${esc(n)}</span></button>`).join("")
             || `<p class="muted" style="font-size:13px">검색 결과가 없습니다. 아래에 직접 입력해 주세요.</p>`;
+          fitThreeResults();
           results.querySelectorAll("[data-target-name]").forEach((btn) =>
             btn.addEventListener("click", () => {
               const name = btn.dataset.targetName;
               $("#wo-ex-name").value = name;
               results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(name)} · 자극 ${esc(muscleText(targetMuscles[name]))}</p>`;
+              resetResultBox();
             }));
           results.querySelectorAll("[data-catalog-code]").forEach((btn) =>
             btn.addEventListener("click", () => {
@@ -1874,12 +1890,14 @@ function bind(el, monday) {
               $("#wo-ex-name").value = item.names?.ko || item.code;
               const inDb = targetMuscles[item.names?.ko]?.length;
               results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(item.names?.ko || "")}${inDb ? ` · 자극 ${esc(muscleText(targetMuscles[item.names.ko]))}` : " · 타깃 비율 DB에 없어 피로도 계산에서 제외됩니다."}</p>`;
+              resetResultBox();
             }));
           results.querySelectorAll("[data-raw-name]").forEach((btn) =>
             btn.addEventListener("click", () => {
               $("#wo-ex-name").value = btn.dataset.rawName;
               results.innerHTML = targetMuscles[btn.dataset.rawName]?.length ? ""
                 : `<p class="muted" style="font-size:13px">타깃 비율 DB에 없어 피로도 계산에서 제외됩니다.</p>`;
+              resetResultBox();
             }));
         };
         search.addEventListener("input", renderResults);
