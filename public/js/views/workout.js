@@ -531,7 +531,7 @@ function draw(el, monday) {
   } else {
     const byKey = new Map(logs.filter((l) => l.date === selectedDate)
       .map((l) => [logKey(l.date, l.exercise, l.set_no), l]));
-    body = exercisesOf(routine).map((exercise) => {
+    body = `<div class="workout-exercises">${exercisesOf(routine).map((exercise) => {
       const { name, sets, target } = exercise;
       const doneCount = Array.from({ length: sets }, (_, i) =>
         byKey.get(logKey(selectedDate, name, i + 1))?.done).filter(Boolean).length;
@@ -553,7 +553,7 @@ function draw(el, monday) {
             <input type="checkbox" data-field="done" ${l.done ? "checked" : ""}>완료</label>
         </div>`;
       }).join("");
-      return `<div class="card stack"><div class="workout-ex-head">
+      return `<div class="card workout-ex-card"><div class="workout-ex-head">
           <div class="workout-ex-main">
             <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}</h3>
             <p class="card-desc">${sets}세트 × ${esc(target)}회${(targetMuscles[name]?.length || exercise.muscles?.length) ? ` · 자극 ${esc(muscleText(targetMuscles[name]?.length ? targetMuscles[name] : exercise.muscles))}` : ""}${prev ? ` · ${esc(prev)}` : ""}</p>
@@ -570,7 +570,7 @@ function draw(el, monday) {
             data-workout-delete-exercise="${esc(name)}">삭제</button>` : ""}</span>
         </div>
         <div class="workout-sets">${rows}</div></div>`;
-    }).join("")
+    }).join("")}</div>`
     + `<div class="stack"><button type="button" class="btn workout-add-exercise"
         data-workout-add-exercise>+ DAY ${routine.day}에 종목 추가</button></div>`;
   }

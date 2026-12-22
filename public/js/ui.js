@@ -560,11 +560,7 @@ export function skeletonHtml(view, opts = {}) {
             <div class="skel skel-chart" style="height:280px"></div>
             <div class="skel skel-chart" style="height:280px"></div>
           </div>${skelLine("80%", 12, "margin-top:12px")}`)}</div>
-        <div class="stack">${skelRowsCard(3)}</div>
-        <div class="stack">${skelRowsCard(3)}</div>
-        ${'<div class="stack">' + skelRowsCard(3) + "</div>".repeat(1)}
-        <div class="stack">${skelRowsCard(3)}</div>
-        <div class="stack">${skelRowsCard(3)}</div>`;
+        <div class="workout-exercises">${skelRowsCard(3).repeat(7)}</div>`;
     case "calendar":
       // 달력: pageHead+seg → 검색 → grid-main → 통계 → 도넛 / 칸반: 보드 열 배치
       if (calMode === "kanban") {

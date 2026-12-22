@@ -133,6 +133,9 @@ check("오늘 루틴 부위 점선 표시·앞뒷면 글자 제거",
 check("호버 근육 다른 색·카드 스타일", styleCss.includes("path[data-body-part].is-hovered")
   && styleCss.includes("fill: var(--down)")
   && styleCss.includes(".workout-body-tip-name"));
+check("종목 카드 최대 5열·남은 카드 열 정렬",
+  workoutSrc.includes('class="workout-exercises"')
+  && styleCss.includes("grid-template-columns: repeat(5, minmax(0, 1fr))"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
 check("종목 세트 수 조정·0이면 삭제", (() => {

@@ -2311,6 +2311,26 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-setting-row { flex-direction: column; gap: var(--sp-2); }
   .workout-setting-label { padding-top: 0; }
 }
+/* 종목 카드: 최대 5열, 남은 카드는 5열 그리드 위치에 맞춰 왼쪽부터 정렬 */
+.workout-exercises { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--sp-3); margin-top: var(--sp-4); align-items: start; }
+.workout-ex-card { min-width: 0; padding: var(--sp-3); }
+.workout-ex-card .workout-ex-head { flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.workout-ex-card .workout-ex-main { flex: 1 1 100%; }
+.workout-ex-card .workout-ex-actions { margin-left: 0; gap: var(--sp-2); }
+.workout-ex-card .workout-set {
+  grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas: "no weight reps" "no failure done";
+  padding: var(--sp-2) 0;
+}
+.workout-ex-card .workout-set-no { grid-area: no; }
+.workout-ex-card .workout-field:nth-of-type(1) { grid-area: weight; }
+.workout-ex-card .workout-field:nth-of-type(2) { grid-area: reps; }
+.workout-ex-card .workout-check:not(.workout-done-check) { grid-area: failure; justify-content: center; padding: 0 var(--sp-2); }
+.workout-ex-card .workout-done-check { grid-area: done; justify-content: center; padding: 0 var(--sp-2); }
+@media (max-width: 1240px) { .workout-exercises { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .workout-exercises { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .workout-exercises { grid-template-columns: minmax(0, 1fr); } }
 .workout-save-state { min-height: 20px; margin: var(--sp-3) 0 0; color: var(--muted-foreground); font-size: 12.5px; }
 .workout-rest { padding: var(--sp-4) 0; text-align: center; }
 .workout-rest-title { margin: 0; font-size: 17px; font-weight: 800; }
