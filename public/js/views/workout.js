@@ -133,14 +133,16 @@ export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
   if (!("restDows" in top) && ("restDow" in top || top.rest === false)) delete merged.restDows;
   const activeFields = routineFields(merged);
   const name = String(src.name || active.name).slice(0, 40);
+  const bw = Number(src.bodyWeightKg);
+  const bodyWeightKg = Number.isFinite(bw) && bw >= 20 && bw <= 300 ? bw : null;
   routines = routines.map((r) => r.id === active.id
     ? { id: r.id, name, ...activeFields } : r);
-  return { ...activeFields, name, activeRoutineId: active.id, routines };
+  return { ...activeFields, name, activeRoutineId: active.id, routines, bodyWeightKg };
 }
 export const workoutPlanPayload = (planArg) => {
   const n = normalizeWorkoutPlan(planArg);
-  const { routines, activeRoutineId, name, ...fields } = n;
-  return { ...fields, name, activeRoutineId,
+  const { routines, activeRoutineId, name, bodyWeightKg, ...fields } = n;
+  return { ...fields, name, activeRoutineId, bodyWeightKg,
     routines: routines.map((r) => r.id === activeRoutineId
       ? { id: r.id, name, ...fields } : r) };
 };
@@ -388,7 +390,41 @@ export function routineTargetParts(routine, planArg, targets) {
 }
 
 // ---------- 운동 볼륨·연속 운동주 ----------
-// 볼륨 = 완료 세트의 무게(kg) × 횟수 합계. 맨몸(무게 없음)은 0으로 센다.
+// 볼륨 = 완료 세트의 부하(kg) × 횟수 합계.
+// 맨몸 부하 = 체중 × 체중 비율 + 추가 무게(입력값). 체중을 입력하지 않으면
+// 맨몸 부분은 볼륨에 넣지 않는다 (추가 무게만 기존대로 센다).
+// 체중 비율 근거: 푸시업 계열은 Ebben et al. 2011(J Strength Cond Res)
+// 포스플레이트 실측(일반 0.64·무릎 0.49·손 올림 0.55·발 올림 0.70),
+// 그 외는 de Leva 1996(J Biomechanics) 신체 분절 질량에서 바닥·바에 고정된
+// 분절을 뺀 값이다 (풀업·딥스: 손·전완 제외 0.95, 스쿼트·런지: 하퇴·발
+// 제외 0.88, 한쪽 다리: 지지 하퇴·발 제외 0.94, 카프 레이즈: 발 제외 0.97,
+// 행잉 레그 레이즈: 양다리 전체 0.32). 키는 비율에 거의 영향을 주지 않아 쓰지 않는다.
+export function bodyweightLoadFactor(name) {
+  const n = String(name || "").replace(/\s+/g, "");
+  if (/무릎.*(푸시업|팔굽혀펴기)|니푸시업/.test(n)) return 0.49;
+  if (/(인클라인|손올린).*(푸시업|팔굽혀펴기)/.test(n)) return 0.55;
+  if (/(디클라인|발올린).*(푸시업|팔굽혀펴기)/.test(n)) return 0.70;
+  if (/푸시업|팔굽혀펴기|push-?up/i.test(n)) return 0.64;
+  if (/풀업|친업|턱걸이|pull-?up|chin-?up/i.test(n)) return 0.95;
+  if (/벤치딥|체어딥|chairdip/i.test(n)) return 0.65;
+  if (/딥스|딥\b|dips?\b/i.test(n)) return 0.95;
+  if (/행잉.*레그레이즈|hanginglegraise/i.test(n)) return 0.32;
+  if (/불가리안|피스톨|한쪽.*스쿼트|스텝업|step-?up/i.test(n)) return 0.94;
+  if (/카프레이즈|calfraise/i.test(n)) return 0.97;
+  if (/맨몸.*(스쿼트|런지)|에어스쿼트|워킹런지|런지|lunge/i.test(n)) return 0.88;
+  if (/크런치|싯업|sit-?up|crunch/i.test(n)) return 0.35;
+  if (/버피|burpee/i.test(n)) return 0.88;
+  if (/인버티드로우|invertedrow/i.test(n)) return 0.55;
+  return null;
+}
+export function workoutSetVolume(log, bodyWeightKg) {
+  const reps = Number(log?.reps) || 0;
+  const added = Number(log?.weight) || 0;
+  const factor = bodyweightLoadFactor(log?.exercise);
+  const bw = Number(bodyWeightKg);
+  const bodyLoad = factor != null && Number.isFinite(bw) && bw > 0 ? bw * factor : 0;
+  return (added + bodyLoad) * reps;
+}
 // 기간 표기는 전 화면 공통(하루·한달·6개월·1년): 하루는 오늘 종목별,
 // 한달은 최근 30일 일별, 6개월·1년은 월별 막대다. 빈 구간도 0으로 포함한다.
 const utcDate = (dateIso) => new Date(dateIso + "T00:00:00Z");
@@ -402,7 +438,7 @@ export const WORKOUT_VOLUME_MODES = [
   { id: "day", label: "하루" }, { id: "month", label: "한달" },
   { id: "half", label: "6개월" }, { id: "year", label: "1년" },
 ];
-export function workoutVolumeSeries(logRows, mode = "month", asOfDate = todayIso()) {
+export function workoutVolumeSeries(logRows, mode = "month", asOfDate = todayIso(), bodyWeightKg = null) {
   const done = (logRows || []).filter((l) => l.done && l.date <= asOfDate);
   const buckets = [];
   const byKey = new Map();
@@ -439,7 +475,7 @@ export function workoutVolumeSeries(logRows, mode = "month", asOfDate = todayIso
       const name = String(key);
       b = addBucket(key, name.length > 7 ? name.slice(0, 6) + "…" : name, name);
     }
-    b.value += (Number(l.weight) || 0) * (Number(l.reps) || 0);
+    b.value += workoutSetVolume(l, bodyWeightKg);
     b.sets += 1; b.days.add(l.date);
   }
   if (mode === "day" && !buckets.length) addBucket(asOfDate, "오늘", "오늘");
@@ -448,7 +484,7 @@ export function workoutVolumeSeries(logRows, mode = "month", asOfDate = todayIso
 // 연속 운동주: 월~일 한 주에 완료 세트가 1개라도 있으면 운동한 주로 센다.
 // 이번 주에 아직 기록이 없으면 지난주까지의 연속을 유지해 표시하고(주가 끝나기
 // 전에는 끊긴 게 아니다), 이번 주 운동 시 몇 주차가 되는지 함께 알려준다.
-export function workoutStreakWeeks(logRows, asOfDate = todayIso()) {
+export function workoutStreakWeeks(logRows, asOfDate = todayIso(), bodyWeightKg = null) {
   const done = (logRows || []).filter((l) => l.done && l.date <= asOfDate);
   const weekKeys = [...new Set(done.map((l) => mondayKeyOf(l.date)))].sort();
   const weekSet = new Set(weekKeys);
@@ -470,7 +506,7 @@ export function workoutStreakWeeks(logRows, asOfDate = todayIso()) {
     thisWeekDays: new Set(thisWeekRows.map((l) => l.date)).size,
     thisWeekSets: thisWeekRows.length,
     thisWeekVolume: Math.round(thisWeekRows.reduce(
-      (sum, l) => sum + (Number(l.weight) || 0) * (Number(l.reps) || 0), 0)),
+      (sum, l) => sum + workoutSetVolume(l, bodyWeightKg), 0)),
     weekDayDone: Array.from({ length: 7 }, (_, i) =>
       done.some((l) => l.date === addDaysIso(thisMonday, i))),
     lastDate: done.length ? done.map((l) => l.date).sort().at(-1) : null,
@@ -549,7 +585,7 @@ function dayStats(dateIso) {
   return {
     done: rows.length,
     total: totalSetsOf(routine),
-    volume: rows.reduce((s, l) => s + (Number(l.weight) || 0) * (Number(l.reps) || 0), 0),
+    volume: rows.reduce((s, l) => s + workoutSetVolume(l, plan.bodyWeightKg), 0),
     failure: rows.filter((l) => l.to_failure).length,
   };
 }
@@ -700,12 +736,12 @@ function fatigueHtml() {
 
 // 홈 최상단 2열: 운동 볼륨 그래프(하루·한달·6개월·1년) + 연속 운동주
 function overviewHtml() {
-  const series = workoutVolumeSeries(logs, volumeMode, todayIso());
+  const series = workoutVolumeSeries(logs, volumeMode, todayIso(), plan.bodyWeightKg);
   const total = series.reduce((sum, d) => sum + d.value, 0);
   const rangeLabel = volumeMode === "day" ? "오늘 종목별"
     : volumeMode === "half" ? "최근 6개월"
     : volumeMode === "year" ? "최근 1년" : "최근 한달";
-  const streak = workoutStreakWeeks(logs, todayIso());
+  const streak = workoutStreakWeeks(logs, todayIso(), plan.bodyWeightKg);
   const fmtKg = (v) => `${Math.round(v).toLocaleString("ko-KR")}kg`;
   const streakSub = !streak.lastDate
     ? "완료한 세트를 기록하면 연속 운동주가 시작됩니다."
@@ -718,7 +754,13 @@ function overviewHtml() {
     <div class="card workout-volume-card">
       <div class="workout-ex-head"><div class="workout-ex-main">
         <h3 class="card-title">운동 볼륨</h3>
-        <p class="card-desc">${rangeLabel} 합계 ${fmtKg(total)} · 완료 세트의 무게 × 횟수입니다. 맨몸 운동은 볼륨에 포함되지 않습니다.</p>
+        <p class="card-desc">${rangeLabel} 합계 ${fmtKg(total)} · 완료 세트의 부하 × 횟수입니다. ${plan.bodyWeightKg
+          ? `맨몸 운동은 체중 ${plan.bodyWeightKg}kg에 종목별 체중 비율을 곱해 포함합니다.`
+          : "체중을 입력하면 맨몸 운동도 체중 비율로 볼륨에 포함됩니다."}</p>
+        <label class="workout-bw-field"><span>체중(kg)</span>
+          <input type="number" inputmode="decimal" min="20" max="300" step="0.1"
+            data-workout-body-weight placeholder="입력 안 하면 맨몸 제외"
+            value="${plan.bodyWeightKg ?? ""}"></label>
       </div>
       ${segTabs(WORKOUT_VOLUME_MODES, volumeMode, { dataAttr: "workout-volume-mode", label: "볼륨 기간" })}</div>
       ${barChart(series, { height: 180, colorFn: () => "var(--ok)",
@@ -1058,6 +1100,17 @@ function beginWorkoutTabLoading(el, btn) {
   const seq = ++workoutTabLoadSeq;
   el.setAttribute("aria-busy", "true");
   el.classList.add("workout-switching");
+  el.querySelector("[data-workout-body-weight]")?.addEventListener("change", (e) => {
+    const v = e.target.value.trim() === "" ? null : Number(e.target.value);
+    if (v != null && (!Number.isFinite(v) || v < 20 || v > 300)) {
+      draw(el, monday);
+      setSaveState(el, "체중은 20~300kg 사이로 입력해 주세요.");
+      return;
+    }
+    if (v === (plan.bodyWeightKg ?? null)) return;
+    savePlan(el, monday, { ...plan, bodyWeightKg: v },
+      v == null ? "체중을 지웠습니다. 맨몸 운동은 볼륨에서 제외됩니다." : "체중을 저장했습니다.");
+  });
   el.querySelectorAll("[data-workout-tab]").forEach((b) => {
     const on = b === btn;
     b.classList.toggle("active", on);

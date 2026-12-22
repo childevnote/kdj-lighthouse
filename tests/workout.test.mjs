@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -425,6 +425,20 @@ check("연속 운동주 이번 주 미기록 유지·끊김", streakPending.curr
   && !streakPending.thisWeekDone && streakPending.nextWeekStreak === 4
   && streakBroken.current === 0 && streakBroken.longest === 3
   && workoutStreakWeeks([], "2026-12-22").current === 0);
+// 맨몸 볼륨: 체중×체중 비율(Ebben 2011·de Leva 1996), 체중 없으면 제외
+check("맨몸 체중 비율", bodyweightLoadFactor("풀업") === 0.95
+  && bodyweightLoadFactor("푸시업") === 0.64
+  && bodyweightLoadFactor("행잉 레그 레이즈") === 0.32
+  && bodyweightLoadFactor("바벨 벤치프레스") === null);
+check("맨몸 볼륨 체중 있을 때만 포함·추가 무게 합산",
+  workoutSetVolume({ exercise: "풀업", weight: null, reps: 10 }, 70) === 665
+  && workoutSetVolume({ exercise: "풀업", weight: null, reps: 10 }, null) === 0
+  && workoutSetVolume({ exercise: "풀업", weight: 10, reps: 10 }, 70) === 765
+  && workoutVolumeSeries(volumeLogs, "day", "2026-12-22", 70)[1].value === 665
+  && normalizeWorkoutPlan({ bodyWeightKg: 70 }).bodyWeightKg === 70
+  && normalizeWorkoutPlan({ bodyWeightKg: 999 }).bodyWeightKg === null
+  && workoutPlanPayload({ bodyWeightKg: 70 }).bodyWeightKg === 70
+  && workoutTabSrc.includes("data-workout-body-weight"));
 check("홈 최상단 볼륨·연속주 2열 카드", workoutTabSrc.includes("workout-overview")
   && workoutTabSrc.includes("grid grid-2 workout-overview")
   && workoutTabSrc.includes("workout-volume-mode")

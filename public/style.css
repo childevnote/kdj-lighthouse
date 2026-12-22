@@ -2285,6 +2285,12 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 /* 홈 최상단 2열: 볼륨 그래프 + 연속 운동주 (좁은 너비는 grid-2 규칙대로 1열) */
 .workout-overview { align-items: stretch; }
 .workout-volume-card, .workout-streak-card { min-width: 0; }
+.workout-bw-field { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); font-size: 13px; font-weight: 600; color: var(--muted-foreground); min-width: 0; }
+.workout-bw-field input { width: 180px; max-width: 100%; min-width: 0; min-height: 42px; padding: 0 12px;
+  border: 1px solid var(--input); border-radius: 8px; background: var(--card); color: var(--foreground);
+  font: inherit; font-size: 14.5px; }
+.workout-bw-field input:focus { outline: 0; border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
+@media (max-width: 768px) { .workout-bw-field input { font-size: 16px; } }
 .workout-volume-card .workout-ex-head, .workout-streak-card .workout-ex-head { margin-bottom: var(--sp-3); }
 .workout-volume-card .seg { flex: none; }
 @media (max-width: 640px) {
