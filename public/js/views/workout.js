@@ -237,6 +237,10 @@ export function exerciseMuscles(name, planArg, targets) {
     const found = list.find((e) => e.name === name);
     if (found?.muscles?.length) return found.muscles;
   }
+  for (const map of Object.values(planArg?.replace || {})) {
+    const found = Object.values(map || {}).find((e) => e.name === name);
+    if (found?.muscles?.length) return found.muscles;
+  }
   for (const r of WORKOUT_DAYS) {
     const found = r.exercises.find((e) => e.name === name);
     if (found) return found.muscles;
