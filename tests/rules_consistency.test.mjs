@@ -28,7 +28,9 @@ check("기간 표기 하루·한달·6개월·1년 통일",
   && assetsSrc.includes('[0, "하루"], [1, "한달"], [6, "6개월"], [12, "1년"]')
   && adminSrc.includes('data-range="30d">한달</button>')
   && !workoutSrc.includes('label: "날짜별"') && !assetsSrc.includes('"1달"'));
-check("종목 카드 가독성 메타 분리", workoutSrc.includes("workout-ex-target")
-  && workoutSrc.includes("workout-ex-meta") && css.includes(".workout-ex-card .workout-set.done"));
+check("종목 카드 디자인(루틴 헤더·자극 막대·열 토글)", workoutSrc.includes("workout-ex-target")
+  && workoutSrc.includes("오늘의 루틴") && workoutSrc.includes("workout-muscle-bar")
+  && css.includes(".workout-exercises.cols-4")
+  && rules.includes("4열/2열 보기 seg 토글"));
 if (fails) process.exit(1);
 console.log("rules_consistency: all passed");

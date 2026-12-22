@@ -1,6 +1,6 @@
 // 운동 루틴 체크 — DAY 1~6 순서 유지, 휴식일 편집·삭제, 순서 밀기/당기기,
 // 종목 추가, 세트별 무게·횟수·실패지점 기록. 설정(plan)은 DB settings.workout_plan.
-import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage, navigateTo } from "../core.js";
+import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage, navigateTo, colorOf } from "../core.js";
 import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState, skeletonHtml } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
 import { syncIndicatorNow } from "../motion.js";
@@ -421,6 +421,12 @@ let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
 let historyLogs = null; let catalogQuery = ""; let volumeMode = "month";
+let exerciseCols = 2; let exerciseColsLoaded = false; let muscleDetailOpen = false;
+const loadExerciseCols = () => {
+  if (exerciseColsLoaded) return;
+  exerciseColsLoaded = true;
+  try { if (localStorage.getItem("workout-exercise-cols") === "4") exerciseCols = 4; } catch {}
+};
 export const WORKOUT_TABS = [
   { id: "home", label: "홈" }, { id: "exercises", label: "종목" },
   { id: "history", label: "기록" }, { id: "routine", label: "루틴" },
@@ -883,7 +889,34 @@ function draw(el, monday) {
     const byName = new Map(dayLogs.map((l) => [logKey(l.date, l.exercise, l.set_no), l]));
     const getLog = (eid, name, setNo) =>
       byKey.get(logKey(selectedDate, eid, setNo)) || byName.get(logKey(selectedDate, name, setNo));
-    body = `<div class="workout-exercises">${exercisesOf(routine).map((exercise) => {
+    loadExerciseCols();
+    const flameIcon = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c1 3-2 4.5-2 7a2 2 0 0 0 4 0c0-1-.5-1.8-1-2.5 2 1.2 3.5 3.2 3.5 5.5A4.5 4.5 0 0 1 12 17.5 4.5 4.5 0 0 1 7.5 13C7.5 9 11 7 12 3z"/></svg>`;
+    const checkIcon = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7"/></svg>`;
+    const muscleBar = (muscles) => {
+      if (!muscles.length) return "";
+      const sorted = [...muscles].sort((a, b) => b[1] - a[1]);
+      const shown = muscleDetailOpen ? sorted : sorted.slice(0, 2);
+      const rest = sorted.length - shown.length;
+      return `<div class="workout-muscle">
+        <div class="workout-muscle-bar" aria-hidden="true">${sorted.map(([, pct], i) =>
+          `<span style="flex:${pct};background:${colorOf(i)}"></span>`).join("")}</div>
+        <div class="workout-muscle-legend">${shown.map(([part, pct], i) =>
+          `<span class="workout-muscle-item"><span class="workout-muscle-dot" style="background:${colorOf(i)}"></span>${esc(part)} <strong>${pct}%</strong></span>`).join("")}
+          ${rest > 0 ? `<button type="button" class="workout-muscle-more" data-workout-muscle-detail
+            aria-label="자극 상세 펼치기">+${rest}</button>` : ""}</div>
+      </div>`;
+    };
+    const routineHead = `<div class="workout-routine-head">
+      <div class="workout-routine-title"><h2>오늘의 루틴 <span aria-hidden="true">·</span> ${esc(routine.title)}</h2>
+        <span class="workout-routine-done">완료 ${stats.done} / ${stats.total} 세트</span></div>
+      <div class="workout-routine-controls">
+        <button type="button" class="btn" data-workout-muscle-detail aria-expanded="${muscleDetailOpen}">
+          자극 상세 ${muscleDetailOpen ? "접기" : "펼치기"}</button>
+        ${segTabs([{ id: 4, label: "4열 보기" }, { id: 2, label: "2열 보기" }], exerciseCols,
+          { dataAttr: "workout-cols", label: "종목 카드 열 수" })}
+      </div>
+    </div>`;
+    body = `${routineHead}<div class="workout-exercises cols-${exerciseCols}">${exercisesOf(routine).map((exercise) => {
       const { name, sets, target } = exercise;
       const eid = exerciseIdOf(exercise);
       const muscles = exerciseMuscles(name, plan, targetMuscles, eid);
@@ -894,40 +927,42 @@ function draw(el, monday) {
         const setNo = i + 1;
         const l = getLog(eid, name, setNo) || {};
         return `<div class="workout-set ${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}">
-          <span class="workout-set-no">${setNo}세트</span>
-          <label class="workout-field"><span>무게</span>
+          <span class="workout-set-no">${setNo}</span>
+          <label class="workout-field"><span class="sr-only">무게(kg)</span>
             <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="kg"
               data-field="weight" value="${l.weight ?? ""}" aria-label="${esc(name)} ${setNo}세트 무게(kg)"></label>
-          <label class="workout-field"><span>횟수</span>
+          <label class="workout-field"><span class="sr-only">횟수</span>
             <input type="number" inputmode="numeric" min="0" step="1" placeholder="회"
               data-field="reps" value="${l.reps ?? ""}" aria-label="${esc(name)} ${setNo}세트 횟수"></label>
-          <label class="workout-check ${l.to_failure ? "active" : ""}">
-            <input type="checkbox" data-field="to_failure" ${l.to_failure ? "checked" : ""}>실패지점</label>
-          <label class="workout-check workout-done-check ${l.done ? "active" : ""}">
-            <input type="checkbox" data-field="done" ${l.done ? "checked" : ""}>완료</label>
+          <label class="workout-check workout-failure-check ${l.to_failure ? "active" : ""}" title="실패지점">
+            <input type="checkbox" data-field="to_failure" ${l.to_failure ? "checked" : ""}
+              aria-label="${esc(name)} ${setNo}세트 실패지점">${flameIcon}</label>
+          <label class="workout-check workout-done-check ${l.done ? "active" : ""}" title="완료">
+            <input type="checkbox" data-field="done" ${l.done ? "checked" : ""}
+              aria-label="${esc(name)} ${setNo}세트 완료">${checkIcon}</label>
         </div>`;
       }).join("");
       return `<div class="card workout-ex-card"><div class="workout-ex-head">
           <div class="workout-ex-main">
             <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}${exercise.replacedFrom ? ` <span class="workout-custom-badge">교체 · 원래 ${esc(exercise.replacedFrom)}</span>` : ""}</h3>
             <p class="workout-ex-target">${sets}세트 × ${esc(target)}회</p>
-            ${muscles.length ? `<p class="workout-ex-meta">자극 ${esc(muscleText(muscles))}</p>` : ""}
             ${prev ? `<p class="workout-ex-meta workout-ex-prev">${esc(prev)}</p>` : ""}
           </div>
           <span class="workout-ex-actions"><span class="workout-ex-count">${doneCount}/${sets}</span>
-          <span class="workout-set-stepper" role="group" aria-label="${esc(name)} 세트 수 조정">
-            <button type="button" class="btn" data-workout-set-delta="-1" data-exercise="${esc(name)}"
-              aria-label="${esc(name)} 세트 줄이기${sets === 1 ? " (종목 삭제)" : ""}">−</button>
-            <span class="workout-set-stepper-value">${sets}세트</span>
-            <button type="button" class="btn" data-workout-set-delta="1" data-exercise="${esc(name)}"
-              aria-label="${esc(name)} 세트 늘리기" ${sets >= 10 ? "disabled" : ""}>+</button>
-          </span>
-          <button type="button" class="btn workout-ex-replace"
+          <button type="button" class="workout-ex-replace"
             data-workout-replace-exercise="${esc(exercise.key || name)}">교체</button>
-          ${exercise.custom ? `<button type="button" class="btn btn-danger workout-ex-delete"
+          ${exercise.custom ? `<button type="button" class="workout-ex-replace workout-ex-delete"
             data-workout-delete-exercise="${esc(name)}">삭제</button>` : ""}</span>
         </div>
-        <div class="workout-sets">${rows}</div></div>`;
+        ${muscleBar(muscles)}
+        <div class="workout-set-head" aria-hidden="true"><span>세트</span><span>무게(kg)</span><span>횟수</span><span>실패</span><span>완료</span></div>
+        <div class="workout-sets">${rows}</div>
+        <div class="workout-ex-foot">
+          <button type="button" data-workout-set-delta="-1" data-exercise="${esc(name)}"
+            aria-label="${esc(name)} 세트 삭제${sets === 1 ? " (종목 삭제)" : ""}">− 세트 삭제</button>
+          <button type="button" data-workout-set-delta="1" data-exercise="${esc(name)}"
+            aria-label="${esc(name)} 세트 추가" ${sets >= 10 ? "disabled" : ""}>+ 세트 추가</button>
+        </div></div>`;
     }).join("")}</div>`
     + `<div class="stack"><button type="button" class="btn workout-add-exercise"
         data-workout-add-exercise>+ DAY ${routine.day}에 종목 추가</button></div>`;
@@ -996,6 +1031,16 @@ function endWorkoutTabLoading(el, seq) {
 
 function bind(el, monday) {
   bindTips(el);
+  el.querySelectorAll("[data-workout-cols]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const cols = Number(b.dataset.workoutCols);
+      if (cols === exerciseCols) return;
+      exerciseCols = cols;
+      try { localStorage.setItem("workout-exercise-cols", String(cols)); } catch {}
+      draw(el, monday);
+    }));
+  el.querySelectorAll("[data-workout-muscle-detail]").forEach((b) =>
+    b.addEventListener("click", () => { muscleDetailOpen = !muscleDetailOpen; draw(el, monday); }));
   el.querySelectorAll("[data-workout-volume-mode]").forEach((b) =>
     b.addEventListener("click", () => {
       if (b.dataset.workoutVolumeMode === volumeMode) return;

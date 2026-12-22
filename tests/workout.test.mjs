@@ -102,7 +102,7 @@ const catalog = JSON.parse(readFileSync(new URL("../public/data/default_exercise
 const rawCatalog = JSON.parse(readFileSync(new URL("../public/data/raw_scraped_exercises.json", import.meta.url), "utf8"));
 check("기본 운동 DB 파일", catalog.length === 639 && rawCatalog.length === 593 && catalog[0].names.ko);
 const workoutSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
-check("자극 그래프 제거·피로도 근거 명시", !workoutSrc.includes("workout-muscle-bar")
+check("자극 비율 막대·피로도 근거 명시", workoutSrc.includes("workout-muscle-bar")
   && workoutSrc.includes("IUSCA") && workoutSrc.includes("default_exercises.json"));
 check("피로도 전신 앞면·뒷면 표시", workoutSrc.includes('panel("앞면"')
   && workoutSrc.includes('panel("뒷면"') && workoutSrc.includes("workout-body-svg"));
@@ -152,9 +152,13 @@ check("DB 없는 종목 자극 비움·피로도 제외", (() => {
     && exerciseMuscles("없는종목", planArg, {}, "custom:abc-123").length === 0
     && f.every((r) => r.fatigue === 0 && r.daysAgo === null);
 })());
-check("종목 카드 최대 4열·남은 카드 열 정렬",
-  workoutSrc.includes('class="workout-exercises"')
-  && styleCss.includes("grid-template-columns: repeat(4, minmax(0, 1fr))"));
+check("종목 카드 2열/4열 보기·자극 막대·아이콘 토글",
+  workoutSrc.includes("오늘의 루틴") && workoutSrc.includes('label: "4열 보기"')
+  && workoutSrc.includes('label: "2열 보기"') && workoutSrc.includes("자극 상세")
+  && workoutSrc.includes("workout-muscle-bar") && workoutSrc.includes("workout-failure-check")
+  && workoutSrc.includes("− 세트 삭제") && workoutSrc.includes("+ 세트 추가")
+  && styleCss.includes(".workout-exercises.cols-4")
+  && styleCss.includes("grid-template-columns: repeat(2, minmax(0, 1fr))"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
 check("종목 세트 수 조정·0이면 삭제", (() => {
