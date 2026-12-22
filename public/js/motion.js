@@ -33,8 +33,13 @@ function syncIndicator(container) {
   }
   // 탭 집합이 바뀌는 컨테이너(모바일 네브 상위↔하위)는 data-slide-key로
   // 집합별 위치를 따로 기억한다 — 다른 집합 위치에서 가로질러 미끄러지지 않게
-  const key = (container.id || container.className) + "|" +
-    (container.dataset.slideKey || "");
+  // id 없는 seg가 여럿이면 className이 같아 위치 기록을 공유하게 되고,
+  // 서로의 자리에서 미끄러져 오길 반복해 pill이 활성 버튼과 어긋난 채 남는다.
+  // segTabs가 붙이는 data-slide-key(용도)나 aria-label로 컨테이너를 구분한다
+  const identity = container.id || container.dataset.slideKey ||
+    container.getAttribute("aria-label") || container.className;
+  const key = identity + "|" +
+    (container.id ? container.dataset.slideKey || "" : "");
   const pos = {
     x: active.offsetLeft, y: active.offsetTop,
     w: active.offsetWidth, h: active.offsetHeight,
@@ -83,10 +88,26 @@ function syncIndicator(container) {
   lastIndPos.set(key, pos);
 }
 
+// 폰트 교체·레이아웃 변화로 버튼 너비가 바뀌면 인디케이터가 옛 크기에 남는다.
+// 컨테이너 크기 변화를 지켜보다가 다시 맞춘다 (인디케이터는 absolute라
+// 컨테이너 크기에 영향을 주지 않아 관찰 루프가 생기지 않는다)
+let resizeObs = null;
+const observed = new WeakSet();
+function observeContainer(container) {
+  if (!window.ResizeObserver) return;
+  if (!resizeObs) {
+    resizeObs = new ResizeObserver(() => syncAllIndicators());
+  }
+  if (!observed.has(container)) {
+    observed.add(container);
+    resizeObs.observe(container);
+  }
+}
+
 function syncAllIndicators() {
   document
     .querySelectorAll(".nav, .seg, .mobile-mainnav")
-    .forEach(syncIndicator);
+    .forEach((c) => { observeContainer(c); syncIndicator(c); });
 }
 
 // 탭 집합 교체처럼 인디케이터가 지워지는 경우, MutationObserver의
@@ -195,5 +216,7 @@ export function initMotion() {
     attributeFilter: ["class"],
   });
   window.addEventListener("resize", schedule, { passive: true });
+  // 웹폰트 로딩이 끝나면 버튼 너비가 바뀔 수 있다
+  document.fonts?.ready?.then(schedule).catch(() => {});
   schedule();
 }

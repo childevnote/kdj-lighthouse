@@ -471,7 +471,7 @@ export function pageHead(title, desc = "", rightHtml = "") {
 
 // 탭(seg) — tabs: [{ id, label }], activeId, dataAttr: 버튼에 붙일 data-* 이름
 export function segTabs(tabs, activeId, { dataAttr = "tab", id = "", label = "", mini = true, cls = "" } = {}) {
-  return `<div class="seg${mini ? " seg-mini" : ""}${cls ? " " + cls : ""}" ${id ? `id="${id}"` : ""} role="tablist" ${label ? `aria-label="${esc(label)}"` : ""}>
+  return `<div class="seg${mini ? " seg-mini" : ""}${cls ? " " + cls : ""}" ${id ? `id="${id}"` : ""} data-slide-key="${esc(dataAttr)}" role="tablist" ${label ? `aria-label="${esc(label)}"` : ""}>
     ${tabs.map((t) =>
       `<button type="button" role="tab" aria-selected="${t.id === activeId}" data-${dataAttr}="${esc(t.id)}" class="${t.id === activeId ? "active" : ""}">${esc(t.label)}</button>`).join("")}
   </div>`;
