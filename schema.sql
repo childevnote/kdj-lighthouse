@@ -310,3 +310,16 @@ CREATE TABLE IF NOT EXISTS workout_logs (
   UNIQUE(user_id, date, exercise, set_no)
 );
 CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date);
+
+CREATE TABLE IF NOT EXISTS exercise_muscle_targets (
+  id INTEGER PRIMARY KEY,
+  exercise TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  targets TEXT NOT NULL,
+  source_version TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS exercise_target_aliases (
+  alias TEXT PRIMARY KEY,
+  exercise TEXT NOT NULL
+);

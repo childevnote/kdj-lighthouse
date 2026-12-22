@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -66,6 +66,27 @@ check("구 대분류 자극 세부 매핑", (() => {
     && parts.some(([part,pct])=>part==="대흉근 중부" && pct===50)
     && parts.some(([part,pct])=>part==="반막양근" && pct===25);
 })());
+// 종목 타깃 비율 DB 표기 매핑: JSON 근육 표기 75종 전부 세부 부위 또는 매핑 불가 목록
+check("DB 근육 표기 매핑·매핑 불가 목록", (() => {
+  const parts = new Set(f0.map((r) => r.part));
+  const sample = ["가슴 중부(대흉근)", "광배근", "대퇴사두근(대퇴직근·외측광근·내측광근)",
+    "햄스트링(대퇴이두근·반건양근·반막양근)", "상부 승모근", "복직근 하부", "전완근(그립)"];
+  return sample.every((m) => expandMuscleParts([[m, 100]])
+      .every(([part]) => parts.has(part)))
+    && expandMuscleParts([["광배근", 100]]).reduce((sum, [, pct]) => sum + pct, 0) === 100
+    && expandMuscleParts([["극상근(회전근개)", 5]]).length === 0
+    && MUSCLE_UNMAPPED.has("견갑거근") && MUSCLE_UNMAPPED.has("소둔근");
+})());
+check("자극 비율 DB 우선·폴백", (() => {
+  const targets = { "바벨 벤치프레스": [["대흉근 중부", 55], ["삼두근", 25], ["전면 삼각근", 20]] };
+  const fromDb = exerciseMuscles("바벨 벤치프레스", { extra: {} }, targets);
+  const fallback = exerciseMuscles("풀업", { extra: {} }, targets);
+  const logsDb = [1,2,3,4].map((set_no)=>({date:"2026-12-22",exercise:"바벨 벤치프레스",set_no,reps:8,done:1,to_failure:0}));
+  const fDb = muscleFatigue(logsDb, { extra: {} }, "2026-12-22", targets);
+  return fromDb[0][1] === 55 && fallback.length > 0
+    && fDb.find((r) => r.part === "대흉근 중부").fatigue > 0
+    && fDb.find((r) => r.part === "삼두근 장두").fatigue > 0;
+})());
 const catalog = JSON.parse(readFileSync(new URL("../public/data/default_exercises.json", import.meta.url), "utf8").replace(/^\uFEFF/,""));
 const rawCatalog = JSON.parse(readFileSync(new URL("../public/data/raw_scraped_exercises.json", import.meta.url), "utf8"));
 check("기본 운동 DB 파일", catalog.length === 639 && rawCatalog.length === 593 && catalog[0].names.ko);
@@ -80,6 +101,8 @@ check("신체 구획 벡터(앞43·뒤25)", bodyMap.BODY_FRONT.length === 43
   && bodyMap.BODY_FRONT.every((x) => x.d.startsWith("M") && x.d.endsWith("Z")));
 check("부위 목록 접힘 기본·펼치기 토글", workoutSrc.includes("data-workout-fatigue-toggle")
   && workoutSrc.includes("부위 목록 펼치기") && workoutSrc.includes("let fatigueListOpen = false"));
+check("신체도 호버 부위명 툴팁", workoutSrc.includes("data-body-part")
+  && workoutSrc.includes("data-workout-body-tooltip") && workoutSrc.includes("pointermove"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
 check("종목 세트 수 조정·0이면 삭제", (() => {
@@ -177,6 +200,25 @@ r = await call("PUT", "/api/workouts/plan", {
   rest: true, offset: 0, extra: { "1": [{ name: "x", sets: 3, target: "10", muscles: [["대흉근 중부", 50]] }] },
 });
 check("자극 비율 합계 100 아니면 400", r.status === 400);
+
+// 종목 타깃 비율 DB 조회 (별칭 포함)
+sqlite.exec(`CREATE TABLE IF NOT EXISTS exercise_muscle_targets (
+  id INTEGER PRIMARY KEY, exercise TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
+  targets TEXT NOT NULL, source_version TEXT, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS exercise_target_aliases (
+  alias TEXT PRIMARY KEY, exercise TEXT NOT NULL);
+INSERT INTO exercise_muscle_targets VALUES
+  (4, '벤치 프레스', 'mapped', '[{"muscle":"가슴 중부(대흉근)","percentage":55},{"muscle":"삼두근","percentage":25},{"muscle":"전면 삼각근","percentage":20}]', '1.0', '2026-12-22'),
+  (99, '스트레칭', 'excluded', '[]', '1.0', '2026-12-22');
+INSERT INTO exercise_target_aliases VALUES ('바벨 벤치프레스', '벤치 프레스');`);
+r = await call("GET", "/api/workouts/targets", null, { session: false });
+check("비로그인 타깃 비율 차단", r.status === 401 || r.status === 403);
+r = await call("GET", "/api/workouts/targets");
+check("타깃 비율 DB 조회·별칭 연결", r.status === 200 && r.data.count === 2
+  && r.data.mapped === 1 && r.data.excluded === 1
+  && r.data.targets["벤치 프레스"][0][0] === "가슴 중부(대흉근)"
+  && r.data.targets["바벨 벤치프레스"][0][1] === 55
+  && r.data.aliases["바벨 벤치프레스"] === "벤치 프레스");
 
 const hist = sqlite.prepare(
   "SELECT menu FROM history WHERE entity = 'workout_logs'").all();

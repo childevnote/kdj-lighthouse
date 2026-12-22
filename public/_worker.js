@@ -5197,6 +5197,19 @@ const WORKOUT_DDL = `CREATE TABLE IF NOT EXISTS workout_logs (
   updated_at TEXT NOT NULL,
   UNIQUE(user_id, date, exercise, set_no)
 )`;
+// 종목별 근육 타깃 비율 정본 (scripts/seed_exercise_targets.py로 적재)
+const EXERCISE_TARGETS_DDL = `CREATE TABLE IF NOT EXISTS exercise_muscle_targets (
+  id INTEGER PRIMARY KEY,
+  exercise TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  targets TEXT NOT NULL,
+  source_version TEXT,
+  updated_at TEXT NOT NULL
+)`;
+const EXERCISE_ALIASES_DDL = `CREATE TABLE IF NOT EXISTS exercise_target_aliases (
+  alias TEXT PRIMARY KEY,
+  exercise TEXT NOT NULL
+)`;
 const workoutReadyByDb = new WeakMap();
 function ensureWorkouts(db) {
   const cacheKey = db.__historyKey || db;
@@ -5204,6 +5217,8 @@ function ensureWorkouts(db) {
   if (!ready) {
     ready = (async () => {
       await db.prepare(WORKOUT_DDL).run();
+      await db.prepare(EXERCISE_TARGETS_DDL).run();
+      await db.prepare(EXERCISE_ALIASES_DDL).run();
       await db.prepare(
         "CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date)"
       ).run();
@@ -5218,6 +5233,35 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
   // 운동 기록은 로그인 세션 전용 (API 토큰 화이트리스트에도 없음)
   if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
   await ensureWorkouts(db);
+  // 종목 타깃 비율: 종목명과 별칭(루틴 표기) 모두 같은 비율로 내려준다
+  if (segs.length === 2 && segs[1] === "targets" && request.method === "GET") {
+    const rows = (await db.prepare(
+      "SELECT exercise, status, targets FROM exercise_muscle_targets ORDER BY id"
+    ).all()).results;
+    const aliases = (await db.prepare(
+      "SELECT alias, exercise FROM exercise_target_aliases"
+    ).all()).results;
+    const targets = {};
+    const status = {};
+    for (const row of rows) {
+      status[row.exercise] = row.status;
+      try {
+        targets[row.exercise] = JSON.parse(row.targets)
+          .map((t) => [t.muscle, t.percentage]);
+      } catch { targets[row.exercise] = []; }
+    }
+    const aliasMap = {};
+    for (const a of aliases) {
+      aliasMap[a.alias] = a.exercise;
+      if (targets[a.exercise]) targets[a.alias] = targets[a.exercise];
+    }
+    return json({
+      count: rows.length,
+      mapped: rows.filter((r) => r.status === "mapped").length,
+      excluded: rows.filter((r) => r.status !== "mapped").length,
+      targets, aliases: aliasMap, status,
+    });
+  }
   // 루틴 설정: 휴식 여부·순서 이동(offset)·DAY별 추가 종목. settings.workout_plan이 정본.
   if (segs.length === 2 && segs[1] === "plan") {
     if (request.method === "GET") {
@@ -5252,13 +5296,13 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
           if (!target || target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
           let muscles;
           if (item?.muscles != null) {
-            if (!Array.isArray(item.muscles) || item.muscles.length > 6) {
+            if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
               throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
             }
             muscles = item.muscles.map((m) => {
               const part = String(Array.isArray(m) ? m[0] : "").trim();
               const pct = Number(Array.isArray(m) ? m[1] : NaN);
-              if (!part || part.length > 20 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
+              if (!part || part.length > 40 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
                 throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
               }
               return [part, pct];
@@ -5583,10 +5627,11 @@ async function handleFiles(request, db, segs, actor) {
 const BACKUP_TABLES = [
   "users", "settings", "holdings", "transactions", "reports", "events",
   "expenses", "notes", "files", "registry", "assets", "asset_snapshots", "history", "workout_logs",
+  "exercise_muscle_targets", "exercise_target_aliases",
 ];
 
 async function handleBackup(db) {
-  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db)]);
+  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db)]);
   const tables = {};
   const failedTables = [];
   for (const t of BACKUP_TABLES) {
@@ -5658,7 +5703,7 @@ async function dbSizeAfter(db) {
 }
 
 async function handleAdminStorage(db) {
-  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db)]);
+  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db)]);
   const cutoff = historyCutoffIso();
   const one = async (sql, ...binds) => {
     try { return await db.prepare(sql).bind(...binds).first(); }

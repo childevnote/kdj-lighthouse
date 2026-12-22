@@ -148,23 +148,87 @@ const COARSE_PART_SPLIT = {
   "둔근": [["대둔근", 80], ["중둔근", 20]],
   "햄스트링": [["대퇴이두근", 50], ["반건양근", 25], ["반막양근", 25]],
   "종아리": [["비복근 내측두", 30], ["비복근 외측두", 30], ["가자미근", 40]],
+  // 종목 타깃 비율 DB(exercise_muscle_targets)의 근육 표기 -> 세부 부위.
+  // 표기만 다른 같은 근육은 1:1, 대분류·복합 표기는 세부 부위로 나눈다.
+  "가슴 상부(대흉근)": [["대흉근 상부", 100]],
+  "가슴 중부(대흉근)": [["대흉근 중부", 100]],
+  "가슴 하부(대흉근)": [["대흉근 하부", 100]],
+  "가슴(보조)": [["대흉근 상부", 25], ["대흉근 중부", 50], ["대흉근 하부", 25]],
+  "가슴·삼두근": [["대흉근 상부", 15], ["대흉근 중부", 25], ["대흉근 하부", 10],
+    ["삼두근 장두", 20], ["삼두근 외측두", 18], ["삼두근 내측두", 12]],
+  "광배근": [["광배근 상부", 50], ["광배근 하부", 50]],
+  "광배근·등": [["광배근 상부", 25], ["광배근 하부", 25], ["척추기립근", 25],
+    ["승모근 중부", 10], ["능형근", 15]],
+  "내전근": [["장내전근", 70], ["박근", 30]],
+  "내전근(장·단·대내전근)": [["장내전근", 70], ["박근", 30]],
+  "대둔근·하지 안정근": [["대둔근", 80], ["중둔근", 20]],
+  "대퇴근막장근(보조)": [["대퇴근막장근", 100]],
+  "대퇴사두근": [["대퇴직근", 40], ["외측광근", 35], ["내측광근", 25]],
+  "대퇴사두근(대퇴직근·외측광근·내측광근)":
+    [["대퇴직근", 40], ["외측광근", 35], ["내측광근", 25]],
+  "대퇴사두근·둔근": [["대퇴직근", 20], ["외측광근", 18], ["내측광근", 12],
+    ["대둔근", 40], ["중둔근", 10]],
+  "둔근·햄스트링": [["대둔근", 40], ["중둔근", 10], ["대퇴이두근", 25],
+    ["반건양근", 13], ["반막양근", 12]],
+  "복부 안정근": [["상복근", 20], ["중복근", 25], ["하복근", 20],
+    ["외복사근", 18], ["내복사근", 17]],
+  "복직근": [["상복근", 30], ["중복근", 40], ["하복근", 30]],
+  "복직근 상부": [["상복근", 100]],
+  "복직근 하부": [["하복근", 100]],
+  "복직근(안정화)": [["상복근", 30], ["중복근", 40], ["하복근", 30]],
+  "비복근": [["비복근 내측두", 50], ["비복근 외측두", 50]],
+  "비복근·가자미근": [["비복근 내측두", 25], ["비복근 외측두", 25], ["가자미근", 50]],
+  "삼각근": [["전면 삼각근", 34], ["측면 삼각근", 33], ["후면 삼각근", 33]],
+  "삼두근": [["삼두근 장두", 40], ["삼두근 외측두", 35], ["삼두근 내측두", 25]],
+  "삼두근 장두(보조)": [["삼두근 장두", 100]],
+  "상부 승모근": [["승모근 상부", 100]],
+  "상완근(보조)": [["상완근", 100]],
+  "승모근·광배근(등 안정화)": [["승모근 상부", 20], ["승모근 중부", 15],
+    ["승모근 하부", 10], ["광배근 상부", 30], ["광배근 하부", 25]],
+  "외복사근(보조)": [["외복사근", 100]],
+  "외복사근·내복사근": [["외복사근", 50], ["내복사근", 50]],
+  "이두근(보조)": [["이두근", 100]],
+  "이두근(안정화)": [["이두근", 100]],
+  "이두근·상완근": [["이두근", 70], ["상완근", 30]],
+  "전경골근(안정화)": [["전경골근", 100]],
+  "전완 굴곡근·그립": [["전완 굴곡근", 100]],
+  "전완 굴곡근·그립근": [["전완 굴곡근", 100]],
+  "전완근": [["전완 굴곡근", 50], ["전완 신전근", 50]],
+  "전완근(그립)": [["전완 굴곡근", 100]],
+  "전완근(보조)": [["전완 굴곡근", 50], ["전완 신전근", 50]],
+  "중부 승모근": [["승모근 중부", 100]],
+  "척추기립근(안정화)": [["척추기립근", 100]],
+  "하부 승모근": [["승모근 하부", 100]],
+  "햄스트링(대퇴이두근·반건양근·반막양근)":
+    [["대퇴이두근", 50], ["반건양근", 25], ["반막양근", 25]],
 };
+// 세부 부위 목록에 대응 근육이 없어 피로도에 반영하지 못하는 DB 표기.
+// (견갑거근·극상근·외회전근·소둔근·복횡근/복부 심부·대내전근은 목록에 없음)
+export const MUSCLE_UNMAPPED = new Set([
+  "견갑거근", "극상근(회전근개)", "외회전근(회전근개)", "소둔근",
+  "복부 심부 안정근", "복횡근·복부 심부 안정근", "내전근(대내전근)",
+]);
 export const expandMuscleParts = (muscles) => (muscles || []).flatMap(([part, pct]) =>
-  COARSE_PART_SPLIT[part]
-    ? COARSE_PART_SPLIT[part].map(([sub, share]) => [sub, pct * share / 100])
-    : [[part, pct]]);
-export function exerciseMuscles(name, planArg) {
-  for (const r of WORKOUT_DAYS) {
-    const found = r.exercises.find((e) => e.name === name);
-    if (found) return found.muscles;
-  }
+  MUSCLE_UNMAPPED.has(part) ? []
+    : COARSE_PART_SPLIT[part]
+      ? COARSE_PART_SPLIT[part].map(([sub, share]) => [sub, pct * share / 100])
+      : [[part, pct]]);
+// 자극 비율 정본은 D1 exercise_muscle_targets (API /api/workouts/targets).
+// targets: { 종목명: [[근육, %], ...] } (별칭은 서버가 종목명으로 함께 내려준다)
+// DB에 없으면 추가 종목 저장분, 그다음 루틴 기본값 순으로 폴백한다.
+export function exerciseMuscles(name, planArg, targets) {
+  if (targets?.[name]?.length) return targets[name];
   for (const list of Object.values(planArg?.extra || {})) {
     const found = list.find((e) => e.name === name);
     if (found?.muscles?.length) return found.muscles;
   }
+  for (const r of WORKOUT_DAYS) {
+    const found = r.exercises.find((e) => e.name === name);
+    if (found) return found.muscles;
+  }
   return [];
 }
-export function muscleFatigue(logRows, planArg, asOfDate) {
+export function muscleFatigue(logRows, planArg, asOfDate, targets) {
   const acc = new Map(FATIGUE_PARTS.map((part) => [part, { part, residual: 0, lastDate: null }]));
   for (const l of logRows || []) {
     if (!l.done || l.date > asOfDate) continue;
@@ -174,7 +238,7 @@ export function muscleFatigue(logRows, planArg, asOfDate) {
     const decay = Math.exp(-ageDays / 2);
     const intensity = l.to_failure ? 1.25 : 1.0;
     const repFactor = Math.min(1.3, Math.max(0.7, (Number(l.reps) || 10) / 10));
-    for (const [part, pct] of expandMuscleParts(exerciseMuscles(l.exercise, planArg))) {
+    for (const [part, pct] of expandMuscleParts(exerciseMuscles(l.exercise, planArg, targets))) {
       const row = acc.get(part);
       if (!row) continue;
       row.residual += (pct / 100) * intensity * repFactor * decay;
@@ -193,6 +257,7 @@ let selectedDate = todayIso();
 let fatigueListOpen = false;
 let logs = [];
 let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {} };
+let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육, %], ...])
 const saveTimers = new Map();
 
 const dowOf = (dateIso) => new Date(dateIso + "T00:00:00").getDay();
@@ -244,10 +309,12 @@ export async function renderWorkout() {
   const monday = mondayOf(selectedDate);
   const from = addDaysIso(monday, -56);
   const to = addDaysIso(monday, 6);
-  const [data, planData] = await Promise.all([
+  const [data, planData, targetData] = await Promise.all([
     api(`/api/workouts?from=${from}&to=${to}`),
     api("/api/workouts/plan"),
+    api("/api/workouts/targets").catch(() => null),
   ]);
+  if (targetData?.targets) targetMuscles = targetData.targets;
   logs = data.workouts || [];
   if (planData?.plan) plan = { ...DEFAULT_WORKOUT_PLAN, ...planData.plan, extra: planData.plan.extra || {}, sets: planData.plan.sets || {} };
   draw(el, monday);
@@ -269,7 +336,7 @@ async function savePlan(el, monday, next, message) {
 }
 
 function fatigueHtml() {
-  const rows = muscleFatigue(logs, plan, selectedDate);
+  const rows = muscleFatigue(logs, plan, selectedDate, targetMuscles);
   const byPart = new Map(rows.map((row) => [row.part, row]));
   const levelOf = (row) => !row || row.daysAgo == null ? "none"
     : row.fatigue >= 60 ? "high" : row.fatigue >= 30 ? "mid" : "low";
@@ -317,12 +384,17 @@ function fatigueHtml() {
   // 전신 근육 구획은 첨부 이미지 앞면/뒷면을 그대로 벡터화한 body-map.js를 쓴다.
   const bodyPaths = (shapes) => shapes.map(({ part, d }) => part === "base"
     ? `<path d="${d}" class="workout-body-base"/>`
-    : `<path d="${d}" ${fillOf(part)}><title>${esc(part)} 피로도 ${rowOf(part)?.fatigue ?? 0}%</title></path>`).join("");
+    : `<path d="${d}" ${fillOf(part)} data-body-part="${esc(part)}"
+        data-body-label="${esc(SHAPE_GROUPS[part] ? `${part} (${SHAPE_GROUPS[part].join("·")})` : part)} · 피로도 ${rowOf(part)?.fatigue ?? 0}%"
+        ><title>${esc(part)} 피로도 ${rowOf(part)?.fatigue ?? 0}%</title></path>`).join("");
   const panel = (title, shapes, groups) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
       <h4 class="workout-body-title">${title}</h4>
-      <svg class="workout-body-svg" viewBox="${title === "앞면" ? "150 0 620 1024" : "785 0 620 1024"}" role="img" aria-label="전신 ${title} 세부 부위별 피로도 그림">
-        ${bodyPaths(shapes)}
-      </svg>
+      <div class="workout-body-figure">
+        <svg class="workout-body-svg" viewBox="${title === "앞면" ? "150 0 620 1024" : "785 0 620 1024"}" role="img" aria-label="전신 ${title} 세부 부위별 피로도 그림">
+          ${bodyPaths(shapes)}
+        </svg>
+        <div class="workout-body-tooltip" data-workout-body-tooltip hidden></div>
+      </div>
       <div class="workout-body-labels" data-workout-fatigue-labels ${fatigueListOpen ? "" : "hidden"}>${labelRows(groups)}</div>
     </section>`;
   return `<div class="card stack">
@@ -447,9 +519,9 @@ function draw(el, monday) {
       return `<div class="card stack"><div class="workout-ex-head">
           <div class="workout-ex-main">
             <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}</h3>
-            <p class="card-desc">${sets}세트 × ${esc(target)}회${exercise.muscles?.length ? ` · 자극 ${esc(muscleText(exercise.muscles))}` : ""}${prev ? ` · ${esc(prev)}` : ""}</p>
+            <p class="card-desc">${sets}세트 × ${esc(target)}회${(targetMuscles[name]?.length || exercise.muscles?.length) ? ` · 자극 ${esc(muscleText(targetMuscles[name]?.length ? targetMuscles[name] : exercise.muscles))}` : ""}${prev ? ` · ${esc(prev)}` : ""}</p>
           </div>
-          <span class="workout-ex-count">${doneCount}/${sets}</span>
+          <span class="workout-ex-actions"><span class="workout-ex-count">${doneCount}/${sets}</span>
           <span class="workout-set-stepper" role="group" aria-label="${esc(name)} 세트 수 조정">
             <button type="button" class="btn" data-workout-set-delta="-1" data-exercise="${esc(name)}"
               aria-label="${esc(name)} 세트 줄이기${sets === 1 ? " (종목 삭제)" : ""}">−</button>
@@ -458,7 +530,7 @@ function draw(el, monday) {
               aria-label="${esc(name)} 세트 늘리기" ${sets >= 10 ? "disabled" : ""}>+</button>
           </span>
           ${exercise.custom ? `<button type="button" class="btn btn-danger workout-ex-delete"
-            data-workout-delete-exercise="${esc(name)}">삭제</button>` : ""}
+            data-workout-delete-exercise="${esc(name)}">삭제</button>` : ""}</span>
         </div>
         <div class="workout-sets">${rows}</div></div>`;
     }).join("")
@@ -477,6 +549,23 @@ function setSaveState(el, text) {
 }
 
 function bind(el, monday) {
+  // 신체도 부위 호버/탭 시 부위명·피로도 툴팁
+  el.querySelectorAll(".workout-body-figure").forEach((figure) => {
+    const tip = figure.querySelector("[data-workout-body-tooltip]");
+    const show = (e) => {
+      const path = e.target.closest?.("[data-body-part]");
+      if (!path || !tip) { if (tip) tip.hidden = true; return; }
+      const rect = figure.getBoundingClientRect();
+      tip.textContent = path.dataset.bodyLabel;
+      tip.hidden = false;
+      const half = Math.min(tip.offsetWidth / 2, rect.width / 2);
+      tip.style.left = `${Math.min(Math.max(e.clientX - rect.left, half), rect.width - half)}px`;
+      tip.style.top = `${e.clientY - rect.top}px`;
+    };
+    figure.addEventListener("pointermove", show);
+    figure.addEventListener("pointerdown", show);
+    figure.addEventListener("pointerleave", () => { if (tip) tip.hidden = true; });
+  });
   el.querySelector("[data-workout-fatigue-toggle]")?.addEventListener("click", (e) => {
     fatigueListOpen = !fatigueListOpen;
     e.currentTarget.setAttribute("aria-expanded", String(fatigueListOpen));
@@ -578,7 +667,7 @@ function bind(el, monday) {
     openGenericModal({
       title: `DAY ${routine.day} 종목 추가`,
       bodyHtml: `
-        <label class="field"><span>기본 운동 DB 검색 (기본 ${catalog.length}종 · 수집 ${rawNames.length}종)</span>
+        <label class="field"><span>운동 DB 검색 (타깃 비율 ${Object.keys(targetMuscles).length}종 · 기본 ${catalog.length}종)</span>
           <input id="wo-ex-search" type="search" placeholder="운동 이름을 검색해 주세요."></label>
         <div id="wo-ex-results" class="workout-catalog-results"></div>
         <label class="field"><span>운동 이름</span>
@@ -596,11 +685,20 @@ function bind(el, monday) {
         const renderResults = () => {
           const q = search.value.trim().toLowerCase();
           if (!q) { results.innerHTML = ""; return; }
+          const targetHits = Object.keys(targetMuscles)
+            .filter((n) => n.toLowerCase().includes(q)).slice(0, 8);
           const hits = catalog.filter((item) =>
-            [item.names?.ko, item.names?.en].some((n) => n?.toLowerCase().includes(q))).slice(0, 8);
+            [item.names?.ko, item.names?.en].some((n) => n?.toLowerCase().includes(q))
+            && !targetHits.includes(item.names?.ko)).slice(0, 4);
           const rawHits = rawNames.filter((n) => n.toLowerCase().includes(q)
-            && !hits.some((h) => h.names?.ko === n)).slice(0, 4);
-          results.innerHTML = hits.map((item) =>
+            && !targetHits.includes(n)
+            && !hits.some((h) => h.names?.ko === n)).slice(0, 2);
+          results.innerHTML = targetHits.map((n) =>
+            `<button type="button" class="workout-catalog-item" data-target-name="${esc(n)}">
+              <span>${esc(n)}</span>
+              <span class="muted">자극 ${esc(muscleText(targetMuscles[n]))}</span>
+            </button>`).join("")
+            + hits.map((item) =>
             `<button type="button" class="workout-catalog-item" data-catalog-code="${esc(item.code)}">
               <span>${esc(item.names?.ko || item.code)}</span>
               <span class="muted">${esc(BODY_PART_KO[item.bodyPart] || item.bodyPart || "")} · ${esc(item.desc?.ko || "")}</span>
@@ -608,19 +706,26 @@ function bind(el, monday) {
             + rawHits.map((n) =>
             `<button type="button" class="workout-catalog-item" data-raw-name="${esc(n)}"><span>${esc(n)}</span></button>`).join("")
             || `<p class="muted" style="font-size:13px">검색 결과가 없습니다. 아래에 직접 입력해 주세요.</p>`;
+          results.querySelectorAll("[data-target-name]").forEach((btn) =>
+            btn.addEventListener("click", () => {
+              const name = btn.dataset.targetName;
+              $("#wo-ex-name").value = name;
+              pickedMuscles = targetMuscles[name] || null;
+              results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(name)} · 자극 ${esc(muscleText(pickedMuscles))}</p>`;
+            }));
           results.querySelectorAll("[data-catalog-code]").forEach((btn) =>
             btn.addEventListener("click", () => {
               const item = catalog.find((c) => c.code === btn.dataset.catalogCode);
               if (!item) return;
               $("#wo-ex-name").value = item.names?.ko || item.code;
               const part = BODY_PART_KO[item.bodyPart];
-              pickedMuscles = part ? [[part, 100]] : null;
+              pickedMuscles = targetMuscles[item.names?.ko]?.length ? targetMuscles[item.names.ko] : part ? [[part, 100]] : null;
               results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(item.names?.ko || "")}${part ? ` · 자극 ${esc(part)} 100%` : ""}</p>`;
             }));
           results.querySelectorAll("[data-raw-name]").forEach((btn) =>
             btn.addEventListener("click", () => {
               $("#wo-ex-name").value = btn.dataset.rawName;
-              pickedMuscles = null;
+              pickedMuscles = targetMuscles[btn.dataset.rawName]?.length ? targetMuscles[btn.dataset.rawName] : null;
               results.innerHTML = "";
             }));
         };

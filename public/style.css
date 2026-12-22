@@ -2322,7 +2322,9 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-rest-title { margin: 0; font-size: 17px; font-weight: 800; }
 .workout-ex-head { display: flex; align-items: flex-start; gap: var(--sp-3); margin-bottom: var(--sp-4); }
 .workout-ex-main { flex: 1; min-width: 0; }
-.workout-ex-count { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.workout-ex-actions { display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; margin-left: auto; }
+.workout-ex-count { display: inline-flex; align-items: center; min-height: 40px;
+  font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .workout-set-stepper { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
 .workout-set-stepper .btn { min-width: 40px; min-height: 40px; padding: 0 var(--sp-2); font-size: 16px; font-weight: 800; }
 .workout-set-stepper-value { min-width: 44px; text-align: center; font-size: 13px; font-weight: 750; font-variant-numeric: tabular-nums; }
@@ -2395,6 +2397,14 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-body-panel { min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
 .workout-body-title { margin: 0 0 var(--sp-2); font-size: 14px; font-weight: 800; text-align: center; }
 .workout-body-svg { display: block; width: min(100%, 300px); height: auto; margin: 0 auto; }
+.workout-body-figure { position: relative; }
+.workout-body-svg path[data-body-part] { cursor: pointer; }
+.workout-body-svg path[data-body-part]:hover { stroke: var(--foreground); stroke-width: 3; }
+.workout-body-tooltip { position: absolute; z-index: 5; pointer-events: none; white-space: nowrap;
+  transform: translate(-50%, calc(-100% - 8px)); padding: var(--sp-1) var(--sp-2);
+  background: var(--foreground); color: var(--card); border-radius: 8px;
+  font-size: 12px; font-weight: 750; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
+.workout-body-tooltip[hidden] { display: none; }
 .workout-body-base { fill: var(--accent); }
 .workout-body-labels { display: flex; flex-direction: column; margin-top: var(--sp-3); }
 .workout-body-labels[hidden] { display: none; }
