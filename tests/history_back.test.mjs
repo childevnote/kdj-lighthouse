@@ -20,7 +20,7 @@ check("pushState는 app.js navigate 한 곳뿐",
 check("히스토리 항목에 순번 idx 부여", app.includes("history.pushState({ idx: histIdx }"));
 check("같은 화면 중복 push 금지 (쿼리 유지)",
   app.includes('if (path === cur || (!path.includes("?") && path === location.pathname)) return;'));
-check("관리 탭도 navigateTo 경유", admin.includes("navigateTo(id ===") && !admin.includes("pushState"));
+check("관리 탭도 navigateTo 경유", admin.includes("navigateTo(`/admin?tab=${id}`)") && !admin.includes("pushState"));
 check("자산 주식 링크는 화면 전환까지", assets.includes('goToTabView("stocks")'));
 
 // popstate: 도착 지점 고정, stale 핸들러 버림, 취소 시 push 아닌 go 복원

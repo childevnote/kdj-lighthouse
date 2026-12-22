@@ -34,6 +34,10 @@ check("카드 배치: 현황=요청·한도·헬스 / 데이터=메뉴·용량 /
 check("?tab= 쿼리 읽기/쓰기",
   admin.includes('new URLSearchParams(location.search).get("tab")') &&
   admin.includes("navigateTo(") && admin.includes("`/admin?tab=${id}`"));
+// 현황 탭도 쿼리를 명시해야 한다: 쿼리 없는 /admin은 navigate() 가드에
+// 걸려 옛 ?tab=가 남아 새로고침 시 다른 탭이 열린다 (2026-12-22 데이터 탭 고정 버그)
+check("현황 탭 클릭 시 ?tab=status 명시 (새로고침 탭 유지)",
+  !admin.includes('id === "status" ? "/admin"'));
 check("잘못된 tab 값은 현황으로 폴백 + 옛 registry 주소는 스킬 탭 승계",
   admin.includes('ADMIN_TABS.some((x) => x.id === t) ? t : "status"') &&
   admin.includes('if (t === "registry") return "skill"'));
