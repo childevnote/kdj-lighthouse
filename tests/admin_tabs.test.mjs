@@ -17,11 +17,12 @@ check("segTabs 재사용 + 섹션 5개",
 check("패널 5개 data-admin-panel",
   ["status", "data", "security", "history", "skill"]
     .every((id) => admin.includes(`panel("${id}"`)));
-check("카드 배치: 현황=요청·한도·헬스 / 데이터=메뉴·용량 / 보안=백업·단축어·에러",
+check("카드 배치: 현황=요청·한도·헬스 / 데이터=용량 최상단·메뉴 / 보안=백업·단축어·에러",
   admin.indexOf('panel("status"') < admin.indexOf("${quotaHtml}") &&
   admin.indexOf("${quotaHtml}") < admin.indexOf('panel("data"') &&
   admin.indexOf('panel("data"') < admin.indexOf("${storageCardHtml()}") &&
-  admin.indexOf("${storageCardHtml()}") < admin.indexOf('panel("security"') &&
+  admin.indexOf("${storageCardHtml()}") < admin.indexOf("메뉴별 데이터 현황") &&
+  admin.indexOf("메뉴별 데이터 현황") < admin.indexOf('panel("security"') &&
   admin.indexOf('panel("security"') < admin.indexOf("${securityCardHtml()}") &&
   admin.indexOf("${shortcutCardHtml()}") < admin.indexOf("${errorSummaryHtml}") &&
   admin.indexOf("${errorSummaryHtml}") < admin.indexOf("${errorTrendHtml}") &&
@@ -48,6 +49,11 @@ check("접기 기본 5건 + 펼치기 버튼",
   admin.includes('foldBtnHtml("hist"') && admin.includes('foldBtnHtml("registry"') &&
   admin.includes('foldBtnHtml("files"') &&
   css.includes(".fold-list.folded > .event-item:nth-child(n+6)"));
+check("DB 용량 파일 목록은 기본 2개만 접힘",
+  admin.includes("const FILES_SHOWN = 2") &&
+  admin.includes("file-fold-list") &&
+  admin.includes("FILES_SHOWN)}") &&
+  css.includes(".file-fold-list.folded > .event-item:nth-child(n+3)"));
 check("접힌 상태에서는 변경 기록 페이저 숨김",
   admin.includes("!foldState.hist && histState.items.length > FOLD_SHOWN"));
 
@@ -70,12 +76,12 @@ check("카드 이름: 변경 탭 + Cloudflare 한도 (무료 표기 없음)",
   admin.includes('label: "변경"') && !admin.includes('label: "변경기록"') &&
   admin.includes('"Cloudflare 한도"') && !admin.includes("Cloudflare 무료 한도"));
 check("2열 배치: 현황 한도|헬스체크+상태코드(같은 열 바로 밑), 보안 에러 원인|에러 추이 (모바일 1열은 grid-2 규칙)",
-  admin.includes('<div class="grid grid-2 stack">${quotaHtml}<div>${healthHtml}<div class="stack">${statusHtml}</div></div></div>') &&
+  admin.includes('<div class="grid grid-2 stack admin-quota-grid">${quotaHtml}<div class="admin-health-col">${healthHtml}<div class="stack">${statusHtml}</div></div></div>') &&
   admin.includes('<div class="grid grid-2 stack">${errorSummaryHtml}${errorTrendHtml}</div>'));
 
 check("한도 카드: Pages 빌드·파일 수 사용량 행 (하단 설명만 아님)",
   admin.includes('quotaRow("Pages 빌드 (이번 달, UTC)", q.pages_builds_used') &&
   admin.includes('quotaRow("Pages 파일 수 (프로젝트당)", q.pages_files_used') &&
-  !admin.includes("자체 집계 불가 항목은 한도만 표기"));
+  !admin.includes("자체 집계 불가 항목은 한도만 표기") && !admin.includes("파일당 최대 25MiB"));
 
 finish();

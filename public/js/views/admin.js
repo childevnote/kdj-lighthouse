@@ -845,6 +845,7 @@ const NOTE_KIND_ROUTE = {
   worklog: "/worklog", briefing: "/briefing", mail: "/mail",
 };
 let storageData = null;
+const FILES_SHOWN = 2; // 파일 큰 순 목록은 기본 2개만, 펼치기로 전체
 
 function storageCardHtml() {
   return card(
@@ -897,7 +898,7 @@ function renderStorage() {
     <h4 class="storage-subhead">파일 큰 순 (DB 점유 기준 상위 ${(f.largest || []).length}개)</h4>
     <p class="muted">전체 ${num(f.total, 0)}개 · DB 점유 ${fmtBytes(f.total_stored_bytes)}
       · 참조 없음 ${num(f.orphan_count, 0)}개 (${fmtBytes(f.orphan_stored_bytes)}) — 노트·리포트 본문에서 링크되지 않은 파일</p>
-    <div class="event-list ${foldCls("files")}" style="margin-top:8px">
+    <div class="event-list file-fold-list ${foldCls("files")}" style="margin-top:8px">
       ${(f.largest || []).map((file) => `
         <div class="event-item hist-item file-item"><div class="event-main">
           <div class="event-title file-title">${fileName(file.name)}</div>
@@ -919,7 +920,7 @@ function renderStorage() {
           <button class="btn btn-danger file-delete" data-id="${file.id}" type="button">삭제</button>
         </div></div>`).join("") || '<p class="empty">파일이 없습니다</p>'}
     </div>
-    ${foldBtnHtml("files", (f.largest || []).length, `상위 ${num((f.largest || []).length, 0)}개 보기`)}`;
+    ${foldBtnHtml("files", (f.largest || []).length, `상위 ${num((f.largest || []).length, 0)}개 보기`, FILES_SHOWN)}`;
   bindFold(box, "files", renderStorage);
   $("#hist-prune")?.addEventListener("click", confirmPruneHistory);
   box.querySelectorAll(".file-delete").forEach((b) =>
@@ -1342,7 +1343,8 @@ export async function renderAdmin() {
     <div class="grid grid-2 stack admin-quota-grid">${quotaHtml}<div class="admin-health-col">${healthHtml}<div class="stack">${statusHtml}</div></div></div>
     `)}
     ${panel("data", `
-    <div class="grid grid-2">
+    <div>${storageCardHtml()}</div>
+    <div class="grid grid-2 stack">
       ${card("메뉴별 데이터 현황", "건수와 최신 데이터 시각", `
         <div class="event-list">
           ${menuRows.map((m) => `
@@ -1359,7 +1361,6 @@ export async function renderAdmin() {
         </div>
         <p class="muted" style="margin-top:12px">요청 카운팅은 배포 시점부터 집계되며, 과거 요청 기록은 포함되지 않습니다.</p>`)}
     </div>
-    <div class="stack">${storageCardHtml()}</div>
     `)}
     ${panel("security", `
     <div>${securityCardHtml()}</div>

@@ -1551,6 +1551,8 @@ html.dark .skel::after {
 }
 /* 긴 목록 접기: 기본 5건만 보이고 펼치기 버튼으로 전체 표시 */
 .fold-list.folded > .event-item:nth-child(n+6) { display: none; }
+/* DB 용량 파일 목록은 기본 2개만 */
+.file-fold-list.folded > .event-item:nth-child(n+3) { display: none; }
 .err-detail-wrap.folded tbody tr:nth-child(n+5) { display: none; }
 .paths-list.folded > .legend-row:nth-child(n+7) { display: none; }
 @media (max-width: 1100px) {
