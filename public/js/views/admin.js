@@ -239,16 +239,6 @@ function infraSvgHtml(mobile, statuses = {}) {
   }).join("");
   const markers = ["req", "auto", "store", "ext"].map((k) =>
     `<marker id="infra-arrow-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="infra-arrow infra-arrow-${k}" d="M0,0 L10,5 L0,10 z"/></marker>`).join("");
-  // 긴 이름이 상태 점(펄스 링 포함)과 겹치지 않게, 글자는 점 영역(우측 32)을 뺀
-  // 나머지 영역 가운데에 두고 그 폭(w-44)을 넘을 때만 textLength로 압축한다.
-  const estTextW = (s, fontSize) => [...s].reduce((sum, ch) => {
-    const c = ch.codePointAt(0);
-    const em = c >= 0x1100 ? 1 : ch === " " ? 0.32
-      : /[A-Z]/.test(ch) ? 0.68 : /[a-z0-9]/.test(ch) ? 0.56 : 0.38;
-    return sum + em * fontSize;
-  }, 0);
-  const fitAttr = (s, maxW, fontSize) =>
-    estTextW(s, fontSize) > maxW ? ` textLength="${maxW}" lengthAdjust="spacingAndGlyphs"` : "";
   const nodes = INFRA_NODES.map((n) => {
     const [x, y, w, h] = L.nodes[n.id];
     const st = statuses[n.id] || { state: "unknown", label: "측정 근거 없음" };
@@ -258,11 +248,13 @@ function infraSvgHtml(mobile, statuses = {}) {
     const dot = `<g class="infra-status infra-status-${state}"><title>상태: ${INFRA_STATUS_LABEL[state]} · ${esc(st.label || "")}</title>` +
       ((state === "ok" || state === "checking") ? `<circle class="infra-status-pulse" cx="${cx}" cy="${cy}" r="9"/>` : "") +
       `<circle class="infra-status-dot" cx="${cx}" cy="${cy}" r="8"/></g>`;
-    const textCx = x + (w - 32) / 2, textMaxW = w - 44;
+    // 글자는 노드 가운데 그대로 두고, 긴 이름 두 개(Google Calendar·kdj-lighthouse repo)만
+    // 데스크톱에서 글자 크기를 약간 줄여 상태 점과 겹치지 않게 한다 (압축 변환 금지).
+    const titleStyle = !mobile && (n.id === "gcal" || n.id === "github") ? ' style="font-size:16px"' : "";
     return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기, 상태 ${INFRA_STATUS_LABEL[state]}">` +
       `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>` +
-      `<text class="infra-node-title" x="${textCx}" y="${y + h / 2 - 4}" text-anchor="middle"${fitAttr(n.title, textMaxW, mobile ? 26 : 19)}>${esc(n.title)}</text>` +
-      `<text class="infra-node-sub" x="${textCx}" y="${y + h / 2 + 20}" text-anchor="middle"${fitAttr(n.sub, textMaxW, mobile ? 19 : 15)}>${esc(n.sub)}</text>${dot}</g>`;
+      `<text class="infra-node-title" x="${x + w / 2}" y="${y + h / 2 - 4}" text-anchor="middle"${titleStyle}>${esc(n.title)}</text>` +
+      `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle">${esc(n.sub)}</text>${dot}</g>`;
   }).join("");
   return `<svg class="infra-svg${mobile ? " is-mobile" : ""}" viewBox="0 0 ${L.vb[0]} ${L.vb[1]}" role="group" aria-label="인프라 구성도">` +
     `<defs>${markers}</defs>${zones}${edges}${zoneLabels}${nodes}</svg>`;
