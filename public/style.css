@@ -2301,6 +2301,29 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-day-bar { width: 100%; min-height: 6px; }
 .workout-day-bar .budget-track { height: 5px; }
 .skel-workout-day { min-height: 76px; }
+/* 루틴 설정·부위 비율·종목 추가 */
+.workout-setting-row { display: flex; align-items: flex-start; gap: var(--sp-3); margin-top: var(--sp-4); }
+.workout-setting-label { flex: none; min-width: 64px; padding-top: var(--sp-2); font-size: 13px; font-weight: 750; }
+.workout-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+.workout-chips .filter-chip { min-height: 40px; font: inherit; font-size: 13.5px; }
+.workout-chip-danger.active { background: var(--up); border-color: var(--up); color: #fff; }
+.workout-setting-note { margin-top: var(--sp-3); }
+.workout-shift { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+.workout-shift .btn { min-height: 40px; }
+.workout-shift-state { font-size: 13px; color: var(--muted-foreground); }
+.workout-muscles { margin-top: var(--sp-3); }
+.workout-muscle-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--muted); }
+.workout-muscle-seg { display: block; height: 100%; min-width: 0; }
+.workout-muscle-legend { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); margin-top: var(--sp-2); font-size: 12.5px; font-weight: 650; color: var(--muted-foreground); }
+.workout-muscle-item { display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; }
+.workout-muscle-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.workout-custom-badge { display: inline-block; vertical-align: 2px; padding: 2px var(--sp-2); border-radius: 999px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; font-weight: 750; }
+.workout-ex-delete { flex: none; min-height: 40px; }
+.workout-add-exercise { width: 100%; min-height: 44px; }
+@media (max-width: 768px) {
+  .workout-setting-row { flex-direction: column; gap: var(--sp-2); }
+  .workout-setting-label { padding-top: 0; }
+}
 .workout-save-state { min-height: 20px; margin: var(--sp-3) 0 0; color: var(--muted-foreground); font-size: 12.5px; }
 .workout-rest { padding: var(--sp-4) 0; text-align: center; }
 .workout-rest-title { margin: 0; font-size: 17px; font-weight: 800; }

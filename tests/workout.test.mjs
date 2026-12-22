@@ -4,21 +4,43 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_ROUTINE } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
 
-// 요일 할당: 월(1) 휴식, 화(2)=DAY1 … 일(0)=DAY6
-check("월요일 휴식", WORKOUT_ROUTINE[1] === undefined);
+// 기본 할당: 2026-12-21(월) 휴식, 화 DAY1 … 일 DAY6, 다음 월 휴식
+check("월요일 휴식", workoutRoutineForDate("2026-12-21") === null);
 check("화~일 DAY 1~6 할당",
-  [2, 3, 4, 5, 6, 0].every((dow, i) => WORKOUT_ROUTINE[dow]?.day === i + 1));
-check("루틴마다 운동 7종",
-  Object.values(WORKOUT_ROUTINE).every((r) => r.exercises.length === 7));
+  ["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"]
+    .every((d, i) => workoutRoutineForDate(d)?.day === i + 1));
+check("다음 월요일도 휴식", workoutRoutineForDate("2026-12-28") === null);
+check("루틴마다 운동 7종", WORKOUT_DAYS.every((r) => r.exercises.length === 7));
 check("DAY1 첫 운동 바벨 벤치프레스 4세트",
-  WORKOUT_ROUTINE[2].exercises[0][0] === "바벨 벤치프레스" && WORKOUT_ROUTINE[2].exercises[0][1] === 4);
-check("DAY6 마지막 케이블 크런치",
-  WORKOUT_ROUTINE[0].exercises.at(-1)[0] === "케이블 크런치");
+  WORKOUT_DAYS[0].exercises[0].name === "바벨 벤치프레스" && WORKOUT_DAYS[0].exercises[0].sets === 4);
+check("DAY6 마지막 케이블 크런치", WORKOUT_DAYS[5].exercises.at(-1).name === "케이블 크런치");
+// 부위 자극 비율: 기존 종목 전부 합계 100%
+check("기존 종목 부위 비율 합계 100%",
+  WORKOUT_DAYS.every((r) => r.exercises.every((e) =>
+    e.muscles?.length && e.muscles.reduce((sum, [, pct]) => sum + pct, 0) === 100)));
+// 순서 밀기(+1): 전부 하루 뒤로 — 월 DAY6, 화 휴식, 수 DAY1
+const pushed = { rest: true, offset: 1, extra: {} };
+check("하루 밀기", workoutRoutineForDate("2026-12-21", pushed)?.day === 6
+  && workoutRoutineForDate("2026-12-22", pushed) === null
+  && workoutRoutineForDate("2026-12-23", pushed)?.day === 1
+  && workoutRestDow(pushed) === 2);
+// 순서 당기기(-1): 월 DAY1 … 토 DAY6, 일 휴식
+const pulled = { rest: true, offset: -1, extra: {} };
+check("하루 당기기", workoutRoutineForDate("2026-12-21", pulled)?.day === 1
+  && workoutRoutineForDate("2026-12-26", pulled)?.day === 6
+  && workoutRoutineForDate("2026-12-27", pulled) === null
+  && workoutRestDow(pulled) === 0);
+// 휴식 삭제: 6일 주기, 순서 유지 (일 DAY6 → 월 DAY1)
+const noRest = { rest: false, offset: 0, extra: {} };
+check("휴식 삭제 시 6일 주기", workoutRoutineForDate("2026-12-22", noRest)?.day === 1
+  && workoutRoutineForDate("2026-12-27", noRest)?.day === 6
+  && workoutRoutineForDate("2026-12-28", noRest)?.day === 1
+  && workoutRestDow(noRest) === null);
 
 const index = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -77,6 +99,26 @@ r = await call("PUT", "/api/workouts", {
   date: "2026-12-22", exercise: "풀업", set_no: 99, reps: 10,
 });
 check("잘못된 세트 번호 400", r.status === 400);
+
+r = await call("GET", "/api/workouts/plan", null, { session: false });
+check("비로그인 루틴 설정 차단", r.status === 401 || r.status === 403);
+r = await call("GET", "/api/workouts/plan");
+check("루틴 설정 기본값", r.status === 200 && r.data.plan.rest === true && r.data.plan.offset === 0);
+r = await call("PUT", "/api/workouts/plan", {
+  rest: false, offset: 2,
+  extra: { "1": [{ name: "인클라인 덤벨 플라이", sets: 3, target: "10~12" }] },
+});
+check("휴식 삭제·순서 이동·종목 추가 저장", r.status === 200
+  && r.data.plan.rest === false && r.data.plan.offset === 2
+  && r.data.plan.extra["1"][0].name === "인클라인 덤벨 플라이");
+r = await call("GET", "/api/workouts/plan");
+check("루틴 설정 조회 반영", r.data.plan.rest === false && r.data.plan.extra["1"].length === 1);
+r = await call("PUT", "/api/workouts/plan", { rest: true, offset: 0, extra: { "9": [] } });
+check("잘못된 DAY 추가 종목 400", r.status === 400);
+r = await call("PUT", "/api/workouts/plan", {
+  rest: true, offset: 0, extra: { "1": [{ name: "", sets: 3, target: "10" }] },
+});
+check("빈 종목 이름 400", r.status === 400);
 
 const hist = sqlite.prepare(
   "SELECT menu FROM history WHERE entity = 'workout_logs'").all();

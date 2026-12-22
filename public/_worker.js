@@ -5218,6 +5218,55 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
   // 운동 기록은 로그인 세션 전용 (API 토큰 화이트리스트에도 없음)
   if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
   await ensureWorkouts(db);
+  // 루틴 설정: 휴식 여부·순서 이동(offset)·DAY별 추가 종목. settings.workout_plan이 정본.
+  if (segs.length === 2 && segs[1] === "plan") {
+    if (request.method === "GET") {
+      const row = await db.prepare(
+        "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
+      ).bind(USER_ID).first();
+      let plan = { rest: true, offset: 0, extra: {} };
+      if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
+      return json({ plan });
+    }
+    if (request.method === "PUT") {
+      const b = await parseJsonBody(request);
+      const rest = b.rest !== false;
+      const offset = Number(b.offset);
+      if (!Number.isInteger(offset) || offset < -366 || offset > 366) {
+        throw new HttpError(400, "순서 이동 값이 올바르지 않습니다.");
+      }
+      const extraIn = b.extra && typeof b.extra === "object" && !Array.isArray(b.extra) ? b.extra : {};
+      const extra = {};
+      for (const [dayKey, list] of Object.entries(extraIn)) {
+        if (!/^[1-6]$/.test(dayKey) || !Array.isArray(list) || list.length > 20) {
+          throw new HttpError(400, "추가 종목 형식이 올바르지 않습니다.");
+        }
+        extra[dayKey] = list.map((item) => {
+          const name = String(item?.name || "").trim();
+          const sets = Number(item?.sets);
+          const target = String(item?.target || "10~12").trim();
+          if (!name || name.length > 80) throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
+          if (!Number.isInteger(sets) || sets < 1 || sets > 10) {
+            throw new HttpError(400, "세트 수가 올바르지 않습니다.");
+          }
+          if (!target || target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
+          return { name, sets, target };
+        });
+      }
+      const plan = { rest, offset, extra };
+      const before = await db.prepare(
+        "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
+      ).bind(USER_ID).first();
+      await db.prepare(
+        `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
+         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
+      ).bind(USER_ID, JSON.stringify(plan)).run();
+      await recordRowChange(db, actor, "settings", before,
+        { key: "workout_plan", value: JSON.stringify(plan) });
+      return json({ ok: true, plan });
+    }
+    return json({ error: "not found" }, 404);
+  }
   if (request.method === "GET" && segs.length === 1) {
     const from = url.searchParams.get("from") || "";
     const to = url.searchParams.get("to") || "";

@@ -544,6 +544,7 @@ export function skeletonHtml(view) {
       return `${skelPageHead(skelSeg(170))}
         <div class="workout-week">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
         <div style="margin-top:16px">${skeletonStats(3, "grid-3")}</div>
+        <div class="stack">${skelRowsCard(3)}</div>
         ${'<div class="stack">' + skelRowsCard(3) + "</div>".repeat(1)}
         <div class="stack">${skelRowsCard(3)}</div>
         <div class="stack">${skelRowsCard(3)}</div>`;

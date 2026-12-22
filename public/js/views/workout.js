@@ -1,59 +1,114 @@
-// 운동 루틴 체크 — 월요일 휴식, 화~일 DAY 1~6 할당, 세트별 무게·횟수·실패지점 기록
-import { $, $$, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage } from "../core.js";
-import { pageHead, progressBar, statBlock } from "../components.js";
+// 운동 루틴 체크 — DAY 1~6 순서 유지, 휴식일 편집·삭제, 순서 밀기/당기기,
+// 종목 추가, 세트별 무게·횟수·실패지점 기록. 설정(plan)은 DB settings.workout_plan.
+import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage } from "../core.js";
+import { pageHead, progressBar, statBlock, openGenericModal, showConfirm } from "../components.js";
 
-// 요일 인덱스(0=일 … 6=토) → 루틴. 월요일(1)은 휴식.
-export const WORKOUT_ROUTINE = {
-  2: { day: 1, title: "푸시", sub: "가슴·어깨·삼두", exercises: [
-    ["바벨 벤치프레스", 4, "6~8"], ["인클라인 덤벨 프레스", 3, "8~10"],
-    ["시티드 숄더 프레스", 3, "8~10"], ["덤벨 레터럴 레이즈", 3, "12~15"],
-    ["케이블 체스트 플라이", 3, "12~15"], ["트라이셉스 푸시다운", 3, "10~12"],
-    ["오버헤드 트라이셉스 익스텐션", 3, "10~12"],
+// 부위 자극 비율: 합계 100% 기준 분석값 (주동근·협응근 비중)
+const ex = (name, sets, target, muscles) => ({ name, sets, target, muscles });
+export const WORKOUT_DAYS = [
+  { day: 1, title: "푸시", sub: "가슴·어깨·삼두", exercises: [
+    ex("바벨 벤치프레스", 4, "6~8", [["가슴", 70], ["삼두", 20], ["어깨", 10]]),
+    ex("인클라인 덤벨 프레스", 3, "8~10", [["가슴", 75], ["어깨", 15], ["삼두", 10]]),
+    ex("시티드 숄더 프레스", 3, "8~10", [["어깨", 70], ["삼두", 20], ["가슴", 10]]),
+    ex("덤벨 레터럴 레이즈", 3, "12~15", [["어깨", 85], ["승모", 15]]),
+    ex("케이블 체스트 플라이", 3, "12~15", [["가슴", 90], ["어깨", 10]]),
+    ex("트라이셉스 푸시다운", 3, "10~12", [["삼두", 95], ["전완", 5]]),
+    ex("오버헤드 트라이셉스 익스텐션", 3, "10~12", [["삼두", 90], ["어깨", 10]]),
   ] },
-  3: { day: 2, title: "풀", sub: "등·이두", exercises: [
-    ["풀업", 4, "6~10"], ["바벨 로우", 4, "8~10"], ["랫 풀다운", 3, "10~12"],
-    ["시티드 케이블 로우", 3, "10~12"], ["페이스 풀", 3, "12~15"],
-    ["덤벨 컬", 3, "10~12"], ["해머 컬", 3, "10~12"],
+  { day: 2, title: "풀", sub: "등·이두", exercises: [
+    ex("풀업", 4, "6~10", [["광배", 65], ["이두", 20], ["상부등", 15]]),
+    ex("바벨 로우", 4, "8~10", [["상부등", 45], ["광배", 35], ["이두", 20]]),
+    ex("랫 풀다운", 3, "10~12", [["광배", 75], ["이두", 15], ["상부등", 10]]),
+    ex("시티드 케이블 로우", 3, "10~12", [["상부등", 40], ["광배", 40], ["이두", 20]]),
+    ex("페이스 풀", 3, "12~15", [["후면어깨", 60], ["승모", 30], ["회전근개", 10]]),
+    ex("덤벨 컬", 3, "10~12", [["이두", 85], ["전완", 15]]),
+    ex("해머 컬", 3, "10~12", [["이두", 60], ["상완요골근", 25], ["전완", 15]]),
   ] },
-  4: { day: 3, title: "하체", sub: "", exercises: [
-    ["바벨 스쿼트", 4, "6~8"], ["루마니안 데드리프트", 3, "8~10"],
-    ["레그 프레스", 3, "10~12"], ["워킹 런지", 3, "한쪽 10"],
-    ["레그 익스텐션", 3, "12~15"], ["레그 컬", 3, "12~15"],
-    ["스탠딩 카프 레이즈", 4, "12~15"],
+  { day: 3, title: "하체", sub: "", exercises: [
+    ex("바벨 스쿼트", 4, "6~8", [["대퇴사두", 50], ["둔근", 30], ["햄스트링", 10], ["코어", 10]]),
+    ex("루마니안 데드리프트", 3, "8~10", [["햄스트링", 50], ["둔근", 40], ["등", 10]]),
+    ex("레그 프레스", 3, "10~12", [["대퇴사두", 60], ["둔근", 25], ["햄스트링", 15]]),
+    ex("워킹 런지", 3, "한쪽 10", [["대퇴사두", 50], ["둔근", 35], ["햄스트링", 15]]),
+    ex("레그 익스텐션", 3, "12~15", [["대퇴사두", 100]]),
+    ex("레그 컬", 3, "12~15", [["햄스트링", 95], ["종아리", 5]]),
+    ex("스탠딩 카프 레이즈", 4, "12~15", [["종아리", 100]]),
   ] },
-  5: { day: 4, title: "푸시", sub: "가슴·어깨·삼두", exercises: [
-    ["인클라인 바벨 프레스", 4, "6~8"], ["머신 체스트 프레스", 3, "8~10"],
-    ["아놀드 프레스", 3, "8~10"], ["케이블 레터럴 레이즈", 3, "12~15"],
-    ["펙덱 플라이", 3, "12~15"], ["클로즈그립 벤치프레스", 3, "8~10"],
-    ["로프 트라이셉스 푸시다운", 3, "10~12"],
+  { day: 4, title: "푸시", sub: "가슴·어깨·삼두", exercises: [
+    ex("인클라인 바벨 프레스", 4, "6~8", [["가슴", 70], ["어깨", 20], ["삼두", 10]]),
+    ex("머신 체스트 프레스", 3, "8~10", [["가슴", 75], ["삼두", 15], ["어깨", 10]]),
+    ex("아놀드 프레스", 3, "8~10", [["어깨", 75], ["삼두", 15], ["가슴", 10]]),
+    ex("케이블 레터럴 레이즈", 3, "12~15", [["어깨", 85], ["승모", 15]]),
+    ex("펙덱 플라이", 3, "12~15", [["가슴", 90], ["어깨", 10]]),
+    ex("클로즈그립 벤치프레스", 3, "8~10", [["삼두", 55], ["가슴", 35], ["어깨", 10]]),
+    ex("로프 트라이셉스 푸시다운", 3, "10~12", [["삼두", 95], ["전완", 5]]),
   ] },
-  6: { day: 5, title: "풀", sub: "등·이두", exercises: [
-    ["데드리프트", 4, "5~6"], ["체스트 서포티드 로우", 3, "8~10"],
-    ["클로즈그립 랫 풀다운", 3, "10~12"], ["스트레이트 암 풀다운", 3, "12~15"],
-    ["리어 델트 플라이", 3, "12~15"], ["이지바 컬", 3, "8~10"],
-    ["프리처 컬", 3, "10~12"],
+  { day: 5, title: "풀", sub: "등·이두", exercises: [
+    ex("데드리프트", 4, "5~6", [["둔근", 35], ["햄스트링", 30], ["등", 25], ["대퇴사두", 10]]),
+    ex("체스트 서포티드 로우", 3, "8~10", [["상부등", 45], ["광배", 35], ["이두", 20]]),
+    ex("클로즈그립 랫 풀다운", 3, "10~12", [["광배", 70], ["이두", 20], ["상부등", 10]]),
+    ex("스트레이트 암 풀다운", 3, "12~15", [["광배", 85], ["삼두", 15]]),
+    ex("리어 델트 플라이", 3, "12~15", [["후면어깨", 80], ["승모", 20]]),
+    ex("이지바 컬", 3, "8~10", [["이두", 85], ["전완", 15]]),
+    ex("프리처 컬", 3, "10~12", [["이두", 90], ["전완", 10]]),
   ] },
-  0: { day: 6, title: "하체·복근", sub: "", exercises: [
-    ["프론트 스쿼트", 4, "6~8"], ["불가리안 스플릿 스쿼트", 3, "한쪽 8~10"],
-    ["힙 스러스트", 3, "8~12"], ["레그 익스텐션", 3, "12~15"],
-    ["시티드 레그 컬", 3, "12~15"], ["행잉 레그 레이즈", 3, "12~15"],
-    ["케이블 크런치", 3, "12~15"],
+  { day: 6, title: "하체·복근", sub: "", exercises: [
+    ex("프론트 스쿼트", 4, "6~8", [["대퇴사두", 65], ["둔근", 20], ["코어", 15]]),
+    ex("불가리안 스플릿 스쿼트", 3, "한쪽 8~10", [["대퇴사두", 50], ["둔근", 40], ["햄스트링", 10]]),
+    ex("힙 스러스트", 3, "8~12", [["둔근", 80], ["햄스트링", 20]]),
+    ex("레그 익스텐션", 3, "12~15", [["대퇴사두", 100]]),
+    ex("시티드 레그 컬", 3, "12~15", [["햄스트링", 95], ["종아리", 5]]),
+    ex("행잉 레그 레이즈", 3, "12~15", [["복근", 70], ["고관절굴근", 30]]),
+    ex("케이블 크런치", 3, "12~15", [["복근", 100]]),
   ] },
+];
+
+export const DEFAULT_WORKOUT_PLAN = { rest: true, offset: 0, extra: {} };
+// 기준일: 2026-12-21(월) 휴식, 다음 날부터 DAY 1~6
+const ANCHOR = "2026-12-21";
+const mod = (n, m) => ((n % m) + m) % m;
+const daysSinceAnchor = (dateIso) =>
+  Math.round((Date.parse(dateIso + "T00:00:00Z") - Date.parse(ANCHOR + "T00:00:00Z")) / 86400000);
+
+// 날짜 → 루틴(DAY) 또는 null(휴식). 순서는 항상 DAY 1→6 유지,
+// offset +1 = 하루 밀기(전부 하루 뒤로), -1 = 하루 당기기.
+// 휴식 삭제(rest=false) 시 6일 주기로 돌아 요일이 매주 밀린다.
+export function workoutRoutineForDate(dateIso, plan = DEFAULT_WORKOUT_PLAN) {
+  const days = daysSinceAnchor(dateIso);
+  const offset = Number(plan?.offset) || 0;
+  if (plan?.rest === false) {
+    return WORKOUT_DAYS[mod(days - 1 - offset, 6)];
+  }
+  const pos = mod(days - offset, 7);
+  return pos === 0 ? null : WORKOUT_DAYS[pos - 1];
+}
+export const workoutRestDow = (plan = DEFAULT_WORKOUT_PLAN) =>
+  plan?.rest === false ? null : mod(1 + (Number(plan?.offset) || 0), 7);
+
+const MUSCLE_COLORS = {
+  "가슴": "#991b1b", "삼두": "#9a3412", "어깨": "#a16207", "후면어깨": "#854d0e",
+  "광배": "#1e40af", "상부등": "#155e75", "등": "#1e3a5f", "이두": "#6d28d9",
+  "대퇴사두": "#166534", "둔근": "#0f766e", "햄스트링": "#3f6212", "종아리": "#365314",
+  "복근": "#9d174d", "코어": "#831843", "승모": "#57534e", "전완": "#7c2d12",
 };
+const muscleColor = (part) => MUSCLE_COLORS[part] || "#44403c";
 
 let selectedDate = todayIso();
-let logs = []; // 조회 범위(선택 주 + 이전 8주) 전체 기록
+let logs = [];
+let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {} };
 const saveTimers = new Map();
 
 const dowOf = (dateIso) => new Date(dateIso + "T00:00:00").getDay();
-// 해당 날짜가 속한 주의 월요일
 const mondayOf = (dateIso) => {
   const d = new Date(dateIso + "T00:00:00");
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
   return iso(d);
 };
-const routineOf = (dateIso) => WORKOUT_ROUTINE[dowOf(dateIso)] || null;
-const totalSetsOf = (routine) => routine.exercises.reduce((s, e) => s + e[1], 0);
+const routineOf = (dateIso) => workoutRoutineForDate(dateIso, plan);
+const exercisesOf = (routine) => [
+  ...routine.exercises,
+  ...((plan.extra?.[routine.day] || []).map((e) => ({ ...e, custom: true }))),
+];
+const totalSetsOf = (routine) => exercisesOf(routine).reduce((s, e) => s + e.sets, 0);
 const logKey = (date, exercise, setNo) => `${date}|${exercise}|${setNo}`;
 const fmtDate = (dateIso) => {
   const d = new Date(dateIso + "T00:00:00");
@@ -71,7 +126,6 @@ function dayStats(dateIso) {
   };
 }
 
-// 같은 운동의 직전 기록(선택일 이전 가장 최근 날짜) 요약
 function prevSummary(exercise, beforeDate) {
   const rows = logs.filter((l) => l.exercise === exercise && l.date < beforeDate && l.done);
   if (!rows.length) return "";
@@ -87,9 +141,74 @@ export async function renderWorkout() {
   const monday = mondayOf(selectedDate);
   const from = addDaysIso(monday, -56);
   const to = addDaysIso(monday, 6);
-  const data = await api(`/api/workouts?from=${from}&to=${to}`);
+  const [data, planData] = await Promise.all([
+    api(`/api/workouts?from=${from}&to=${to}`),
+    api("/api/workouts/plan"),
+  ]);
   logs = data.workouts || [];
+  if (planData?.plan) plan = { ...DEFAULT_WORKOUT_PLAN, ...planData.plan, extra: planData.plan.extra || {} };
   draw(el, monday);
+}
+
+async function savePlan(el, monday, next, message) {
+  const before = plan;
+  plan = next;
+  draw(el, monday);
+  setSaveState(el, "저장 중입니다.");
+  try {
+    await apiWrite("/api/workouts/plan", "PUT", plan, { silent: true });
+    setSaveState(el, message || "저장했습니다.");
+  } catch (e) {
+    plan = before;
+    draw(el, monday);
+    setSaveState(el, friendlyErrorMessage(e, "저장하지 못했습니다. 다시 시도해 주세요."));
+  }
+}
+
+function muscleHtml(muscles) {
+  if (!muscles?.length) return "";
+  const bar = muscles.map(([part, pct]) =>
+    `<span class="workout-muscle-seg" style="width:${pct}%;background:${muscleColor(part)}" title="${esc(part)} ${pct}%"></span>`).join("");
+  const legend = muscles.map(([part, pct]) =>
+    `<span class="workout-muscle-item"><span class="workout-muscle-dot" style="background:${muscleColor(part)}"></span>${esc(part)} ${pct}%</span>`).join("");
+  return `<div class="workout-muscles" aria-label="부위 자극 비율">
+    <div class="workout-muscle-bar">${bar}</div>
+    <div class="workout-muscle-legend">${legend}</div></div>`;
+}
+
+function settingsHtml() {
+  const restDow = workoutRestDow(plan);
+  const dowOrder = [1, 2, 3, 4, 5, 6, 0]; // 월~일
+  const chips = dowOrder.map((dow) =>
+    `<button type="button" class="filter-chip ${restDow === dow ? "active" : ""}"
+      data-workout-rest="${dow}" aria-pressed="${restDow === dow}">${DOW[dow]}요일</button>`).join("")
+    + `<button type="button" class="filter-chip workout-chip-danger ${plan.rest === false ? "active" : ""}"
+      data-workout-rest="none" aria-pressed="${plan.rest === false}">휴식 없음</button>`;
+  const offset = Number(plan.offset) || 0;
+  const offsetText = offset === 0 ? "기본 순서입니다."
+    : offset > 0 ? `기본보다 ${offset}일 밀려 있습니다.` : `기본보다 ${-offset}일 당겨져 있습니다.`;
+  return `<div class="card stack"><div class="workout-ex-head">
+      <div class="workout-ex-main">
+        <h3 class="card-title">루틴 설정</h3>
+        <p class="card-desc">운동 순서는 DAY 1부터 DAY 6까지 그대로 유지됩니다. 휴식일을 바꾸거나 순서를 밀고 당기면 전체 일정이 함께 이동합니다.</p>
+      </div>
+    </div>
+    <div class="workout-setting-row">
+      <span class="workout-setting-label">휴식일</span>
+      <div class="workout-chips">${chips}</div>
+    </div>
+    <p class="card-desc workout-setting-note">${plan.rest === false
+      ? "휴식이 없습니다. DAY 1~6이 6일 주기로 돌아 요일이 매주 밀립니다."
+      : `지금은 ${DOW[restDow]}요일이 휴식입니다. 다른 요일을 누르면 휴식일이 그 요일로 옮겨지고, “휴식 없음”을 누르면 휴식이 삭제됩니다.`}</p>
+    <div class="workout-setting-row">
+      <span class="workout-setting-label">순서 이동</span>
+      <div class="workout-shift">
+        <button type="button" class="btn" data-workout-shift="-1">← 하루 당기기</button>
+        <button type="button" class="btn" data-workout-shift="1">하루 밀기 →</button>
+        <span class="workout-shift-state">${offsetText}</span>
+      </div>
+    </div>
+  </div>`;
 }
 
 function draw(el, monday) {
@@ -98,6 +217,7 @@ function draw(el, monday) {
   const weekDays = Array.from({ length: 7 }, (_, i) => addDaysIso(monday, i));
   const weekDone = weekDays.reduce((s, d) => s + dayStats(d).done, 0);
   const weekTotal = weekDays.reduce((s, d) => s + dayStats(d).total, 0);
+  const restDow = workoutRestDow(plan);
 
   const weekStrip = `<div class="workout-week" role="tablist" aria-label="요일 선택">
     ${weekDays.map((d) => {
@@ -115,7 +235,9 @@ function draw(el, monday) {
     }).join("")}
   </div>`;
 
-  const head = pageHead("운동", "월요일은 쉬는 날입니다. 화요일부터 일요일까지 DAY 1~6 순서로 진행합니다.",
+  const head = pageHead("운동", plan.rest === false
+    ? "휴식 없이 DAY 1부터 DAY 6까지 순서대로 진행합니다."
+    : `${DOW[restDow]}요일은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`,
     `<div class="workout-nav">
       <button type="button" class="btn" data-workout-week="-7" aria-label="이전 주">‹</button>
       <button type="button" class="btn" data-workout-today>오늘</button>
@@ -123,13 +245,13 @@ function draw(el, monday) {
     </div>`);
 
   const summary = `<div class="grid grid-3 stack">
-    <div class="card">${statBlock({ label: "오늘 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
+    <div class="card">${statBlock({ label: "선택일 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
       sub: routine ? `${fmtDate(selectedDate)} · DAY ${routine.day} ${routine.title}` : fmtDate(selectedDate),
       bar: routine ? { ratio: stats.total ? stats.done / stats.total : 0 } : null })}</div>
-    <div class="card">${statBlock({ label: "오늘 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
+    <div class="card">${statBlock({ label: "선택일 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
       sub: "완료 세트의 무게 × 횟수 합계입니다." })}</div>
     <div class="card">${statBlock({ label: "이번 주 진행", value: `${weekDone} / ${weekTotal}세트`,
-      sub: "월요일 휴식을 제외한 6일 기준입니다.",
+      sub: plan.rest === false ? "휴식 없는 7일 기준입니다." : "휴식일을 제외한 6일 기준입니다.",
       bar: { ratio: weekTotal ? weekDone / weekTotal : 0 } })}</div>
   </div>`;
 
@@ -137,12 +259,13 @@ function draw(el, monday) {
   if (!routine) {
     body = `<div class="card stack"><div class="workout-rest">
       <p class="workout-rest-title">오늘은 쉬는 날입니다.</p>
-      <p class="card-desc">월요일은 휴식입니다. 위 요일을 눌러 다른 날 기록을 확인하거나 미리 볼 수 있습니다.</p>
+      <p class="card-desc">${DOW[restDow]}요일은 휴식입니다. 위 요일을 눌러 다른 날 기록을 확인하거나 미리 볼 수 있습니다.</p>
     </div></div>`;
   } else {
     const byKey = new Map(logs.filter((l) => l.date === selectedDate)
       .map((l) => [logKey(l.date, l.exercise, l.set_no), l]));
-    body = routine.exercises.map(([name, sets, target]) => {
+    body = exercisesOf(routine).map((exercise) => {
+      const { name, sets, target } = exercise;
       const doneCount = Array.from({ length: sets }, (_, i) =>
         byKey.get(logKey(selectedDate, name, i + 1))?.done).filter(Boolean).length;
       const prev = prevSummary(name, selectedDate);
@@ -165,16 +288,21 @@ function draw(el, monday) {
       }).join("");
       return `<div class="card stack"><div class="workout-ex-head">
           <div class="workout-ex-main">
-            <h3 class="card-title">${esc(name)}</h3>
+            <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}</h3>
             <p class="card-desc">${sets}세트 × ${esc(target)}회${prev ? ` · ${esc(prev)}` : ""}</p>
+            ${muscleHtml(exercise.muscles)}
           </div>
           <span class="workout-ex-count">${doneCount}/${sets}</span>
+          ${exercise.custom ? `<button type="button" class="btn btn-danger workout-ex-delete"
+            data-workout-delete-exercise="${esc(name)}">삭제</button>` : ""}
         </div>
         <div class="workout-sets">${rows}</div></div>`;
-    }).join("");
+    }).join("")
+    + `<div class="stack"><button type="button" class="btn workout-add-exercise"
+        data-workout-add-exercise>+ DAY ${routine.day}에 종목 추가</button></div>`;
   }
 
-  el.innerHTML = `${head}${weekStrip}${summary}
+  el.innerHTML = `${head}${weekStrip}${summary}${settingsHtml()}
     <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`;
   bind(el, monday);
 }
@@ -197,6 +325,82 @@ function bind(el, monday) {
     await renderWorkout();
   });
 
+  // 휴식일 수정·삭제
+  el.querySelectorAll("[data-workout-rest]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const value = b.dataset.workoutRest;
+      if (value === "none") {
+        if (plan.rest === false) return;
+        savePlan(el, monday, { ...plan, rest: false }, "휴식을 삭제했습니다.");
+        return;
+      }
+      const targetDow = Number(value);
+      const currentDow = workoutRestDow(plan);
+      if (currentDow === targetDow) return;
+      // 휴식일이 목표 요일에 오도록 전체 순서를 가장 가까운 방향으로 이동
+      let delta = mod(targetDow - mod(1 + (Number(plan.offset) || 0), 7), 7);
+      if (delta > 3) delta -= 7;
+      savePlan(el, monday,
+        { ...plan, rest: true, offset: (Number(plan.offset) || 0) + delta },
+        `휴식일을 ${DOW[targetDow]}요일로 바꿨습니다.`);
+    }));
+
+  // 순서 밀기/당기기 (운동 순서는 유지, 할당만 하루 이동)
+  el.querySelectorAll("[data-workout-shift]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const delta = Number(b.dataset.workoutShift);
+      savePlan(el, monday,
+        { ...plan, offset: (Number(plan.offset) || 0) + delta },
+        delta > 0 ? "순서를 하루 밀었습니다." : "순서를 하루 당겼습니다.");
+    }));
+
+  // 종목 추가
+  el.querySelector("[data-workout-add-exercise]")?.addEventListener("click", () => {
+    const routine = routineOf(selectedDate);
+    if (!routine) return;
+    openGenericModal({
+      title: `DAY ${routine.day} 종목 추가`,
+      bodyHtml: `
+        <label class="field"><span>운동 이름</span>
+          <input id="wo-ex-name" type="text" maxlength="80" placeholder="예: 인클라인 덤벨 플라이"></label>
+        <div class="field-row">
+          <label class="field"><span>세트 수</span>
+            <input id="wo-ex-sets" type="number" inputmode="numeric" min="1" max="10" value="3"></label>
+          <label class="field"><span>목표 횟수</span>
+            <input id="wo-ex-target" type="text" maxlength="20" value="10~12"></label>
+        </div>
+        <p class="muted" style="font-size:13px">추가한 종목은 DAY ${routine.day}이 돌아올 때마다 함께 표시됩니다.</p>`,
+      onSave: async () => {
+        const name = $("#wo-ex-name").value.trim();
+        const sets = Number($("#wo-ex-sets").value);
+        const target = $("#wo-ex-target").value.trim() || "10~12";
+        if (!name) throw new Error("운동 이름을 입력해 주세요.");
+        if (!Number.isInteger(sets) || sets < 1 || sets > 10) {
+          throw new Error("세트 수는 1부터 10 사이로 입력해 주세요.");
+        }
+        if (exercisesOf(routine).some((e) => e.name === name)) {
+          throw new Error("이미 DAY " + routine.day + "에 있는 종목입니다.");
+        }
+        const extra = { ...(plan.extra || {}) };
+        extra[routine.day] = [...(extra[routine.day] || []), { name, sets, target }];
+        await savePlan(el, monday, { ...plan, extra }, `“${name}” 종목을 추가했습니다.`);
+      },
+    });
+  });
+
+  // 추가 종목 삭제
+  el.querySelectorAll("[data-workout-delete-exercise]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const routine = routineOf(selectedDate);
+      const name = b.dataset.workoutDeleteExercise;
+      if (!routine) return;
+      const ok = await showConfirm(`“${name}” 종목을 DAY ${routine.day}에서 삭제할까요? 이미 기록한 세트 기록은 그대로 남습니다.`);
+      if (!ok) return;
+      const extra = { ...(plan.extra || {}) };
+      extra[routine.day] = (extra[routine.day] || []).filter((e) => e.name !== name);
+      savePlan(el, monday, { ...plan, extra }, `“${name}” 종목을 삭제했습니다.`);
+    }));
+
   el.querySelectorAll(".workout-set").forEach((row) => {
     const exercise = row.dataset.exercise;
     const setNo = Number(row.dataset.set);
@@ -214,7 +418,6 @@ function bind(el, monday) {
     };
     const save = async () => {
       const payload = collect();
-      // 낙관적 반영: 로컬 기록 먼저 갱신
       const key = logKey(payload.date, payload.exercise, payload.set_no);
       const idx = logs.findIndex((l) => logKey(l.date, l.exercise, l.set_no) === key);
       const before = idx >= 0 ? logs[idx] : null;
@@ -227,7 +430,6 @@ function bind(el, monday) {
       try {
         await apiWrite("/api/workouts", "PUT", payload, { silent: true });
         setSaveState(el, "저장했습니다.");
-        // 진행률·볼륨·요일 바 갱신 (입력 포커스 유지 위해 전체 재렌더는 하지 않음)
         refreshSummary(el, monday);
       } catch (e) {
         if (before) logs[idx] = before;
@@ -249,7 +451,6 @@ function bind(el, monday) {
   });
 }
 
-// 저장 후 요약 카드·요일 바만 다시 그린다 (입력 중 포커스 보존)
 function refreshSummary(el, monday) {
   const active = document.activeElement;
   const activeKey = active?.closest?.(".workout-set")
