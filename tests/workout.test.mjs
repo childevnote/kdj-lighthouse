@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -313,5 +313,40 @@ check("DB 없는 종목 ID·빈 자극 비율 저장", r.status === 200
 const hist = sqlite.prepare(
   "SELECT menu FROM history WHERE entity = 'workout_logs'").all();
 check("운동 변경 기록 연동", hist.length >= 2 && hist.every((h) => h.menu === "운동"));
+
+// 탭 개편·루틴 목록: 레거시 plan은 푸시풀하체 루틴 하나로 정규화
+const legacy = normalizeWorkoutPlan({ rest: true, restDow: 1, offset: -1, extra: {} });
+check("레거시 루틴 정규화", legacy.name === "푸시풀하체" && legacy.routines.length === 1
+  && legacy.activeRoutineId === "routine-1" && legacy.offset === -1);
+check("운동 탭 구성", WORKOUT_TABS.map((t) => t.label).join("/") === "홈/종목/기록/루틴");
+const routinePayload = workoutPlanPayload({ ...legacy, offset: 0 });
+check("루틴 자동 저장 페이로드 동기화", routinePayload.routines[0].offset === 0
+  && routinePayload.name === "푸시풀하체");
+r = await call("PUT", "/api/workouts/plan", {
+  activeRoutineId: "routine-2",
+  routines: [
+    { id: "routine-1", name: "푸시풀하체", rest: true, restDow: 1, offset: -1, extra: {}, sets: {}, replace: {} },
+    { id: "routine-2", name: "상하체", rest: true, restDow: 0, offset: 0, extra: {}, sets: {}, replace: {} },
+  ],
+});
+check("루틴 추가·전환 저장", r.status === 200 && r.data.plan.name === "상하체"
+  && r.data.plan.restDow === 0 && r.data.plan.routines.length === 2);
+r = await call("PUT", "/api/workouts/plan", {
+  activeRoutineId: "없는루틴",
+  routines: [{ id: "routine-1", name: "푸시풀하체", rest: true, restDow: 1, offset: 0 }],
+});
+check("없는 현재 루틴 400", r.status === 400);
+r = await call("PUT", "/api/workouts/plan", {
+  activeRoutineId: "routine-1",
+  routines: [{ id: "routine-1", name: "", rest: true, restDow: 1, offset: 0 }],
+});
+check("빈 루틴 이름 400", r.status === 400);
+const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
+check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
+  && !workoutTabSrc.includes("data-workout-history-delete"));
+check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
+check("루틴 탭 추가·자동 저장 안내", workoutTabSrc.includes("data-workout-routine-add")
+  && workoutTabSrc.includes("현재 루틴에 즉시 자동 저장됩니다"));
+check("운동 스켈레톤 탭별", skeletonHtml("workout", { workoutTab: "routine" }) !== skeletonHtml("workout", { workoutTab: "home" }));
 
 finish();

@@ -1,7 +1,7 @@
 // 운동 루틴 체크 — DAY 1~6 순서 유지, 휴식일 편집·삭제, 순서 밀기/당기기,
 // 종목 추가, 세트별 무게·횟수·실패지점 기록. 설정(plan)은 DB settings.workout_plan.
-import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage } from "../core.js";
-import { pageHead, progressBar, statBlock, openGenericModal, showConfirm } from "../components.js";
+import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage, navigateTo } from "../core.js";
+import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
 
 // 부위 자극 비율: 세부 근육 기준, 합계 100% 분석값 (주동근·협응근 비중)
@@ -77,15 +77,48 @@ const daysSinceAnchor = (dateIso) =>
 // 휴식 삭제(rest=false) 시 6일 주기로 돌아 요일이 매주 밀린다.
 // 구버전 plan(restDow 없음)은 offset이 휴식일까지 밀던 값이라, 표시가 바뀌지
 // 않게 휴식 요일로 환산하고 운동 회전은 0으로 정규화한다.
-export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
-  const base = { ...DEFAULT_WORKOUT_PLAN, ...(plan || {}),
-    extra: plan?.extra || {}, sets: plan?.sets || {}, replace: plan?.replace || {} };
+const routineFields = (src = {}) => {
+  const base = { ...DEFAULT_WORKOUT_PLAN,
+    rest: src?.rest, restDow: src?.restDow, offset: src?.offset,
+    extra: src?.extra || {}, sets: src?.sets || {}, replace: src?.replace || {} };
   if (base.rest === false) return { ...base, restDow: null };
-  if (!Number.isInteger(plan?.restDow) || plan.restDow < 0 || plan.restDow > 6) {
+  if (!Number.isInteger(src?.restDow) || src.restDow < 0 || src.restDow > 6) {
     return { ...base, restDow: mod(1 + (Number(base.offset) || 0), 7), offset: 0 };
   }
   return base;
+};
+// 루틴 = 일주일 사이클 하나(휴식일·할당·DAY별 종목/세트 패턴). plan 최상위
+// 필드는 현재 루틴의 복사본이라 기존 계산이 그대로 동작하고, routines 목록이
+// 전체 루틴을 보관한다. 패턴을 고치면 현재 루틴에 즉시 자동 저장(덮어쓰기)된다.
+export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
+  const src = plan || {};
+  let routines = Array.isArray(src.routines) && src.routines.length
+    ? src.routines.map((r, i) => ({ id: String(r?.id || `routine-${i + 1}`),
+        name: String(r?.name || "푸시풀하체").slice(0, 40), ...routineFields(r) }))
+    : [{ id: "routine-1", name: String(src.name || "푸시풀하체").slice(0, 40),
+        ...routineFields(src) }];
+  const active = routines.find((r) => r.id === src.activeRoutineId) || routines[0];
+  // 최상위 필드는 현재 루틴의 작업 복사본이라, 홈에서 고친 값이 routines의
+  // 옛 항목보다 우선하고 현재 루틴 항목에도 그대로 동기화된다 (자동 저장).
+  const top = {};
+  if (Array.isArray(src.routines) && src.routines.length) {
+    for (const k of ["rest", "restDow", "offset", "extra", "sets", "replace"]) {
+      if (k in src) top[k] = src[k];
+    }
+  }
+  const activeFields = routineFields({ ...active, ...top });
+  const name = String(src.name || active.name).slice(0, 40);
+  routines = routines.map((r) => r.id === active.id
+    ? { id: r.id, name, ...activeFields } : r);
+  return { ...activeFields, name, activeRoutineId: active.id, routines };
 }
+export const workoutPlanPayload = (planArg) => {
+  const n = normalizeWorkoutPlan(planArg);
+  const { routines, activeRoutineId, name, ...fields } = n;
+  return { ...fields, name, activeRoutineId,
+    routines: routines.map((r) => r.id === activeRoutineId
+      ? { id: r.id, name, ...fields } : r) };
+};
 export function workoutRoutineForDate(dateIso, plan = DEFAULT_WORKOUT_PLAN) {
   const normalized = normalizeWorkoutPlan(plan);
   const offset = Number(normalized.offset) || 0;
@@ -294,6 +327,16 @@ let logs = [];
 let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {} };
 let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육, %], ...])
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
+let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
+let historyLogs = null; let catalogQuery = "";
+export const WORKOUT_TABS = [
+  { id: "home", label: "홈" }, { id: "exercises", label: "종목" },
+  { id: "history", label: "기록" }, { id: "routine", label: "루틴" },
+];
+const workoutTab = () => {
+  const t = new URLSearchParams(location.search).get("tab");
+  return WORKOUT_TABS.some((x) => x.id === t) ? t : "home";
+};
 const saveTimers = new Map();
 
 const dowOf = (dateIso) => new Date(dateIso + "T00:00:00").getDay();
@@ -372,18 +415,27 @@ export async function renderWorkout() {
   ]);
   if (targetData?.targets) targetMuscles = targetData.targets;
   if (targetData?.ids) targetIds = targetData.ids;
+  if (targetData?.aliases) targetAliases = targetData.aliases;
+  if (targetData?.status) targetStatus = targetData.status;
+  if (targetData?.count) targetCount = targetData.count;
   logs = data.workouts || [];
   if (planData?.plan) plan = normalizeWorkoutPlan(planData.plan);
+  if (workoutTab() === "history" && historyLogs == null) {
+    const h = await api(`/api/workouts?from=2000-01-01&to=${todayIso()}`).catch(() => null);
+    historyLogs = h?.workouts || [];
+  }
   draw(el, monday);
 }
 
 async function savePlan(el, monday, next, message) {
   const before = plan;
-  plan = next;
+  plan = normalizeWorkoutPlan(next);
   draw(el, monday);
   setSaveState(el, "저장 중입니다.");
   try {
-    await apiWrite("/api/workouts/plan", "PUT", plan, { silent: true });
+    const saved = await apiWrite("/api/workouts/plan", "PUT",
+      workoutPlanPayload(plan), { silent: true });
+    if (saved?.plan) { plan = normalizeWorkoutPlan(saved.plan); draw(el, monday); }
     setSaveState(el, message || "저장했습니다.");
   } catch (e) {
     plan = before;
@@ -499,6 +551,124 @@ function settingsHtml() {
   </div>`;
 }
 
+
+// ---------- 종목 탭: 종목 DB(타깃 비율) 목록 ----------
+function exercisesTabHtml() {
+  const names = Object.keys(targetMuscles).filter((n) => !(n in targetAliases))
+    .sort((a, b) => a.localeCompare(b, "ko"));
+  const q = catalogQuery.trim().toLowerCase();
+  const hits = q ? names.filter((n) => n.toLowerCase().includes(q)) : names;
+  const shown = hits.slice(0, 200);
+  const rows = shown.map((n) => {
+    const muscles = targetMuscles[n] || [];
+    const top = [...muscles].sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([part, pct]) => `${part} ${pct}%`).join(" · ");
+    return `<div class="workout-db-row">
+      <span class="workout-db-name">${esc(n)}</span>
+      <span class="workout-db-muscles">${muscles.length ? esc(top) : "자극 비율 없음"}</span>
+      <span class="workout-custom-badge">${targetStatus[n] === "excluded" ? "제외" : "비율 있음"}</span>
+    </div>`;
+  }).join("");
+  return `<div class="card stack">
+    <div class="workout-ex-head"><div class="workout-ex-main">
+      <h3 class="card-title">종목 DB</h3>
+      <p class="card-desc">종목별 타깃 근육 비율 ${targetCount || names.length}종입니다. 홈에서 종목을 추가·교체할 때 이 DB를 검색합니다.</p>
+    </div></div>
+    <label class="field"><span>종목 검색</span>
+      <input type="search" data-workout-catalog-search placeholder="종목 이름을 검색해 주세요."
+        value="${esc(catalogQuery)}"></label>
+    <p class="card-desc workout-db-count">${hits.length.toLocaleString("ko-KR")}종${hits.length > shown.length ? ` 중 ${shown.length}종 표시` : ""}</p>
+    <div class="workout-db-list">${rows || emptyState("검색 결과가 없습니다.")}</div>
+  </div>`;
+}
+
+// ---------- 기록 탭: 이전 기록 읽기 전용 (수정·삭제 불가) ----------
+function historyTabHtml() {
+  const rows = [...(historyLogs || [])].filter((l) => l.date <= todayIso());
+  if (!rows.length) return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>`;
+  const byDate = new Map();
+  for (const l of rows) {
+    if (!byDate.has(l.date)) byDate.set(l.date, new Map());
+    const byEx = byDate.get(l.date);
+    if (!byEx.has(l.exercise)) byEx.set(l.exercise, []);
+    byEx.get(l.exercise).push(l);
+  }
+  const dates = [...byDate.keys()].sort().reverse();
+  return `<p class="card-desc workout-history-note">이전 기록은 읽기 전용입니다. 수정·삭제할 수 없습니다.</p>`
+    + dates.map((date) => {
+      const exs = [...byDate.get(date).entries()];
+      const doneSets = exs.flatMap(([, sets]) => sets).filter((l) => l.done).length;
+      return `<div class="card stack workout-history-day">
+        <div class="workout-ex-head"><div class="workout-ex-main">
+          <h3 class="card-title">${esc(fmtDate(date))}</h3>
+          <p class="card-desc">완료 ${doneSets}세트 · 종목 ${exs.length}개</p>
+        </div></div>
+        ${exs.map(([name, sets]) => `<div class="workout-history-ex">
+          <span class="workout-history-name">${esc(name)}</span>
+          <span class="workout-history-sets">${sets.sort((a, b) => a.set_no - b.set_no).map((l) =>
+            `${l.set_no}세트 ${l.weight != null ? `${l.weight}kg` : "맨몸"}×${l.reps ?? "-"}${l.to_failure ? "·실패지점" : ""}${l.done ? "·완료" : ""}`).join(" / ")}</span>
+        </div>`).join("")}
+      </div>`;
+    }).join("");
+}
+
+// ---------- 루틴 탭: 일주일 사이클 루틴 목록·현재 루틴 ----------
+function routineWeekHtml(routinePlan, monday) {
+  return `<div class="workout-week" aria-label="일주일 사이클">
+    ${Array.from({ length: 7 }, (_, i) => addDaysIso(monday, i)).map((d) => {
+      const r = workoutRoutineForDate(d, routinePlan);
+      return `<div class="workout-day workout-day-static">
+        <span class="workout-day-dow">${DOW[dowOf(d)]}</span>
+        <span class="workout-day-label">${r ? `DAY ${r.day}` : "휴식"}</span>
+        <span class="workout-day-part">${r ? esc(r.title) : ""}</span>
+      </div>`;
+    }).join("")}
+  </div>`;
+}
+function routineTabHtml(monday) {
+  const n = normalizeWorkoutPlan(plan);
+  const list = n.routines.map((r) => {
+    const active = r.id === n.activeRoutineId;
+    const exCount = WORKOUT_DAYS.reduce((sum, d) => sum + exercisesOfPlan(d, r).length, 0);
+    const setCount = WORKOUT_DAYS.reduce((sum, d) =>
+      sum + exercisesOfPlan(d, r).reduce((a, e) => a + e.sets, 0), 0);
+    return `<div class="workout-routine-row ${active ? "active" : ""}">
+      <div class="workout-ex-main">
+        <h3 class="card-title">${esc(r.name)}${active ? ` <span class="workout-custom-badge">현재 루틴</span>` : ""}</h3>
+        <p class="card-desc">${r.rest === false ? "휴식 없음 · 6일 주기" : `${DOW[workoutRestDow(r)]}요일 휴식`} · 종목 ${exCount}개 · 주 ${setCount}세트</p>
+      </div>
+      <span class="workout-ex-actions">
+        ${active ? "" : `<button type="button" class="btn" data-workout-routine-use="${esc(r.id)}">이 루틴 사용</button>`}
+        <button type="button" class="btn" data-workout-routine-rename="${esc(r.id)}">이름 변경</button>
+        ${n.routines.length > 1 ? `<button type="button" class="btn btn-danger" data-workout-routine-delete="${esc(r.id)}">삭제</button>` : ""}
+      </span>
+    </div>`;
+  }).join("");
+  const days = WORKOUT_DAYS.map((d) => `<div class="workout-routine-day">
+      <h4 class="workout-routine-day-title">DAY ${d.day} ${esc(d.title)}</h4>
+      <p class="card-desc">${exercisesOfPlan(d, n).map((e) =>
+        `${esc(e.name)} ${e.sets}세트×${esc(e.target)}회`).join(" · ") || "종목 없음"}</p>
+    </div>`).join("");
+  return `<div class="card stack">
+      <div class="workout-ex-head"><div class="workout-ex-main">
+        <h3 class="card-title">루틴</h3>
+        <p class="card-desc">루틴은 일주일 사이클 하나입니다. 홈에서 휴식일·순서·종목·세트 수를 바꾸면 현재 루틴에 즉시 자동 저장됩니다.</p>
+      </div>
+      <button type="button" class="btn" data-workout-routine-add>+ 루틴 추가</button></div>
+      <div class="workout-routine-list">${list}</div>
+    </div>
+    <div class="card stack">
+      <div class="workout-ex-head"><div class="workout-ex-main">
+        <h3 class="card-title">현재 루틴</h3>
+        <p class="card-desc">이름을 바꾸면 바로 저장됩니다.</p>
+      </div></div>
+      <label class="field"><span>루틴 이름</span>
+        <input type="text" maxlength="40" data-workout-routine-name value="${esc(n.name)}"></label>
+      ${routineWeekHtml(n, monday)}
+      <div class="workout-routine-days">${days}</div>
+    </div>`;
+}
+
 function draw(el, monday) {
   const routine = routineOf(selectedDate);
   const stats = dayStats(selectedDate);
@@ -524,13 +694,20 @@ function draw(el, monday) {
     }).join("")}
   </div>`;
 
-  const head = pageHead("운동", plan.rest === false
+  const tab = workoutTab();
+  const head = pageHead("운동", tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
+    : tab === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
+    : tab === "routine" ? "일주일 사이클 루틴을 관리합니다."
+    : plan.rest === false
     ? "휴식 없이 DAY 1부터 DAY 6까지 순서대로 진행합니다."
     : `${DOW[restDow]}요일은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`,
-    `<div class="workout-nav">
-      <button type="button" class="btn" data-workout-week="-7" aria-label="이전 주">‹</button>
-      <button type="button" class="btn" data-workout-today>오늘</button>
-      <button type="button" class="btn" data-workout-week="7" aria-label="다음 주">›</button>
+    `<div class="workout-head-actions">
+      ${segTabs(WORKOUT_TABS, tab, { dataAttr: "workout-tab", label: "운동 탭" })}
+      ${tab === "home" ? `<div class="workout-nav">
+        <button type="button" class="btn" data-workout-week="-7" aria-label="이전 주">‹</button>
+        <button type="button" class="btn" data-workout-today>오늘</button>
+        <button type="button" class="btn" data-workout-week="7" aria-label="다음 주">›</button>
+      </div>` : ""}
     </div>`);
 
   const failureRatio = stats.done ? stats.failure / stats.done : 0;
@@ -610,8 +787,12 @@ function draw(el, monday) {
         data-workout-add-exercise>+ DAY ${routine.day}에 종목 추가</button></div>`;
   }
 
-  el.innerHTML = `${head}${settingsHtml()}${weekStrip}${summary}${fatigueHtml()}
-    <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`;
+  el.innerHTML = tab === "home"
+    ? `${head}${settingsHtml()}${weekStrip}${summary}${fatigueHtml()}
+      <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`
+    : `${head}<p class="workout-save-state" data-workout-state aria-live="polite"></p>${
+      tab === "exercises" ? exercisesTabHtml()
+      : tab === "history" ? historyTabHtml() : routineTabHtml(monday)}`;
   bind(el, monday);
 }
 
@@ -621,6 +802,74 @@ function setSaveState(el, text) {
 }
 
 function bind(el, monday) {
+  el.querySelectorAll("[data-workout-tab]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = b.dataset.workoutTab;
+      if (id === workoutTab()) return;
+      navigateTo(`/workout?tab=${id}`);
+      window.scrollTo({ top: 0 });
+      await renderWorkout();
+    }));
+  el.querySelector("[data-workout-catalog-search]")?.addEventListener("input", (e) => {
+    catalogQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    draw(el, monday);
+    const input = el.querySelector("[data-workout-catalog-search]");
+    input?.focus({ preventScroll: true });
+    input?.setSelectionRange(pos, pos);
+  });
+  // 루틴: 추가(현재 패턴 복사)·전환·이름 변경·삭제. 전부 즉시 자동 저장.
+  el.querySelector("[data-workout-routine-add]")?.addEventListener("click", async () => {
+    const name = await showPrompt("새 루틴 이름", "");
+    if (!name?.trim()) return;
+    const n = normalizeWorkoutPlan(plan);
+    const { routines, activeRoutineId, name: _n, ...fields } = n;
+    const id = `routine-${crypto.randomUUID()}`;
+    await savePlan(el, monday, { ...fields, name: name.trim().slice(0, 40),
+      activeRoutineId: id,
+      routines: [...routines, { id, name: name.trim().slice(0, 40), ...fields }] },
+      `“${name.trim()}” 루틴을 추가했습니다. 현재 패턴을 복사했습니다.`);
+  });
+  el.querySelectorAll("[data-workout-routine-use]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const n = normalizeWorkoutPlan(plan);
+      const target = n.routines.find((r) => r.id === b.dataset.workoutRoutineUse);
+      if (!target) return;
+      savePlan(el, monday, { ...target, activeRoutineId: target.id, routines: n.routines },
+        `“${target.name}” 루틴으로 바꿨습니다.`);
+    }));
+  el.querySelectorAll("[data-workout-routine-rename]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const n = normalizeWorkoutPlan(plan);
+      const target = n.routines.find((r) => r.id === b.dataset.workoutRoutineRename);
+      if (!target) return;
+      const name = await showPrompt("루틴 이름", target.name);
+      if (!name?.trim() || name.trim() === target.name) return;
+      const routines = n.routines.map((r) =>
+        r.id === target.id ? { ...r, name: name.trim().slice(0, 40) } : r);
+      savePlan(el, monday, { ...n, routines,
+        name: target.id === n.activeRoutineId ? name.trim().slice(0, 40) : n.name },
+        "루틴 이름을 바꿨습니다.");
+    }));
+  el.querySelectorAll("[data-workout-routine-delete]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const n = normalizeWorkoutPlan(plan);
+      const target = n.routines.find((r) => r.id === b.dataset.workoutRoutineDelete);
+      if (!target || n.routines.length <= 1) return;
+      const ok = await showConfirm(`“${target.name}” 루틴을 삭제할까요? 운동 기록은 그대로 남습니다.`);
+      if (!ok) return;
+      const routines = n.routines.filter((r) => r.id !== target.id);
+      const next = target.id === n.activeRoutineId
+        ? { ...routines[0], activeRoutineId: routines[0].id, routines }
+        : { ...n, routines };
+      savePlan(el, monday, next, `“${target.name}” 루틴을 삭제했습니다.`);
+    }));
+  el.querySelector("[data-workout-routine-name]")?.addEventListener("change", (e) => {
+    const name = e.target.value.trim().slice(0, 40);
+    const n = normalizeWorkoutPlan(plan);
+    if (!name || name === n.name) { e.target.value = n.name; return; }
+    savePlan(el, monday, { ...n, name }, "루틴 이름을 바꿨습니다.");
+  });
   // 신체도 호버/탭: 해당 근육을 다른 색으로 칠하고, 마우스(터치) 위치 옆에 작은 카드로 부위명을 띄운다.
   // 아래쪽에 글자로 표시하지 않는다.
   el.querySelectorAll(".workout-body-figure").forEach((figure) => {
@@ -952,6 +1201,7 @@ function bind(el, monday) {
       setSaveState(el, "저장 중입니다.");
       try {
         await apiWrite("/api/workouts", "PUT", payload, { silent: true });
+        historyLogs = null;
         setSaveState(el, "저장했습니다.");
         refreshSummary(el, monday);
       } catch (e) {

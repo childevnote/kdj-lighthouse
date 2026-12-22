@@ -549,9 +549,20 @@ export function skeletonHtml(view, opts = {}) {
         <div class="grid grid-3 stack">${skelDonutCard()}${skelDonutCard()}${skelDonutCard()}</div>
         ${skelSection()}${skelRowsCard(8, false)}
         ${skelSection()}${skelTableCard(8)}`;
-    case "workout":
-      // pageHead+주 이동 → 요일 스트립 7칸 → grid-3 요약 → 운동 카드 3개
-      return `${skelPageHead(skelSeg(170))}
+    case "workout": {
+      // 탭별 배치: 홈=설정·요일·요약·피로도·종목, 종목/기록=목록 카드, 루틴=목록+현재 루틴
+      const wtab = opts.workoutTab || (() => {
+        try { return new URLSearchParams(location.search).get("tab") || "home"; }
+        catch { return "home"; }
+      })();
+      if (wtab === "exercises" || wtab === "history") {
+        return `${skelPageHead(skelSeg(260))}<div class="stack">${skelRowsCard(8)}</div>`;
+      }
+      if (wtab === "routine") {
+        return `${skelPageHead(skelSeg(260))}<div class="stack">${skelRowsCard(2)}</div>
+          <div class="stack">${skelRowsCard(6)}</div>`;
+      }
+      return `${skelPageHead(skelSeg(340))}
         <div class="stack">${skelRowsCard(1)}</div>
         <div class="workout-week stack">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
         <div style="margin-top:16px">${skeletonStats(4, "grid-4")}</div>
@@ -561,6 +572,7 @@ export function skeletonHtml(view, opts = {}) {
             <div class="skel skel-chart" style="height:280px"></div>
           </div>${skelLine("80%", 12, "margin-top:12px")}`)}</div>
         <div class="workout-exercises">${skelRowsCard(3).repeat(7)}</div>`;
+    }
     case "calendar":
       // 달력: pageHead+seg → 검색 → grid-main → 통계 → 도넛 / 칸반: 보드 열 배치
       if (calMode === "kanban") {

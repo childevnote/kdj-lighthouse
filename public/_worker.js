@@ -5686,25 +5686,31 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const row = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
-      let plan = { rest: true, restDow: 1, offset: 0, extra: {}, sets: {}, replace: {} };
+      let plan = { rest: true, restDow: 1, offset: 0, extra: {}, sets: {}, replace: {},
+        name: "푸시풀하체", activeRoutineId: "routine-1",
+        routines: [{ id: "routine-1", name: "푸시풀하체", rest: true, restDow: 1,
+          offset: 0, extra: {}, sets: {}, replace: {} }] };
       if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
       return json({ plan });
     }
     if (request.method === "PUT") {
       const b = await parseJsonBody(request);
-      const rest = b.rest !== false;
+      // 루틴 하나 = 일주일 사이클(휴식일·할당·DAY별 패턴). routines 목록 전체를
+      // 검증해 저장하고, 최상위 필드는 현재 루틴 복사본으로 유지한다.
+      const parseRoutine = (src) => {
+      const rest = src?.rest !== false;
       // 휴식 요일은 고정값(restDow), offset은 운동 할당 회전만 뜻한다.
       // 구버전 클라이언트(restDow 없음)는 offset이 휴식일까지 밀던 값이라 환산한다.
-      let restDow = b.restDow == null ? null : Number(b.restDow);
+      let restDow = src?.restDow == null ? null : Number(src.restDow);
       if (rest && restDow != null
         && (!Number.isInteger(restDow) || restDow < 0 || restDow > 6)) {
         throw new HttpError(400, "휴식 요일 값이 올바르지 않습니다.");
       }
-      const offset = Number(b.offset);
+      const offset = Number(src?.offset);
       if (!Number.isInteger(offset) || offset < -366 || offset > 366) {
         throw new HttpError(400, "순서 이동 값이 올바르지 않습니다.");
       }
-      const extraIn = b.extra && typeof b.extra === "object" && !Array.isArray(b.extra) ? b.extra : {};
+      const extraIn = src?.extra && typeof src.extra === "object" && !Array.isArray(src.extra) ? src.extra : {};
       const extra = {};
       for (const [dayKey, list] of Object.entries(extraIn)) {
         if (!/^[1-6]$/.test(dayKey) || !Array.isArray(list) || list.length > 20) {
@@ -5746,7 +5752,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         });
       }
       // 기본 종목 세트 수 조정: sets[DAY][종목명] = 0~10 (0이면 종목 삭제)
-      const setsIn = b.sets && typeof b.sets === "object" && !Array.isArray(b.sets) ? b.sets : {};
+      const setsIn = src?.sets && typeof src.sets === "object" && !Array.isArray(src.sets) ? src.sets : {};
       const sets = {};
       for (const [dayKey, map] of Object.entries(setsIn)) {
         if (!/^[1-6]$/.test(dayKey) || !map || typeof map !== "object" || Array.isArray(map)
@@ -5763,7 +5769,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         }
       }
       // 종목 교체: replace[DAY][원래 종목명] = { name, target?, muscles? } (순서·세트 유지)
-      const replaceIn = b.replace && typeof b.replace === "object" && !Array.isArray(b.replace) ? b.replace : {};
+      const replaceIn = src?.replace && typeof src.replace === "object" && !Array.isArray(src.replace) ? src.replace : {};
       const replace = {};
       for (const [dayKey, map] of Object.entries(replaceIn)) {
         if (!/^[1-6]$/.test(dayKey) || !map || typeof map !== "object" || Array.isArray(map)
@@ -5806,7 +5812,40 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       }
       if (!rest) restDow = null;
       else if (restDow == null) restDow = ((1 + offset) % 7 + 7) % 7;
-      const plan = { rest, restDow, offset: b.restDow == null && rest ? 0 : offset, extra, sets, replace };
+      return { rest, restDow, offset: src?.restDow == null && rest ? 0 : offset, extra, sets, replace };
+      };
+      const routineName = (v) => {
+        const name = String(v || "").trim();
+        if (!name || name.length > 40) throw new HttpError(400, "루틴 이름이 올바르지 않습니다.");
+        return name;
+      };
+      let routines; let activeRoutineId; let name; let fields;
+      if (b.routines != null) {
+        if (!Array.isArray(b.routines) || !b.routines.length || b.routines.length > 20) {
+          throw new HttpError(400, "루틴 목록 형식이 올바르지 않습니다.");
+        }
+        routines = b.routines.map((r) => {
+          const id = String(r?.id || "").trim();
+          if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) {
+            throw new HttpError(400, "루틴 ID 형식이 올바르지 않습니다.");
+          }
+          return { id, name: routineName(r?.name), ...parseRoutine(r) };
+        });
+        if (new Set(routines.map((r) => r.id)).size !== routines.length) {
+          throw new HttpError(400, "루틴 ID가 중복됩니다.");
+        }
+        const active = routines.find((r) => r.id === b.activeRoutineId);
+        if (!active) throw new HttpError(400, "현재 루틴을 찾을 수 없습니다.");
+        activeRoutineId = active.id; name = active.name;
+        const { id: _id, name: _name, ...restFields } = active;
+        fields = restFields;
+      } else {
+        fields = parseRoutine(b);
+        name = b.name == null ? "푸시풀하체" : routineName(b.name);
+        activeRoutineId = "routine-1";
+        routines = [{ id: activeRoutineId, name, ...fields }];
+      }
+      const plan = { ...fields, name, activeRoutineId, routines };
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
