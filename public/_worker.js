@@ -5650,13 +5650,20 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const row = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
-      let plan = { rest: true, offset: 0, extra: {}, sets: {} };
+      let plan = { rest: true, restDow: 1, offset: 0, extra: {}, sets: {} };
       if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
       return json({ plan });
     }
     if (request.method === "PUT") {
       const b = await parseJsonBody(request);
       const rest = b.rest !== false;
+      // 휴식 요일은 고정값(restDow), offset은 운동 할당 회전만 뜻한다.
+      // 구버전 클라이언트(restDow 없음)는 offset이 휴식일까지 밀던 값이라 환산한다.
+      let restDow = b.restDow == null ? null : Number(b.restDow);
+      if (rest && restDow != null
+        && (!Number.isInteger(restDow) || restDow < 0 || restDow > 6)) {
+        throw new HttpError(400, "휴식 요일 값이 올바르지 않습니다.");
+      }
       const offset = Number(b.offset);
       if (!Number.isInteger(offset) || offset < -366 || offset > 366) {
         throw new HttpError(400, "순서 이동 값이 올바르지 않습니다.");
@@ -5713,7 +5720,9 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
           sets[dayKey][name] = count;
         }
       }
-      const plan = { rest, offset, extra, sets };
+      if (!rest) restDow = null;
+      else if (restDow == null) restDow = ((1 + offset) % 7 + 7) % 7;
+      const plan = { rest, restDow, offset: b.restDow == null && rest ? 0 : offset, extra, sets };
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();

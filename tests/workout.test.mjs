@@ -25,18 +25,27 @@ check("DAY6 마지막 케이블 크런치", WORKOUT_DAYS[5].exercises.at(-1).nam
 check("기존 종목 부위 비율 합계 100%",
   WORKOUT_DAYS.every((r) => r.exercises.every((e) =>
     e.muscles?.length && e.muscles.reduce((sum, [, pct]) => sum + pct, 0) === 100)));
-// 순서 밀기(+1): 전부 하루 뒤로 — 월 DAY6, 화 휴식, 수 DAY1
-const pushed = { rest: true, offset: 1, extra: {} };
-check("하루 밀기", workoutRoutineForDate("2026-12-21", pushed)?.day === 6
-  && workoutRoutineForDate("2026-12-22", pushed) === null
+// 순서 밀기(+1): 휴식일(월)은 고정, 운동만 하루 뒤로 — 화 DAY6, 수 DAY1 … 일 DAY5
+const pushed = { rest: true, restDow: 1, offset: 1, extra: {} };
+check("하루 밀기(휴식 고정)", workoutRoutineForDate("2026-12-21", pushed) === null
+  && workoutRoutineForDate("2026-12-22", pushed)?.day === 6
   && workoutRoutineForDate("2026-12-23", pushed)?.day === 1
-  && workoutRestDow(pushed) === 2);
-// 순서 당기기(-1): 월 DAY1 … 토 DAY6, 일 휴식
-const pulled = { rest: true, offset: -1, extra: {} };
-check("하루 당기기", workoutRoutineForDate("2026-12-21", pulled)?.day === 1
+  && workoutRoutineForDate("2026-12-27", pushed)?.day === 5
+  && workoutRoutineForDate("2026-12-28", pushed) === null
+  && workoutRestDow(pushed) === 1);
+// 순서 당기기(-1): 월 휴식 고정, 화 DAY2(풀) … 일 DAY1, 다음 월 휴식·화 DAY2
+const pulled = { rest: true, restDow: 1, offset: -1, extra: {} };
+check("하루 당기기(월 휴식·화 풀)", workoutRoutineForDate("2026-12-21", pulled) === null
+  && workoutRoutineForDate("2026-12-22", pulled)?.day === 2
   && workoutRoutineForDate("2026-12-26", pulled)?.day === 6
-  && workoutRoutineForDate("2026-12-27", pulled) === null
-  && workoutRestDow(pulled) === 0);
+  && workoutRoutineForDate("2026-12-27", pulled)?.day === 1
+  && workoutRoutineForDate("2026-12-28", pulled) === null
+  && workoutRoutineForDate("2026-12-29", pulled)?.day === 2
+  && workoutRestDow(pulled) === 1);
+// 구버전 plan(restDow 없음): offset이 휴식일까지 밀던 표시 그대로 환산
+check("구버전 offset 환산", workoutRoutineForDate("2026-12-21", { rest: true, offset: 1 })?.day === 6
+  && workoutRoutineForDate("2026-12-22", { rest: true, offset: 1 }) === null
+  && workoutRestDow({ rest: true, offset: -1 }) === 0);
 // 휴식 삭제: 6일 주기, 순서 유지 (일 DAY6 → 월 DAY1)
 const noRest = { rest: false, offset: 0, extra: {} };
 check("휴식 삭제 시 6일 주기", workoutRoutineForDate("2026-12-22", noRest)?.day === 1
@@ -187,7 +196,11 @@ check("잘못된 세트 번호 400", r.status === 400);
 r = await call("GET", "/api/workouts/plan", null, { session: false });
 check("비로그인 루틴 설정 차단", r.status === 401 || r.status === 403);
 r = await call("GET", "/api/workouts/plan");
-check("루틴 설정 기본값", r.status === 200 && r.data.plan.rest === true && r.data.plan.offset === 0);
+check("루틴 설정 기본값", r.status === 200 && r.data.plan.rest === true && r.data.plan.restDow === 1 && r.data.plan.offset === 0);
+r = await call("PUT", "/api/workouts/plan", { rest: true, restDow: 1, offset: -1, extra: {}, sets: {} });
+check("월 휴식 고정·당기기 저장", r.status === 200 && r.data.plan.restDow === 1 && r.data.plan.offset === -1);
+r = await call("PUT", "/api/workouts/plan", { rest: true, restDow: 7, offset: 0, extra: {}, sets: {} });
+check("잘못된 휴식 요일 400", r.status === 400);
 r = await call("PUT", "/api/workouts/plan", {
   rest: false, offset: 2,
   extra: { "1": [{ name: "인클라인 덤벨 플라이", sets: 3, target: "10~12", muscles: [["대흉근 중부", 100]] }] },
