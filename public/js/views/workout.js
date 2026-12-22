@@ -222,22 +222,82 @@ async function savePlan(el, monday, next, message) {
 
 function fatigueHtml() {
   const rows = muscleFatigue(logs, plan, selectedDate);
-  const cell = (row) => {
-    const level = row.fatigue >= 60 ? "high" : row.fatigue >= 30 ? "mid" : "low";
-    const ago = row.daysAgo == null ? "기록 없음"
-      : row.daysAgo === 0 ? "오늘 자극" : `${row.daysAgo}일 전`;
-    return `<div class="workout-fatigue-cell">
-      <span class="workout-fatigue-part">${esc(row.part)}</span>
-      <span class="workout-fatigue-pct ${level}">피로도 ${row.fatigue}%</span>
-      <span class="workout-fatigue-ago">${ago} · 회복 ${100 - row.fatigue}%</span>
-    </div>`;
+  const byPart = new Map(rows.map((row) => [row.part, row]));
+  const levelOf = (row) => !row || row.daysAgo == null ? "none"
+    : row.fatigue >= 60 ? "high" : row.fatigue >= 30 ? "mid" : "low";
+  const fillOf = (part) => {
+    const row = byPart.get(part);
+    const level = levelOf(row);
+    if (level === "none") return 'fill="#d6d3d1" fill-opacity=".55"';
+    const color = level === "high" ? "#991b1b" : level === "mid" ? "#9a3412" : "#166534";
+    const opacity = (0.35 + 0.65 * Math.max(row.fatigue, 20) / 100).toFixed(2);
+    return `fill="${color}" fill-opacity="${opacity}"`;
   };
+  const agoOf = (row) => row.daysAgo == null ? "기록 없음"
+    : row.daysAgo === 0 ? "오늘 자극" : `${row.daysAgo}일 전`;
+  const labelRows = (parts) => parts.map((part) => {
+    const row = byPart.get(part);
+    return `<div class="workout-body-label">
+      <span class="workout-body-dot ${levelOf(row)}" aria-hidden="true"></span>
+      <span class="workout-body-part">${esc(part)}</span>
+      <span class="workout-fatigue-pct ${levelOf(row)}">${row.fatigue}%</span>
+      <span class="workout-fatigue-ago">${agoOf(row)} · 회복 ${100 - row.fatigue}%</span>
+    </div>`;
+  }).join("");
+  // 전신 실루엣 + 부위 근육 모양. 앞면/뒷면 모두 같은 골격에 부위만 다르게 칠한다.
+  const silhouette = `
+    <circle cx="100" cy="34" r="22" class="workout-body-base"/>
+    <path class="workout-body-base" d="M82 58 Q100 50 118 58 L128 86 L124 168 Q123 200 116 216 L84 216 Q77 200 76 168 L72 86 Z"/>
+    <path class="workout-body-base" d="M70 208 L96 208 L92 398 Q91 406 82 406 Q73 406 72 398 Z"/>
+    <path class="workout-body-base" d="M104 208 L130 208 L128 398 Q127 406 118 406 Q109 406 108 398 Z"/>
+    <path class="workout-body-base" d="M62 82 Q40 92 30 132 L18 196 Q15 210 27 212 Q38 213 42 198 L58 140 Z"/>
+    <path class="workout-body-base" d="M138 82 Q160 92 170 132 L182 196 Q185 210 173 212 Q162 213 158 198 L142 140 Z"/>`;
+  const frontMuscles = `
+    <ellipse cx="63" cy="94" rx="17" ry="24" transform="rotate(18 63 94)" ${fillOf("어깨")}><title>어깨 피로도 ${byPart.get("어깨").fatigue}%</title></ellipse>
+    <ellipse cx="137" cy="94" rx="17" ry="24" transform="rotate(-18 137 94)" ${fillOf("어깨")}><title>어깨 피로도 ${byPart.get("어깨").fatigue}%</title></ellipse>
+    <path d="M68 88 Q84 78 98 86 L98 122 Q80 128 68 116 Q62 100 68 88Z" ${fillOf("가슴")}><title>가슴 피로도 ${byPart.get("가슴").fatigue}%</title></path>
+    <path d="M132 88 Q116 78 102 86 L102 122 Q120 128 132 116 Q138 100 132 88Z" ${fillOf("가슴")}><title>가슴 피로도 ${byPart.get("가슴").fatigue}%</title></path>
+    <ellipse cx="45" cy="130" rx="11" ry="27" transform="rotate(14 45 130)" ${fillOf("이두")}><title>이두 피로도 ${byPart.get("이두").fatigue}%</title></ellipse>
+    <ellipse cx="155" cy="130" rx="11" ry="27" transform="rotate(-14 155 130)" ${fillOf("이두")}><title>이두 피로도 ${byPart.get("이두").fatigue}%</title></ellipse>
+    <ellipse cx="31" cy="182" rx="9" ry="25" transform="rotate(10 31 182)" ${fillOf("전완")}><title>전완 피로도 ${byPart.get("전완").fatigue}%</title></ellipse>
+    <ellipse cx="169" cy="182" rx="9" ry="25" transform="rotate(-10 169 182)" ${fillOf("전완")}><title>전완 피로도 ${byPart.get("전완").fatigue}%</title></ellipse>
+    ${[0,1,2].map((i) => `<rect x="84" y="${130 + i * 24}" width="13" height="19" rx="5" ${fillOf("복근")}><title>복근 피로도 ${byPart.get("복근").fatigue}%</title></rect><rect x="103" y="${130 + i * 24}" width="13" height="19" rx="5" ${fillOf("복근")}><title>복근 피로도 ${byPart.get("복근").fatigue}%</title></rect>`).join("")}
+    <ellipse cx="82" cy="268" rx="16" ry="52" transform="rotate(4 82 268)" ${fillOf("대퇴사두")}><title>대퇴사두 피로도 ${byPart.get("대퇴사두").fatigue}%</title></ellipse>
+    <ellipse cx="118" cy="268" rx="16" ry="52" transform="rotate(-4 118 268)" ${fillOf("대퇴사두")}><title>대퇴사두 피로도 ${byPart.get("대퇴사두").fatigue}%</title></ellipse>
+    <ellipse cx="79" cy="356" rx="10" ry="34" ${fillOf("종아리")}><title>종아리 피로도 ${byPart.get("종아리").fatigue}%</title></ellipse>
+    <ellipse cx="121" cy="356" rx="10" ry="34" ${fillOf("종아리")}><title>종아리 피로도 ${byPart.get("종아리").fatigue}%</title></ellipse>`;
+  const backMuscles = `
+    <path d="M74 66 Q100 54 126 66 L116 104 Q100 96 84 104 Z" ${fillOf("승모")}><title>승모 피로도 ${byPart.get("승모").fatigue}%</title></path>
+    <ellipse cx="63" cy="94" rx="17" ry="24" transform="rotate(18 63 94)" ${fillOf("어깨")}><title>어깨 피로도 ${byPart.get("어깨").fatigue}%</title></ellipse>
+    <ellipse cx="137" cy="94" rx="17" ry="24" transform="rotate(-18 137 94)" ${fillOf("어깨")}><title>어깨 피로도 ${byPart.get("어깨").fatigue}%</title></ellipse>
+    <path d="M70 104 Q88 98 97 112 L94 176 Q76 168 68 140 Q65 118 70 104Z" ${fillOf("등")}><title>등 피로도 ${byPart.get("등").fatigue}%</title></path>
+    <path d="M130 104 Q112 98 103 112 L106 176 Q124 168 132 140 Q135 118 130 104Z" ${fillOf("등")}><title>등 피로도 ${byPart.get("등").fatigue}%</title></path>
+    <ellipse cx="45" cy="130" rx="11" ry="27" transform="rotate(14 45 130)" ${fillOf("삼두")}><title>삼두 피로도 ${byPart.get("삼두").fatigue}%</title></ellipse>
+    <ellipse cx="155" cy="130" rx="11" ry="27" transform="rotate(-14 155 130)" ${fillOf("삼두")}><title>삼두 피로도 ${byPart.get("삼두").fatigue}%</title></ellipse>
+    <ellipse cx="31" cy="182" rx="9" ry="25" transform="rotate(10 31 182)" ${fillOf("전완")}><title>전완 피로도 ${byPart.get("전완").fatigue}%</title></ellipse>
+    <ellipse cx="169" cy="182" rx="9" ry="25" transform="rotate(-10 169 182)" ${fillOf("전완")}><title>전완 피로도 ${byPart.get("전완").fatigue}%</title></ellipse>
+    <ellipse cx="84" cy="202" rx="17" ry="22" ${fillOf("둔근")}><title>둔근 피로도 ${byPart.get("둔근").fatigue}%</title></ellipse>
+    <ellipse cx="116" cy="202" rx="17" ry="22" ${fillOf("둔근")}><title>둔근 피로도 ${byPart.get("둔근").fatigue}%</title></ellipse>
+    <ellipse cx="82" cy="278" rx="15" ry="46" transform="rotate(4 82 278)" ${fillOf("햄스트링")}><title>햄스트링 피로도 ${byPart.get("햄스트링").fatigue}%</title></ellipse>
+    <ellipse cx="118" cy="278" rx="15" ry="46" transform="rotate(-4 118 278)" ${fillOf("햄스트링")}><title>햄스트링 피로도 ${byPart.get("햄스트링").fatigue}%</title></ellipse>
+    <ellipse cx="79" cy="356" rx="11" ry="36" ${fillOf("종아리")}><title>종아리 피로도 ${byPart.get("종아리").fatigue}%</title></ellipse>
+    <ellipse cx="121" cy="356" rx="11" ry="36" ${fillOf("종아리")}><title>종아리 피로도 ${byPart.get("종아리").fatigue}%</title></ellipse>`;
+  const panel = (title, muscles, parts) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
+      <h4 class="workout-body-title">${title}</h4>
+      <svg class="workout-body-svg" viewBox="0 0 200 420" role="img" aria-label="전신 ${title} 부위별 피로도 그림">
+        ${silhouette}${muscles}
+      </svg>
+      <div class="workout-body-labels">${labelRows(parts)}</div>
+    </section>`;
   return `<div class="card stack">
     <div class="workout-ex-head"><div class="workout-ex-main">
       <h3 class="card-title">부위별 피로도</h3>
       <p class="card-desc">완료한 세트의 자극 비율·실패지점 여부·횟수를 유효세트로 환산하고, 경과일에 따라 회복을 반영한 추정값입니다. 의학적 진단이 아닙니다.</p>
     </div></div>
-    <div class="workout-fatigue-grid">${rows.map(cell).join("")}</div>
+    <div class="workout-body-grid">
+      ${panel("앞면", frontMuscles, ["어깨", "가슴", "이두", "전완", "복근", "대퇴사두", "종아리"])}
+      ${panel("뒷면", backMuscles, ["승모", "어깨", "등", "삼두", "전완", "둔근", "햄스트링", "종아리"])}
+    </div>
     <p class="card-desc workout-fatigue-basis">산정 근거: IUSCA 근비대 포지션 스탠드(Schoenfeld et al., 2021)의 볼륨·실패지점 근접도, RP(Israetel) SFR·볼륨 랜드마크(MV·MEV·MAV·MRV), Schoenfeld 『Science and Development of Muscle Hypertrophy』의 자극 대 피로 균형, ACSM·NSCA 가이드라인의 회복 주기를 참고했습니다. 실패지점 세트는 1.25배, 회복은 약 48~72시간에 걸쳐 지수 감소로 반영합니다.</p>
   </div>`;
 }
@@ -250,19 +310,14 @@ function settingsHtml() {
       data-workout-rest="${dow}" aria-pressed="${restDow === dow}" title="${DOW[dow]}요일">${DOW[dow]}</button>`).join("")
     + `<button type="button" class="filter-chip workout-chip-danger ${plan.rest === false ? "active" : ""}"
       data-workout-rest="none" aria-pressed="${plan.rest === false}">휴식 없음</button>`;
-  const offset = Number(plan.offset) || 0;
-  const offsetText = offset === 0 ? "기본 순서입니다."
-    : offset > 0 ? `기본보다 ${offset}일 밀려 있습니다.` : `기본보다 ${-offset}일 당겨져 있습니다.`;
   return `<div class="card workout-settings">
     <div class="workout-settings-line">
       <h3 class="card-title workout-settings-title">루틴 설정</h3>
       <span class="workout-setting-label">휴식일</span>
       <div class="workout-chips">${chips}</div>
-      <span class="workout-setting-label">순서 이동</span>
       <div class="workout-shift">
         <button type="button" class="btn" data-workout-shift="-1">← 당기기</button>
         <button type="button" class="btn" data-workout-shift="1">밀기 →</button>
-        <span class="workout-shift-state">${offsetText}</span>
       </div>
     </div>
     <p class="card-desc workout-setting-note">${plan.rest === false

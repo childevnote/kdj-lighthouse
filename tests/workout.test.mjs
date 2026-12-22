@@ -57,6 +57,10 @@ check("기본 운동 DB 파일", catalog.length === 639 && rawCatalog.length ===
 const workoutSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
 check("자극 그래프 제거·피로도 근거 명시", !workoutSrc.includes("workout-muscle-bar")
   && workoutSrc.includes("IUSCA") && workoutSrc.includes("default_exercises.json"));
+check("피로도 전신 앞면·뒷면 표시", workoutSrc.includes('panel("앞면"')
+  && workoutSrc.includes('panel("뒷면"') && workoutSrc.includes("workout-body-svg"));
+check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
+  && !workoutSrc.includes("기본 순서입니다"));
 
 const index = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");

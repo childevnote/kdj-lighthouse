@@ -2308,9 +2308,8 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-chips .filter-chip { min-height: 40px; font: inherit; font-size: 13.5px; }
 .workout-chip-danger.active { background: var(--up); border-color: var(--up); color: #fff; }
 .workout-setting-note { margin-top: var(--sp-3); }
-.workout-shift { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+.workout-shift { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; margin-left: auto; }
 .workout-shift .btn { min-height: 40px; }
-.workout-shift-state { font-size: 13px; color: var(--muted-foreground); }
 .workout-custom-badge { display: inline-block; vertical-align: 2px; padding: 2px var(--sp-2); border-radius: 999px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; font-weight: 750; }
 .workout-ex-delete { flex: none; min-height: 40px; }
 .workout-add-exercise { width: 100%; min-height: 44px; }
@@ -2388,7 +2387,31 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   min-height: 44px; padding: var(--sp-2) var(--sp-3); text-align: left; font: inherit;
   background: var(--card); color: var(--foreground); border: 1px solid var(--border);
   border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
+/* 전신 앞면·뒷면 피로도 */
+.workout-body-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
+.workout-body-panel { min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
+.workout-body-title { margin: 0 0 var(--sp-2); font-size: 14px; font-weight: 800; text-align: center; }
+.workout-body-svg { display: block; width: min(100%, 260px); height: auto; margin: 0 auto; }
+.workout-body-base { fill: var(--accent); }
+.workout-body-labels { display: flex; flex-direction: column; margin-top: var(--sp-3); }
+.workout-body-label { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center;
+  column-gap: var(--sp-2); padding: var(--sp-1) 0; border-top: 1px solid var(--border); }
+.workout-body-label:first-child { border-top: 0; }
+.workout-body-dot { width: 10px; height: 10px; border-radius: 999px; background: #d6d3d1; }
+.workout-body-dot.low { background: var(--ok); }
+.workout-body-dot.mid { background: #9a3412; }
+.workout-body-dot.high { background: var(--up); }
+.workout-body-part { font-size: 13px; font-weight: 750; min-width: 0; }
+.workout-body-label .workout-fatigue-pct { font-size: 15px; }
+.workout-body-label .workout-fatigue-ago { grid-column: 2 / -1; }
+.workout-fatigue-pct.none { color: var(--muted-foreground); }
 @media (max-width: 768px) {
   .workout-fatigue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workout-settings-line { flex-direction: column; align-items: flex-start; }
+  .workout-shift { align-self: flex-end; }
+  .workout-body-grid { gap: var(--sp-2); }
+  .workout-body-panel { padding: var(--sp-2); }
+  .workout-body-part { font-size: 12px; }
+  .workout-body-label .workout-fatigue-pct { font-size: 13px; }
+  .workout-body-label .workout-fatigue-ago { font-size: 11px; }
 }
