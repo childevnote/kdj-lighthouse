@@ -191,6 +191,7 @@ check("종목 카드 2열/4열 보기·자극 막대·아이콘 토글",
   && workoutSrc.includes("workout-cols-toggle")
   && styleCss.includes("@media (max-width: 768px) { .workout-cols-toggle { display: none; } }")
   && styleCss.includes("grid-template-columns: repeat(2, minmax(0, 1fr))"));
+check("교체 원래 종목 배지 표시 없음", !workoutSrc.includes("교체 · 원래"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
 check("종목 세트 수 조정·0이면 삭제", (() => {

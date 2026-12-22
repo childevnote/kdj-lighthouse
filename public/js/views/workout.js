@@ -1116,7 +1116,7 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
       }).join("");
     return `<div class="card workout-ex-card"><div class="workout-ex-head">
         <div class="workout-ex-main">
-          <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}${exercise.replacedFrom ? ` <span class="workout-custom-badge">교체 · 원래 ${esc(exercise.replacedFrom)}</span>` : ""}</h3>
+          <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}</h3>
           <p class="workout-ex-target">${sets}세트${target ? ` × ${esc(target)}회` : " · 목표 횟수 없음"}</p>
           ${prev ? `<p class="workout-ex-meta workout-ex-prev">${esc(prev)}</p>` : ""}
         </div>
