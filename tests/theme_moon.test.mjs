@@ -17,7 +17,7 @@ check("테마 기본 system + OS 변경 실시간 반영",
   app.includes('kdj-theme-mode'));
 check("첫 페인트 테마: system이면 prefers-color-scheme",
   index.includes("kdj-theme-mode") && index.includes("prefers-color-scheme: dark"));
-check("관리 테마 카드 없음 + 사이드바 토글 순환 유지", !admin.includes('id="theme-mode"') && app.includes("toggleTheme") && app.includes("#theme-toggle"));
+check("관리 테마 카드 없음 + 검색창 왼쪽 토글 순환 유지", !admin.includes('id="theme-mode"') && app.includes("toggleTheme") && app.includes("#theme-toggle"));
 check("워커 날씨 is_day·sunrise·sunset (Open-Meteo+wttr)",
   worker.includes("is_day") && worker.includes("sunrise,sunset") && worker.includes("wttrTime"));
 check("홈 날씨 밤 달 + 일몰 + 위상 이름 작게 표시",
@@ -37,4 +37,9 @@ check("보름", full.illum > 0.99);
 const firstQ = moonPhase(new Date(Date.UTC(2000, 0, 14, 0, 0)));
 check("상현 부근", firstQ.phase > 0.22 && firstQ.phase < 0.28);
 
+const indexHtml = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+check("테마 버튼 검색창 왼쪽·사이드바에 없음",
+  indexHtml.indexOf('id="theme-toggle"') > indexHtml.indexOf('class="topbar"')
+  && indexHtml.indexOf('id="theme-toggle"') < indexHtml.indexOf('class="search-wrap"')
+  && !indexHtml.includes('id="theme-toggle-m"'));
 finish();

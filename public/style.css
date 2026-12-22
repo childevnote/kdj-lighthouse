@@ -150,7 +150,6 @@ a { color: inherit; }
   html.sidebar-collapsed .brand { justify-content: center; padding-left: 0; padding-right: 0; }
   html.sidebar-collapsed .brand-name,
   html.sidebar-collapsed .nav-num,
-  html.sidebar-collapsed #theme-toggle span,
   html.sidebar-collapsed #sidebar-toggle span { display: none; }
   /* 그룹 라벨은 자리만 남겨 펼침/접힘 아이콘 세로 위치를 똑같이 유지한다 */
   html.sidebar-collapsed .nav-label { visibility: hidden; white-space: nowrap; overflow: hidden; }
@@ -203,7 +202,8 @@ html.dark .icon-moon { display: none; }
 .stock-tabs { display: flex; justify-content: flex-end; margin-bottom: 16px; }
 .stock-tabs + .section-title { margin-top: 0; }
 .topbar h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
-.search-wrap { position: relative; margin-left: auto; width: min(280px, 40vw); }
+#theme-toggle { margin-left: auto; flex: none; height: 38px; white-space: nowrap; }
+.search-wrap { position: relative; width: min(280px, 40vw); }
 .search-pill {
   display: flex; align-items: center; gap: 8px;
   background: var(--card); border: 1px solid var(--input); border-radius: 8px; padding: 0 12px; height: 38px;
@@ -1234,6 +1234,8 @@ h5.md-h, h6.md-h { font-size: 15px; }
   .breadcrumb { min-width: 0; }
   .breadcrumb h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 84px; }
   .search-wrap { width: auto; flex: 1; min-width: 0; }
+  #theme-toggle { margin-left: 0; padding: 9px; }
+  #theme-toggle span { display: none; }
   .search-pill { height: 40px; }
   .search-pill input { font-size: 16px; }
   .mobile-only { display: inline-flex; }

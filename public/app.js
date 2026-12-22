@@ -325,7 +325,7 @@ function applyTheme(mode = themeMode()) {
   document.documentElement.classList.toggle("dark", dark);
   const label = document.querySelector("#theme-toggle span");
   if (label) label.textContent = `테마 · ${THEME_LABELS[mode]}`;
-  for (const id of ["#theme-toggle", "#theme-toggle-m"]) {
+  for (const id of ["#theme-toggle"]) {
     const btn = document.querySelector(id);
     if (btn) btn.title = `테마: ${THEME_LABELS[mode]} (눌러서 전환)`;
   }
@@ -469,7 +469,6 @@ $("#data-refresh")?.addEventListener("click", (e) => {
 })();
 
 $("#theme-toggle")?.addEventListener("click", toggleTheme);
-$("#theme-toggle-m")?.addEventListener("click", toggleTheme);
 
 // 모바일 입력 중(키보드 올라옴)에는 하단 네비바를 숨긴다 (키보드 위 공간 낭비 방지).
 // 텍스트 입력·편집 영역 포커스 + visualViewport 축소(키보드)로 감지하고,
