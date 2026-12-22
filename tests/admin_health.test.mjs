@@ -54,8 +54,8 @@ check("연결선은 둥근 직각 라우팅 (곡선 베지어 아님)",
 check("노드 클릭 하이라이트·토글 해제",
   admin.includes("is-connected") && admin.includes("is-dim")
   && admin.includes("selected === g.dataset.infraNode ? null"));
-check("노드 우측 상단 헬스 상태 점 + 정상 펄스",
-  admin.includes("infra-status-pulse") && admin.includes("infraStatuses")
+check("노드 안 우측 상단 헬스 상태 점(크게) + 정상 펄스",
+  admin.includes("const cx = x + w - 18, cy = y + 18") && admin.includes('infra-status-dot" cx="${cx}" cy="${cy}" r="8"') && admin.includes("infra-status-pulse") && admin.includes("infraStatuses")
   && admin.includes("bindInfra(el, infraStatuses)")
   && readFileSync(new URL("../public/style.css", import.meta.url), "utf8").includes("@keyframes infra-pulse"));
 check("구성도 연결 정확성 (폰트 양쪽 기기·cs 정기·Worker 환율)",

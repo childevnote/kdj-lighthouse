@@ -243,11 +243,11 @@ function infraSvgHtml(mobile, statuses = {}) {
     const [x, y, w, h] = L.nodes[n.id];
     const st = statuses[n.id] || { state: "unknown", label: "측정 근거 없음" };
     const state = INFRA_STATUS_LABEL[st.state] ? st.state : "unknown";
-    // 상태 점은 노드 우측 상단 안쪽. 정상만 물결 펄스(링 확산+점 깜빡임), 나머지는 정적 점.
-    const cx = x + w - 2, cy = y + 2;
+    // 상태 점은 노드 안 우측 상단(펄스 링까지 노드 안에 들어오게 여백 확보). 정상만 물결 펄스, 나머지는 정적 점.
+    const cx = x + w - 18, cy = y + 18;
     const dot = `<g class="infra-status infra-status-${state}"><title>상태: ${INFRA_STATUS_LABEL[state]} · ${esc(st.label || "")}</title>` +
-      (state === "ok" ? `<circle class="infra-status-pulse" cx="${cx}" cy="${cy}" r="7"/>` : "") +
-      `<circle class="infra-status-dot" cx="${cx}" cy="${cy}" r="6"/></g>`;
+      (state === "ok" ? `<circle class="infra-status-pulse" cx="${cx}" cy="${cy}" r="9"/>` : "") +
+      `<circle class="infra-status-dot" cx="${cx}" cy="${cy}" r="8"/></g>`;
     return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기, 상태 ${INFRA_STATUS_LABEL[state]}">` +
       `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>` +
       `<text class="infra-node-title" x="${x + w / 2}" y="${y + h / 2 - 4}" text-anchor="middle">${esc(n.title)}</text>` +
