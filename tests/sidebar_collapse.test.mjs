@@ -24,8 +24,8 @@ check("접힘 시 라벨·번호 숨김",
 check("펼침/접힘 메뉴 행 높이·간격 동일",
   css.includes(".nav { display: flex; flex-direction: column; gap: 2px; }") &&
   !css.includes("html.sidebar-collapsed .nav { gap:") &&
-  css.includes("height: 40px; padding: 0 10px;") &&
-  css.includes(".sidebar-foot .ghost-btn { justify-content: flex-start; height: 38px; }"));
+  css.includes("height: 38px; padding: 0 10px;") &&
+  css.includes(".sidebar-foot .ghost-btn { justify-content: flex-start; height: 36px; }"));
 check("접힘 시 그룹 라벨 자리 유지 (아이콘 위치 불변)",
   css.includes("html.sidebar-collapsed .nav-label { visibility: hidden;"));
 check("접힌 상태 아이콘 20px",
@@ -42,5 +42,9 @@ check("경계 드래그 + 스냅",
   app.includes("ev.clientX < 140"));
 check("모바일 너비에서 드래그 무시", app.includes("window.innerWidth <= 768"));
 check("접힌 메뉴 aria-label 부여", app.includes('b.setAttribute("aria-label", label)'));
+
+check("낮은 화면에서 간격 압축 (스크롤 방지)",
+  css.includes("@media (min-width: 769px) and (max-height: 840px)") &&
+  css.includes(".nav button { height: 34px; }"));
 
 finish();
