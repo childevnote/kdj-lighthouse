@@ -436,7 +436,10 @@ $("#data-refresh")?.addEventListener("click", (e) => {
     setCollapsed(!root.classList.contains("sidebar-collapsed")));
   resizer.addEventListener("dblclick", () =>
     setCollapsed(!root.classList.contains("sidebar-collapsed")));
-  // 경계 드래그: 너비가 포인터를 따라오고, 놓으면 임계값 기준으로 접힘/펼침 스냅
+  // 경계 드래그: 중간 너비는 없다. 조금만(32px) 끌면 자석처럼 반대
+  // 상태로 확 스냅하고, 임계값 안에서는 저항감으로 최대 14px만 따라온다.
+  // 스냅한 지점을 새 기준으로 잡아 반대쪽으로 다시 끌면 되돌아온다.
+  const SNAP_PX = 32;
   resizer.addEventListener("pointerdown", (e) => {
     if (window.innerWidth <= 768) return;
     e.preventDefault();
@@ -444,21 +447,34 @@ $("#data-refresh")?.addEventListener("click", (e) => {
     resizer.classList.add("dragging");
     document.body.style.cursor = "ew-resize";
     document.body.style.userSelect = "none";
+    let startX = e.clientX;
     const onMove = (ev) => {
-      const w = Math.max(56, Math.min(260, ev.clientX));
-      root.style.setProperty("--sidebar-w", `${w}px`);
-      // 드래그 중에도 임계값을 넘으면 아이콘 모드로 미리 전환
-      root.classList.toggle("sidebar-collapsed", w < 140);
-      syncToggle();
+      const dx = ev.clientX - startX;
+      const collapsed = root.classList.contains("sidebar-collapsed");
+      if (!collapsed && dx <= -SNAP_PX) {
+        setCollapsed(true);
+        startX = ev.clientX;
+      } else if (collapsed && dx >= SNAP_PX) {
+        setCollapsed(false);
+        startX = ev.clientX;
+      } else {
+        // 임계값 안: 고정 너비에서 반대 상태 쪽으로만 살짝 밀린다
+        const base = collapsed ? 64 : 228;
+        const give = collapsed
+          ? Math.max(0, Math.min(14, dx * 0.35))
+          : Math.min(0, Math.max(-14, dx * 0.35));
+        root.style.setProperty("--sidebar-w", `${base + give}px`);
+      }
     };
-    const onUp = (ev) => {
+    const onUp = () => {
       resizer.removeEventListener("pointermove", onMove);
       resizer.removeEventListener("pointerup", onUp);
       resizer.removeEventListener("pointercancel", onUp);
       resizer.classList.remove("dragging");
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
-      setCollapsed(ev.clientX < 140);
+      // 저항감 오프셋을 지우고 고정 너비(접힘/펼침)로 확정
+      setCollapsed(root.classList.contains("sidebar-collapsed"));
     };
     resizer.addEventListener("pointermove", onMove);
     resizer.addEventListener("pointerup", onUp);

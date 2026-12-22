@@ -30,10 +30,16 @@ check("핸들 기본 숨김 (모바일 무영향)",
 check("버튼 토글 + 상태 저장",
   app.includes("initSidebarCollapse") &&
   app.includes('localStorage.setItem("kdj-sidebar-collapsed"'));
-check("경계 드래그 + 스냅",
+check("경계 드래그 자석 스냅 (32px 끌면 반대 상태로 확)",
   app.includes('resizer.addEventListener("pointerdown"') &&
   app.includes("setPointerCapture") &&
-  app.includes("ev.clientX < 140"));
+  app.includes("const SNAP_PX = 32") &&
+  app.includes("dx <= -SNAP_PX") &&
+  app.includes("dx >= SNAP_PX"));
+check("중간 너비로 포인터를 따라오지 않음 (저항감 최대 14px)",
+  !app.includes("Math.min(260, ev.clientX)") &&
+  app.includes("Math.min(14, dx * 0.35)") &&
+  app.includes("Math.max(-14, dx * 0.35)"));
 check("모바일 너비에서 드래그 무시", app.includes("window.innerWidth <= 768"));
 check("접힌 메뉴 aria-label 부여", app.includes('b.setAttribute("aria-label", label)'));
 
