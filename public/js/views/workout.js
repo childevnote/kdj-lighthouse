@@ -1113,7 +1113,7 @@ function fatigueHtml() {
     <div class="workout-ex-head"><div class="workout-ex-main">
       <h3 class="card-title">부위별 피로도</h3>
       <p class="card-desc">완료한 세트의 세부 부위 자극 비율·실패지점 여부·횟수를 유효세트로 환산하고, 경과일에 따라 회복을 반영한 추정값입니다. 의학적 진단이 아닙니다.</p>
-      ${routine ? `<p class="card-desc workout-today-legend"><span class="workout-today-swatch" aria-hidden="true"></span>연두색 배경은 오늘 루틴(DAY ${routine.day} ${esc(routine.title)})의 주요 부위입니다.</p>` : ""}
+      ${routine ? `<p class="card-desc workout-today-legend"><span class="workout-today-swatch" aria-hidden="true"></span>연두 테두리 = 오늘 루틴(DAY ${routine.day} ${esc(routine.title)}) 주요 부위, 안쪽 색 = 피로도</p>` : ""}
     </div>
     <button type="button" class="btn workout-fatigue-toggle" data-workout-fatigue-toggle
       aria-expanded="${fatigueListOpen}">${fatigueListOpen ? "부위 목록 접기" : "부위 목록 펼치기"}</button></div>
