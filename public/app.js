@@ -16,6 +16,7 @@ import {
   renderBriefing, renderMail,
 } from "./js/views/notes.js";
 import { renderAdmin } from "./js/views/admin.js";
+import { renderWorkout } from "./js/views/workout.js";
 import { initMotion, animateViewEnter, syncIndicatorNow } from "./js/motion.js";
 
 const renderers = {
@@ -34,6 +35,7 @@ const renderers = {
   briefing: renderBriefing,
   mail: renderMail,
   admin: renderAdmin,
+  workout: renderWorkout,
 };
 
 let currentView = "home";
@@ -98,7 +100,7 @@ const STOCK_GROUP = new Set(["stocks", "reports", "tx"]);
 // items: 화면 id 문자열 (묵상·CV는 화면 안 seg 토글로 종류 전환, 3단 없음)
 const MOBILE_GROUPS = [
   { id: "home", label: "홈", icon: "home", items: ["home"] },
-  { id: "schedule", label: "일정", icon: "calendar", items: ["calendar", "worklog"] },
+  { id: "schedule", label: "일정", icon: "calendar", items: ["calendar", "workout", "worklog"] },
   { id: "assets", label: "자산", icon: "assets", items: ["stocks", "assets", "expenses"] },
   { id: "records", label: "기록", icon: "briefing", items: [
     "briefing", "qt", "resume", "mail",

@@ -12,8 +12,8 @@ const motion = readFileSync(new URL("../public/js/motion.js", import.meta.url), 
 // 그룹핑 정의 (업무일지는 일정 하위, 기록에서 제외)
 check("상위 그룹 5개 라벨", ["홈", "일정", "자산", "기록", "설정"]
   .every((l) => app.includes(`label: "${l}"`)));
-check("일정 그룹 = 일정+업무일지",
-  app.includes('items: ["calendar", "worklog"]'));
+check("일정 그룹 = 일정+운동+업무일지",
+  app.includes('items: ["calendar", "workout", "worklog"]'));
 check("자산 그룹 = 주식+자산+지출",
   app.includes('items: ["stocks", "assets", "expenses"]'));
 check("기록 그룹 = 보고/묵상/CV/메일 (3단 없음)",

@@ -149,8 +149,8 @@ const ip = (addr) => ({ "cf-connecting-ip": addr });
   check("사이드바에 거래내역·리포트 메뉴 없음",
     !indexHtml.includes('data-view="tx"') && !indexHtml.includes('data-view="reports"'));
   const nums = [...indexHtml.matchAll(/nav-num">(\d+)</g)].map((m) => m[1]);
-  check("메뉴 번호 01~11 재정렬",
-    nums.join(",") === Array.from({ length: 11 }, (_, i) => String(i + 1).padStart(2, "0")).join(","));
+  check("메뉴 번호 01~12 재정렬",
+    nums.join(",") === Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, "0")).join(","));
   const uiSrc = readFileSync(new URL("../public/js/ui.js", import.meta.url), "utf8");
   check("주식 탭 홈/리포트/거래내역 순서",
     uiSrc.includes('[["stocks", "홈"], ["reports", "리포트"], ["tx", "거래내역"]]'));

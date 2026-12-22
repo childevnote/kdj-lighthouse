@@ -539,6 +539,14 @@ export function skeletonHtml(view) {
         <div class="grid grid-3 stack">${skelDonutCard()}${skelDonutCard()}${skelDonutCard()}</div>
         ${skelSection()}${skelRowsCard(8, false)}
         ${skelSection()}${skelTableCard(8)}`;
+    case "workout":
+      // pageHead+주 이동 → 요일 스트립 7칸 → grid-3 요약 → 운동 카드 3개
+      return `${skelPageHead(skelSeg(170))}
+        <div class="workout-week">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
+        <div style="margin-top:16px">${skeletonStats(3, "grid-3")}</div>
+        ${'<div class="stack">' + skelRowsCard(3) + "</div>".repeat(1)}
+        <div class="stack">${skelRowsCard(3)}</div>
+        <div class="stack">${skelRowsCard(3)}</div>`;
     case "calendar":
       // pageHead+seg → 검색 필터 → grid-main(달력|오늘+다가오는) → 통계 grid-4 → grid-2 도넛
       return `${skelPageHead(skelSeg(150))}

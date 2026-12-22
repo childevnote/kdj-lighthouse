@@ -294,3 +294,19 @@ CREATE TABLE IF NOT EXISTS news_items (
   published_at TEXT,
   collected_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS workout_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  exercise TEXT NOT NULL,
+  set_no INTEGER NOT NULL,
+  weight REAL,
+  reps INTEGER,
+  to_failure INTEGER NOT NULL DEFAULT 0,
+  done INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(user_id, date, exercise, set_no)
+);
+CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date);

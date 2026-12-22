@@ -905,6 +905,8 @@ const ENTITY_COLUMNS = {
     "balance_qty", "balance_krw", "balance_usd", "row_hash"],
   assets: ["id", "user_id", "name", "kind", "balance", "monthly", "base_date",
     "maturity", "memo", "sort", "created_at", "updated_at"],
+  workout_logs: ["id", "user_id", "date", "exercise", "set_no", "weight", "reps",
+    "to_failure", "done", "created_at", "updated_at"],
   registry: ["id", "user_id", "menu", "name", "data_desc", "add_method", "skill",
     "skill_path", "schedule", "cron_id", "content", "status", "created_at",
     "updated_at", "applied_at"],
@@ -930,6 +932,7 @@ const ENTITY_META = {
   },
   passkeys: { menu: () => "인증", title: () => "패스키" },
   registry: { menu: () => "관리", title: (r) => (r ? `레지스트리 ${r.menu} · ${r.name}` : null) },
+  workout_logs: { menu: () => "운동", title: (r) => (r ? `${r.date} ${r.exercise} ${r.set_no}세트` : null) },
   assets: { menu: () => "자산", title: (r) => r?.name },
   // 파일 삭제 기록: 데이터(base64)는 보관하지 않으므로 복원 불가 (용량 관리 목적)
   files: { menu: () => "관리", title: (r) => r?.name },
@@ -5179,6 +5182,97 @@ async function handleSettings(request, db, segs, actor) {
 }
 
 
+// ---- 운동 기록 (세트별 무게·횟수·실패지점·완료) ----
+const WORKOUT_DDL = `CREATE TABLE IF NOT EXISTS workout_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  exercise TEXT NOT NULL,
+  set_no INTEGER NOT NULL,
+  weight REAL,
+  reps INTEGER,
+  to_failure INTEGER NOT NULL DEFAULT 0,
+  done INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(user_id, date, exercise, set_no)
+)`;
+const workoutReadyByDb = new WeakMap();
+function ensureWorkouts(db) {
+  const cacheKey = db.__historyKey || db;
+  let ready = workoutReadyByDb.get(cacheKey);
+  if (!ready) {
+    ready = (async () => {
+      await db.prepare(WORKOUT_DDL).run();
+      await db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date)"
+      ).run();
+    })().catch((e) => { workoutReadyByDb.delete(cacheKey); throw e; });
+    workoutReadyByDb.set(cacheKey, ready);
+  }
+  return ready;
+}
+
+const WORKOUT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+async function handleWorkouts(request, env, db, url, segs, actor) {
+  // 운동 기록은 로그인 세션 전용 (API 토큰 화이트리스트에도 없음)
+  if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+  await ensureWorkouts(db);
+  if (request.method === "GET" && segs.length === 1) {
+    const from = url.searchParams.get("from") || "";
+    const to = url.searchParams.get("to") || "";
+    if (!WORKOUT_DATE_RE.test(from) || !WORKOUT_DATE_RE.test(to) || from > to) {
+      throw new HttpError(400, "조회 기간이 올바르지 않습니다.");
+    }
+    const rows = (await db.prepare(
+      `SELECT id, date, exercise, set_no, weight, reps, to_failure, done, updated_at
+       FROM workout_logs WHERE user_id = ? AND date BETWEEN ? AND ?
+       ORDER BY date, exercise, set_no`
+    ).bind(USER_ID, from, to).all()).results;
+    return json({ workouts: rows });
+  }
+  if (request.method === "PUT" && segs.length === 1) {
+    const b = await parseJsonBody(request);
+    const date = String(b.date || "");
+    const exercise = String(b.exercise || "").trim();
+    const setNo = Number(b.set_no);
+    const weight = b.weight == null || b.weight === "" ? null : Number(b.weight);
+    const reps = b.reps == null || b.reps === "" ? null : Number(b.reps);
+    if (!WORKOUT_DATE_RE.test(date)) throw new HttpError(400, "날짜가 올바르지 않습니다.");
+    if (!exercise || exercise.length > 80) throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
+    if (!Number.isInteger(setNo) || setNo < 1 || setNo > 10) {
+      throw new HttpError(400, "세트 번호가 올바르지 않습니다.");
+    }
+    if (weight != null && (!Number.isFinite(weight) || weight < 0 || weight > 1000)) {
+      throw new HttpError(400, "무게가 올바르지 않습니다.");
+    }
+    if (reps != null && (!Number.isInteger(reps) || reps < 0 || reps > 200)) {
+      throw new HttpError(400, "횟수가 올바르지 않습니다.");
+    }
+    const toFailure = b.to_failure ? 1 : 0;
+    const done = b.done ? 1 : 0;
+    const before = await db.prepare(
+      "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
+    ).bind(USER_ID, date, exercise, setNo).first();
+    const now = new Date().toISOString();
+    await db.prepare(
+      `INSERT INTO workout_logs
+         (user_id, date, exercise, set_no, weight, reps, to_failure, done, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, date, exercise, set_no) DO UPDATE SET
+         weight = excluded.weight, reps = excluded.reps,
+         to_failure = excluded.to_failure, done = excluded.done,
+         updated_at = excluded.updated_at`
+    ).bind(USER_ID, date, exercise, setNo, weight, reps, toFailure, done, now, now).run();
+    const after = await db.prepare(
+      "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
+    ).bind(USER_ID, date, exercise, setNo).first();
+    await recordRowChange(db, actor, "workout_logs", before, after);
+    return json({ ok: true, item: after });
+  }
+  return json({ error: "not found" }, 404);
+}
+
 // ---- 메뉴·스킬 레지스트리 ----
 // 사이트 DB가 설정 정본. 사이트에서 수정하면 status=pending(반영 대기)이 되고,
 // 동기화 에이전트(scripts/sync_registry.py + 크론 변경)가 실제 스킬 파일·크론에
@@ -5405,7 +5499,7 @@ async function handleFiles(request, db, segs, actor) {
 // passkeys(공개키)·auth_attempts·req_stats·d1_usage는 제외
 const BACKUP_TABLES = [
   "users", "settings", "holdings", "transactions", "reports", "events",
-  "expenses", "notes", "files", "registry", "assets", "asset_snapshots", "history",
+  "expenses", "notes", "files", "registry", "assets", "asset_snapshots", "history", "workout_logs",
 ];
 
 async function handleBackup(db) {
@@ -5678,6 +5772,8 @@ async function onRequest(context) {
       res = await handleGlobalSearch(request, db, url);
     } else if (root === "assets") {
       res = await handleAssets(request, db, segs, actor);
+    } else if (root === "workouts") {
+      res = await handleWorkouts(request, env, db, url, segs, actor);
     } else if (root === "registry") {
       res = await handleRegistry(request, env, db, segs, actor);
     } else if (root === "settings") {
