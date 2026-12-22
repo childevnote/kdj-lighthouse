@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -447,11 +447,37 @@ const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", impo
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
-check("루틴 탭 복사·빈 루틴·수정 폼 안내", workoutTabSrc.includes("data-workout-routine-add-copy")
+check("루틴 탭 2열(1:3)·수정/수정완료·임시 편집 안내", workoutTabSrc.includes("data-workout-routine-add-copy")
   && workoutTabSrc.includes("data-workout-routine-add-empty")
   && workoutTabSrc.includes("data-workout-routine-edit")
   && workoutTabSrc.includes("exerciseCardsHtml")
-  && workoutTabSrc.includes("고치는 대로 즉시 자동 저장됩니다"));
+  && workoutTabSrc.includes("workout-routine-layout")
+  && workoutTabSrc.includes("수정할 루틴을 선택해 주세요.")
+  && workoutTabSrc.includes('"수정완료"')
+  && workoutTabSrc.includes("수정완료 버튼을 눌러야 저장되며")
+  && workoutTabSrc.includes("수정사항을 저장할까요?")
+  && workoutTabSrc.includes('okLabel: "저장"')
+  && workoutTabSrc.includes("clearRoutineEdit();")
+  && workoutTabSrc.includes('mode === "routine" ? "" : `<span class="workout-cols-toggle">')
+  && !workoutTabSrc.includes("고치는 대로 즉시 자동 저장됩니다")
+  && styleCss.includes(".workout-routine-layout { grid-template-columns: minmax(250px, 1fr) minmax(0, 3fr); align-items: start; }")
+  && styleCss.includes(".workout-routine-edit { container-type: inline-size; }")
+  && styleCss.includes("@container (max-width: 620px)")
+  && skeletonHtml("workout", { workoutTab: "routine" }).includes("workout-routine-layout"));
+check("루틴 수정 임시 상태 변경 감지", (() => {
+  const base = normalizeWorkoutPlan({ activeRoutineId: "r1", routines: [
+    { id: "r1", name: "푸시풀하체", rest: true, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {} },
+  ] }).routines[0];
+  const same = JSON.parse(JSON.stringify(base));
+  const padded = { ...same, name: " 푸시풀하체 ", targets: { "1": { "바벨 벤치프레스": " 6~8 " } } };
+  const renamed = { ...same, name: "상하체" };
+  const reordered = { ...same, restDows: [1, 4], rest: true };
+  return !isRoutineDraftDirty(base, same)
+    && isRoutineDraftDirty(base, renamed)
+    && isRoutineDraftDirty(base, reordered)
+    && normalizeRoutineDraft(padded).name === "푸시풀하체"
+    && normalizeRoutineDraft(padded).targets["1"]["바벨 벤치프레스"] === "6~8";
+})());
 check("루틴 수정 폼 일주일 요일 스트립 제거", !workoutTabSrc.includes("routineWeekHtml")
   && !workoutTabSrc.includes("workout-day-static")
   && !styleCss.includes(".workout-day-static")

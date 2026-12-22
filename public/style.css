@@ -2584,7 +2584,25 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 }
 .workout-db-row .workout-custom-badge { justify-self: start; }
 
-/* 운동: 루틴 수정 폼 (홈 종목 카드 재사용) */
+/* 운동: 루틴 목록·수정 폼 2열(1:3, 좁은 화면은 1열) */
+.workout-routine-layout { grid-template-columns: minmax(250px, 1fr) minmax(0, 3fr); align-items: start; }
+.workout-routine-list-card, .workout-routine-edit { min-width: 0; }
+.workout-routine-edit { container-type: inline-size; }
+.workout-routine-list-card .workout-ex-head { flex-direction: column; gap: var(--sp-2); }
+.workout-routine-list-card .workout-routine-add-actions { margin-left: 0; }
+.workout-routine-list-card .workout-routine-row { flex-direction: column; gap: var(--sp-2); }
+.workout-routine-list-card .workout-ex-actions { margin-left: 0; justify-content: flex-start; }
+.workout-routine-edit .workout-exercises { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (max-width: 620px) {
+  .workout-routine-edit .workout-exercises { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1100px) {
+  .workout-routine-layout { grid-template-columns: minmax(0, 1fr); }
+  .workout-routine-list-card .workout-ex-head { flex-direction: row; }
+  .workout-routine-list-card .workout-routine-add-actions { margin-left: auto; }
+  .workout-routine-list-card .workout-routine-row { flex-direction: row; }
+  .workout-routine-list-card .workout-ex-actions { margin-left: auto; justify-content: flex-end; }
+}
 .workout-routine-add-actions { display: inline-flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; }
 .workout-routine-row.editing { background: var(--muted); border-radius: var(--radius); padding-left: var(--sp-3); padding-right: var(--sp-3); }
 .workout-routine-edit .workout-settings { margin-top: var(--sp-4); }
@@ -2594,6 +2612,10 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-target-unit { color: var(--muted-foreground); font-size: 13px; font-weight: 650; }
 .workout-rest .workout-routine-add-actions { margin: var(--sp-4) auto 0; justify-content: center; }
 @media (max-width: 640px) {
+  .workout-routine-list-card .workout-ex-head { flex-direction: column; }
+  .workout-routine-list-card .workout-routine-add-actions { margin-left: 0; }
+  .workout-routine-list-card .workout-routine-row { flex-direction: column; }
+  .workout-routine-list-card .workout-ex-actions { margin-left: 0; justify-content: flex-start; }
   .workout-routine-add-actions { margin-left: 0; }
   .workout-set-head-routine, .workout-ex-card .workout-set-routine {
     grid-template-columns: 32px minmax(0, 1fr) 20px; }
