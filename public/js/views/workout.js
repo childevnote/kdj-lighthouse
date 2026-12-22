@@ -91,6 +91,60 @@ const MUSCLE_COLORS = {
   "복근": "#9d174d", "코어": "#831843", "승모": "#57534e", "전완": "#7c2d12",
 };
 const muscleColor = (part) => MUSCLE_COLORS[part] || "#44403c";
+export const muscleText = (muscles) =>
+  (muscles || []).map(([part, pct]) => `${part} ${pct}%`).join(" · ");
+
+// 부위별 피로도 모델 (근거: IUSCA 근비대 포지션 스탠드 Schoenfeld et al. 2021 —
+// 볼륨·실패지점 근접도·종목 자극/피로 균형; RP Israetel SFR·볼륨 랜드마크
+// MV/MEV/MAV/MRV — 부위별 주간 유효세트 기준; Schoenfeld, Science and
+// Development of Muscle Hypertrophy — 기계적 장력 대 대사 스트레스·근손상·
+// 신경근 피로; ACSM/NSCA 가이드라인 — 부하·볼륨·회복 주기)
+// 유효세트 = 완료 세트 × 부위 자극 비율 × 강도계수(실패지점 1.25, 그 외 1.0)
+//   × 횟수계수(10회 기준, 0.7~1.3으로 제한 — 무게는 개인 1RM을 모르므로
+//   절대 볼륨 대신 횟수 구간으로 강도를 근사한다)
+// 잔여 피로 = Σ 유효세트 × exp(-경과일/2)  (회복 반감기 약 1.4일, 48~72시간 회복)
+// 피로도% = min(100, 잔여 유효세트 / 8 × 100)
+//   (8유효세트 잔여 = 주간 MRV 하단 수준의 피로가 한 번에 쌓인 상태로 본다)
+const FATIGUE_PARTS = ["어깨", "가슴", "이두", "복근", "대퇴사두", "승모", "등",
+  "삼두", "전완", "둔근", "햄스트링", "종아리"];
+const PART_ALIASES = { "후면어깨": "어깨", "광배": "등", "상부등": "등",
+  "상완요골근": "전완", "코어": "복근", "고관절굴근": "복근", "회전근개": "어깨" };
+export function exerciseMuscles(name, planArg) {
+  for (const r of WORKOUT_DAYS) {
+    const found = r.exercises.find((e) => e.name === name);
+    if (found) return found.muscles;
+  }
+  for (const list of Object.values(planArg?.extra || {})) {
+    const found = list.find((e) => e.name === name);
+    if (found?.muscles?.length) return found.muscles;
+  }
+  return [];
+}
+export function muscleFatigue(logRows, planArg, asOfDate) {
+  const acc = new Map(FATIGUE_PARTS.map((part) => [part, { part, residual: 0, lastDate: null }]));
+  for (const l of logRows || []) {
+    if (!l.done || l.date > asOfDate) continue;
+    const ageDays = Math.max(0, Math.round(
+      (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(l.date + "T00:00:00Z")) / 86400000));
+    if (ageDays > 14) continue;
+    const decay = Math.exp(-ageDays / 2);
+    const intensity = l.to_failure ? 1.25 : 1.0;
+    const repFactor = Math.min(1.3, Math.max(0.7, (Number(l.reps) || 10) / 10));
+    for (const [rawPart, pct] of exerciseMuscles(l.exercise, planArg)) {
+      const part = PART_ALIASES[rawPart] || rawPart;
+      const row = acc.get(part);
+      if (!row) continue;
+      row.residual += (pct / 100) * intensity * repFactor * decay;
+      if (!row.lastDate || l.date > row.lastDate) row.lastDate = l.date;
+    }
+  }
+  return [...acc.values()].map((row) => ({
+    ...row,
+    fatigue: Math.min(100, Math.round(row.residual / 8 * 100)),
+    daysAgo: row.lastDate ? Math.max(0, Math.round(
+      (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(row.lastDate + "T00:00:00Z")) / 86400000)) : null,
+  }));
+}
 
 let selectedDate = todayIso();
 let logs = [];
@@ -166,15 +220,26 @@ async function savePlan(el, monday, next, message) {
   }
 }
 
-function muscleHtml(muscles) {
-  if (!muscles?.length) return "";
-  const bar = muscles.map(([part, pct]) =>
-    `<span class="workout-muscle-seg" style="width:${pct}%;background:${muscleColor(part)}" title="${esc(part)} ${pct}%"></span>`).join("");
-  const legend = muscles.map(([part, pct]) =>
-    `<span class="workout-muscle-item"><span class="workout-muscle-dot" style="background:${muscleColor(part)}"></span>${esc(part)} ${pct}%</span>`).join("");
-  return `<div class="workout-muscles" aria-label="부위 자극 비율">
-    <div class="workout-muscle-bar">${bar}</div>
-    <div class="workout-muscle-legend">${legend}</div></div>`;
+function fatigueHtml() {
+  const rows = muscleFatigue(logs, plan, selectedDate);
+  const cell = (row) => {
+    const level = row.fatigue >= 60 ? "high" : row.fatigue >= 30 ? "mid" : "low";
+    const ago = row.daysAgo == null ? "기록 없음"
+      : row.daysAgo === 0 ? "오늘 자극" : `${row.daysAgo}일 전`;
+    return `<div class="workout-fatigue-cell">
+      <span class="workout-fatigue-part">${esc(row.part)}</span>
+      <span class="workout-fatigue-pct ${level}">피로도 ${row.fatigue}%</span>
+      <span class="workout-fatigue-ago">${ago} · 회복 ${100 - row.fatigue}%</span>
+    </div>`;
+  };
+  return `<div class="card stack">
+    <div class="workout-ex-head"><div class="workout-ex-main">
+      <h3 class="card-title">부위별 피로도</h3>
+      <p class="card-desc">완료한 세트의 자극 비율·실패지점 여부·횟수를 유효세트로 환산하고, 경과일에 따라 회복을 반영한 추정값입니다. 의학적 진단이 아닙니다.</p>
+    </div></div>
+    <div class="workout-fatigue-grid">${rows.map(cell).join("")}</div>
+    <p class="card-desc workout-fatigue-basis">산정 근거: IUSCA 근비대 포지션 스탠드(Schoenfeld et al., 2021)의 볼륨·실패지점 근접도, RP(Israetel) SFR·볼륨 랜드마크(MV·MEV·MAV·MRV), Schoenfeld 『Science and Development of Muscle Hypertrophy』의 자극 대 피로 균형, ACSM·NSCA 가이드라인의 회복 주기를 참고했습니다. 실패지점 세트는 1.25배, 회복은 약 48~72시간에 걸쳐 지수 감소로 반영합니다.</p>
+  </div>`;
 }
 
 function settingsHtml() {
@@ -182,33 +247,27 @@ function settingsHtml() {
   const dowOrder = [1, 2, 3, 4, 5, 6, 0]; // 월~일
   const chips = dowOrder.map((dow) =>
     `<button type="button" class="filter-chip ${restDow === dow ? "active" : ""}"
-      data-workout-rest="${dow}" aria-pressed="${restDow === dow}">${DOW[dow]}요일</button>`).join("")
+      data-workout-rest="${dow}" aria-pressed="${restDow === dow}" title="${DOW[dow]}요일">${DOW[dow]}</button>`).join("")
     + `<button type="button" class="filter-chip workout-chip-danger ${plan.rest === false ? "active" : ""}"
       data-workout-rest="none" aria-pressed="${plan.rest === false}">휴식 없음</button>`;
   const offset = Number(plan.offset) || 0;
   const offsetText = offset === 0 ? "기본 순서입니다."
     : offset > 0 ? `기본보다 ${offset}일 밀려 있습니다.` : `기본보다 ${-offset}일 당겨져 있습니다.`;
-  return `<div class="card stack"><div class="workout-ex-head">
-      <div class="workout-ex-main">
-        <h3 class="card-title">루틴 설정</h3>
-        <p class="card-desc">운동 순서는 DAY 1부터 DAY 6까지 그대로 유지됩니다. 휴식일을 바꾸거나 순서를 밀고 당기면 전체 일정이 함께 이동합니다.</p>
-      </div>
-    </div>
-    <div class="workout-setting-row">
+  return `<div class="card workout-settings">
+    <div class="workout-settings-line">
+      <h3 class="card-title workout-settings-title">루틴 설정</h3>
       <span class="workout-setting-label">휴식일</span>
       <div class="workout-chips">${chips}</div>
-    </div>
-    <p class="card-desc workout-setting-note">${plan.rest === false
-      ? "휴식이 없습니다. DAY 1~6이 6일 주기로 돌아 요일이 매주 밀립니다."
-      : `지금은 ${DOW[restDow]}요일이 휴식입니다. 다른 요일을 누르면 휴식일이 그 요일로 옮겨지고, “휴식 없음”을 누르면 휴식이 삭제됩니다.`}</p>
-    <div class="workout-setting-row">
       <span class="workout-setting-label">순서 이동</span>
       <div class="workout-shift">
-        <button type="button" class="btn" data-workout-shift="-1">← 하루 당기기</button>
-        <button type="button" class="btn" data-workout-shift="1">하루 밀기 →</button>
+        <button type="button" class="btn" data-workout-shift="-1">← 당기기</button>
+        <button type="button" class="btn" data-workout-shift="1">밀기 →</button>
         <span class="workout-shift-state">${offsetText}</span>
       </div>
     </div>
+    <p class="card-desc workout-setting-note">${plan.rest === false
+      ? "휴식이 없습니다. DAY 1~6이 6일 주기로 돌아 요일이 매주 밀립니다. 운동 순서는 DAY 1부터 DAY 6까지 그대로 유지됩니다."
+      : `지금은 ${DOW[restDow]}요일이 휴식입니다. 다른 요일을 누르면 휴식일이 그 요일로 옮겨지고, “휴식 없음”을 누르면 휴식이 삭제됩니다. 운동 순서는 DAY 1부터 DAY 6까지 그대로 유지됩니다.`}</p>
   </div>`;
 }
 
@@ -220,7 +279,7 @@ function draw(el, monday) {
   const weekTotal = weekDays.reduce((s, d) => s + dayStats(d).total, 0);
   const restDow = workoutRestDow(plan);
 
-  const weekStrip = `<div class="workout-week" role="tablist" aria-label="요일 선택">
+  const weekStrip = `<div class="workout-week stack" role="tablist" aria-label="요일 선택">
     ${weekDays.map((d) => {
       const r = routineOf(d);
       const st = dayStats(d);
@@ -295,8 +354,7 @@ function draw(el, monday) {
       return `<div class="card stack"><div class="workout-ex-head">
           <div class="workout-ex-main">
             <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}</h3>
-            <p class="card-desc">${sets}세트 × ${esc(target)}회${prev ? ` · ${esc(prev)}` : ""}</p>
-            ${muscleHtml(exercise.muscles)}
+            <p class="card-desc">${sets}세트 × ${esc(target)}회${exercise.muscles?.length ? ` · 자극 ${esc(muscleText(exercise.muscles))}` : ""}${prev ? ` · ${esc(prev)}` : ""}</p>
           </div>
           <span class="workout-ex-count">${doneCount}/${sets}</span>
           ${exercise.custom ? `<button type="button" class="btn btn-danger workout-ex-delete"
@@ -308,7 +366,7 @@ function draw(el, monday) {
         data-workout-add-exercise>+ DAY ${routine.day}에 종목 추가</button></div>`;
   }
 
-  el.innerHTML = `${head}${weekStrip}${summary}${settingsHtml()}
+  el.innerHTML = `${head}${settingsHtml()}${weekStrip}${summary}${fatigueHtml()}
     <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`;
   bind(el, monday);
 }
@@ -360,13 +418,30 @@ function bind(el, monday) {
         delta > 0 ? "순서를 하루 밀었습니다." : "순서를 하루 당겼습니다.");
     }));
 
-  // 종목 추가
-  el.querySelector("[data-workout-add-exercise]")?.addEventListener("click", () => {
+  // 종목 추가 (기본 운동 DB 검색 포함)
+  el.querySelector("[data-workout-add-exercise]")?.addEventListener("click", async () => {
     const routine = routineOf(selectedDate);
     if (!routine) return;
+    let catalog = [];
+    let rawNames = [];
+    try {
+      const [a, b] = await Promise.all([
+        fetch("/data/default_exercises.json").then((r) => r.json()),
+        fetch("/data/raw_scraped_exercises.json").then((r) => r.json()),
+      ]);
+      catalog = Array.isArray(a) ? a : [];
+      rawNames = Array.isArray(b) ? b : [];
+    } catch { /* DB 로딩 실패 시 직접 입력만 허용 */ }
+    const BODY_PART_KO = { chest: "가슴", back: "등", legs: "대퇴사두", shoulders: "어깨",
+      biceps: "이두", triceps: "삼두", core: "복근", forearms: "전완",
+      fullBody: "등", cardio: "복근", stretching: "복근", other: "복근" };
+    let pickedMuscles = null;
     openGenericModal({
       title: `DAY ${routine.day} 종목 추가`,
       bodyHtml: `
+        <label class="field"><span>기본 운동 DB 검색 (기본 ${catalog.length}종 · 수집 ${rawNames.length}종)</span>
+          <input id="wo-ex-search" type="search" placeholder="운동 이름을 검색해 주세요."></label>
+        <div id="wo-ex-results" class="workout-catalog-results"></div>
         <label class="field"><span>운동 이름</span>
           <input id="wo-ex-name" type="text" maxlength="80" placeholder="예: 인클라인 덤벨 플라이"></label>
         <div class="field-row">
@@ -375,7 +450,43 @@ function bind(el, monday) {
           <label class="field"><span>목표 횟수</span>
             <input id="wo-ex-target" type="text" maxlength="20" value="10~12"></label>
         </div>
-        <p class="muted" style="font-size:13px">추가한 종목은 DAY ${routine.day}이 돌아올 때마다 함께 표시됩니다.</p>`,
+        <p class="muted" style="font-size:13px">추가한 종목은 DAY ${routine.day}이 돌아올 때마다 함께 표시됩니다. DB에서 고른 종목은 부위 자극 비율도 함께 저장됩니다.</p>`,
+      onOpen: () => {
+        const search = $("#wo-ex-search");
+        const results = $("#wo-ex-results");
+        const renderResults = () => {
+          const q = search.value.trim().toLowerCase();
+          if (!q) { results.innerHTML = ""; return; }
+          const hits = catalog.filter((item) =>
+            [item.names?.ko, item.names?.en].some((n) => n?.toLowerCase().includes(q))).slice(0, 8);
+          const rawHits = rawNames.filter((n) => n.toLowerCase().includes(q)
+            && !hits.some((h) => h.names?.ko === n)).slice(0, 4);
+          results.innerHTML = hits.map((item) =>
+            `<button type="button" class="workout-catalog-item" data-catalog-code="${esc(item.code)}">
+              <span>${esc(item.names?.ko || item.code)}</span>
+              <span class="muted">${esc(BODY_PART_KO[item.bodyPart] || item.bodyPart || "")} · ${esc(item.desc?.ko || "")}</span>
+            </button>`).join("")
+            + rawHits.map((n) =>
+            `<button type="button" class="workout-catalog-item" data-raw-name="${esc(n)}"><span>${esc(n)}</span></button>`).join("")
+            || `<p class="muted" style="font-size:13px">검색 결과가 없습니다. 아래에 직접 입력해 주세요.</p>`;
+          results.querySelectorAll("[data-catalog-code]").forEach((btn) =>
+            btn.addEventListener("click", () => {
+              const item = catalog.find((c) => c.code === btn.dataset.catalogCode);
+              if (!item) return;
+              $("#wo-ex-name").value = item.names?.ko || item.code;
+              const part = BODY_PART_KO[item.bodyPart];
+              pickedMuscles = part ? [[part, 100]] : null;
+              results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(item.names?.ko || "")}${part ? ` · 자극 ${esc(part)} 100%` : ""}</p>`;
+            }));
+          results.querySelectorAll("[data-raw-name]").forEach((btn) =>
+            btn.addEventListener("click", () => {
+              $("#wo-ex-name").value = btn.dataset.rawName;
+              pickedMuscles = null;
+              results.innerHTML = "";
+            }));
+        };
+        search.addEventListener("input", renderResults);
+      },
       onSave: async () => {
         const name = $("#wo-ex-name").value.trim();
         const sets = Number($("#wo-ex-sets").value);
@@ -388,7 +499,8 @@ function bind(el, monday) {
           throw new Error("이미 DAY " + routine.day + "에 있는 종목입니다.");
         }
         const extra = { ...(plan.extra || {}) };
-        extra[routine.day] = [...(extra[routine.day] || []), { name, sets, target }];
+        extra[routine.day] = [...(extra[routine.day] || []),
+          { name, sets, target, ...(pickedMuscles ? { muscles: pickedMuscles } : {}) }];
         await savePlan(el, monday, { ...plan, extra }, `“${name}” 종목을 추가했습니다.`);
       },
     });

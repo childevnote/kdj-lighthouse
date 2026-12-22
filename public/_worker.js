@@ -5250,7 +5250,24 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
             throw new HttpError(400, "세트 수가 올바르지 않습니다.");
           }
           if (!target || target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
-          return { name, sets, target };
+          let muscles;
+          if (item?.muscles != null) {
+            if (!Array.isArray(item.muscles) || item.muscles.length > 6) {
+              throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
+            }
+            muscles = item.muscles.map((m) => {
+              const part = String(Array.isArray(m) ? m[0] : "").trim();
+              const pct = Number(Array.isArray(m) ? m[1] : NaN);
+              if (!part || part.length > 20 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
+                throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
+              }
+              return [part, pct];
+            });
+            if (muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
+              throw new HttpError(400, "자극 비율 합계는 100%여야 합니다.");
+            }
+          }
+          return { name, sets, target, ...(muscles ? { muscles } : {}) };
         });
       }
       const plan = { rest, offset, extra };

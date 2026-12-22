@@ -542,8 +542,10 @@ export function skeletonHtml(view) {
     case "workout":
       // pageHead+주 이동 → 요일 스트립 7칸 → grid-3 요약 → 운동 카드 3개
       return `${skelPageHead(skelSeg(170))}
-        <div class="workout-week">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
+        <div class="stack">${skelRowsCard(1)}</div>
+        <div class="workout-week stack">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
         <div style="margin-top:16px">${skeletonStats(4, "grid-4")}</div>
+        <div class="stack">${skelRowsCard(3)}</div>
         <div class="stack">${skelRowsCard(3)}</div>
         ${'<div class="stack">' + skelRowsCard(3) + "</div>".repeat(1)}
         <div class="stack">${skelRowsCard(3)}</div>
@@ -731,7 +733,7 @@ export function closeGenericModal() {
   $("#generic-modal")?.classList.add("hidden");
 }
 
-export function openGenericModal({ title, bodyHtml, onSave, onDelete, deleteLabel, saveLabel }) {
+export function openGenericModal({ title, bodyHtml, onSave, onDelete, deleteLabel, saveLabel, onOpen }) {
   ensureGenericModal();
   $("#gm-title").textContent = title;
   $("#gm-body").innerHTML = bodyHtml;
@@ -748,6 +750,7 @@ export function openGenericModal({ title, bodyHtml, onSave, onDelete, deleteLabe
     catch (e) { $("#gm-msg").textContent = friendlyErrorMessage(e); }
   };
   $("#generic-modal").classList.remove("hidden");
+  onOpen?.();
   $("#gm-body input, #gm-body textarea")?.focus();
 }
 

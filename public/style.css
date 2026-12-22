@@ -2311,12 +2311,6 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-shift { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
 .workout-shift .btn { min-height: 40px; }
 .workout-shift-state { font-size: 13px; color: var(--muted-foreground); }
-.workout-muscles { margin-top: var(--sp-3); }
-.workout-muscle-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--muted); }
-.workout-muscle-seg { display: block; height: 100%; min-width: 0; }
-.workout-muscle-legend { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); margin-top: var(--sp-2); font-size: 12.5px; font-weight: 650; color: var(--muted-foreground); }
-.workout-muscle-item { display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; }
-.workout-muscle-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .workout-custom-badge { display: inline-block; vertical-align: 2px; padding: 2px var(--sp-2); border-radius: 999px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; font-weight: 750; }
 .workout-ex-delete { flex: none; min-height: 40px; }
 .workout-add-exercise { width: 100%; min-height: 44px; }
@@ -2372,4 +2366,29 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-check:not(.workout-done-check) { grid-area: failure; justify-content: center; }
   .workout-done-check { grid-area: done; justify-content: center; }
   .workout-check { min-height: 40px; }
+}
+
+/* 운동: 루틴 설정 한 줄(PC)·피로도·기본 운동 DB */
+.workout-settings { margin-top: var(--sp-4); }
+.workout-settings-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.workout-settings-title { margin: 0; }
+.workout-settings-line .workout-setting-label { padding-top: 0; min-width: 0; }
+.workout-fatigue-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-3); }
+.workout-fatigue-cell { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0;
+  padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
+.workout-fatigue-part { font-size: 13px; font-weight: 750; }
+.workout-fatigue-pct { font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.workout-fatigue-pct.low { color: var(--ok); }
+.workout-fatigue-pct.mid { color: #9a3412; }
+.workout-fatigue-pct.high { color: var(--up); }
+.workout-fatigue-ago { font-size: 12px; color: var(--muted-foreground); }
+.workout-fatigue-basis { margin-top: var(--sp-4); }
+.workout-catalog-results { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.workout-catalog-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  min-height: 44px; padding: var(--sp-2) var(--sp-3); text-align: left; font: inherit;
+  background: var(--card); color: var(--foreground); border: 1px solid var(--border);
+  border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .workout-fatigue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workout-settings-line { flex-direction: column; align-items: flex-start; }
 }
