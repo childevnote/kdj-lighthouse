@@ -16,6 +16,8 @@ check("화~일 DAY 1~6 할당",
     .every((d, i) => workoutRoutineForDate(d)?.day === i + 1));
 check("다음 월요일도 휴식", workoutRoutineForDate("2026-12-28") === null);
 check("루틴마다 운동 7종", WORKOUT_DAYS.every((r) => r.exercises.length === 7));
+check("요일 스트립 대분류 부위", WORKOUT_DAYS.map((r) => r.title).join("/") === "푸시/풀/하체/푸시/풀/하체·복근"
+  && readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8").includes("workout-day-part"));
 check("DAY1 첫 운동 바벨 벤치프레스 4세트",
   WORKOUT_DAYS[0].exercises[0].name === "바벨 벤치프레스" && WORKOUT_DAYS[0].exercises[0].sets === 4);
 check("DAY6 마지막 케이블 크런치", WORKOUT_DAYS[5].exercises.at(-1).name === "케이블 크런치");

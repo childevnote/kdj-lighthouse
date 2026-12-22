@@ -457,6 +457,7 @@ function draw(el, monday) {
         <span class="workout-day-dow">${DOW[dowOf(d)]}</span>
         <span class="workout-day-num">${Number(d.slice(8))}</span>
         <span class="workout-day-label">${r ? `DAY ${r.day}` : "휴식"}</span>
+        <span class="workout-day-part">${r ? esc(r.title) : ""}</span>
         <span class="workout-day-bar">${r ? progressBar(pctDone) : ""}</span>
       </button>`;
     }).join("")}
