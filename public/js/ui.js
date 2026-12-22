@@ -613,7 +613,7 @@ export function skeletonHtml(view, opts = {}) {
           ${skeletonCard(`${skelHead("120px")}${skelLine("45%", 40)}${skelLine("80%", 12, "margin-top:12px")}${skelLine("65%", 12, "margin-top:16px")}`)}
         </div>
         <div class="workout-week stack">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
-        <div style="margin-top:16px">${skeletonStats(4, "grid-4")}</div>
+        <div style="margin-top:16px">${skeletonStats(4, "grid-4 workout-summary")}</div>
         <div class="stack">${skeletonCard(`${skelHead("120px")}
           <div class="workout-body-grid">
             <div class="skel skel-chart" style="height:280px"></div>

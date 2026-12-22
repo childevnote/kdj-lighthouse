@@ -1596,7 +1596,7 @@ function draw(el, monday) {
     </div>`);
 
   const failureRatio = stats.done ? stats.failure / stats.done : 0;
-  const summary = `<div class="grid grid-4 stack">
+  const summary = `<div class="grid grid-4 stack workout-summary">
     <div class="card">${statBlock({ label: isToday ? "오늘 진행" : "선택일 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
       sub: routine ? `${fmtDate(selectedDate)} · DAY ${routine.day} ${routine.title}` : fmtDate(selectedDate),
       bar: routine ? { ratio: stats.total ? stats.done / stats.total : 0 } : null })}</div>

@@ -765,4 +765,11 @@ check("운동 탭 전환 즉시 스켈레톤",
     && workoutTabSrc.includes("횟수를 입력해야 기록됩니다."));
 }
 
+// 요약 카드: 설명 줄 수가 달라도 같은 행 카드의 글자·진행 바 위치가 맞는다
+check("요약 카드 글자·바 배치 통일",
+  workoutTabSrc.includes('class="grid grid-4 stack workout-summary"')
+  && styleCss.includes(".workout-summary .stat-sub { line-height: 1.45; min-height: 2.9em;")
+  && styleCss.includes(".workout-summary .budget-track { margin-top: auto; }")
+  && skeletonHtml("workout", { workoutTab: "home", head: false }).includes("grid-4 workout-summary"));
+
 finish();

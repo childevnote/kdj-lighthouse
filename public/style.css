@@ -2330,6 +2330,13 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   margin-top: var(--sp-4); padding-top: var(--sp-3); border-top: 1px solid var(--border);
   font-size: 13px; color: var(--muted-foreground); }
 .workout-streak-meta strong { color: var(--foreground); font-variant-numeric: tabular-nums; }
+/* 요약 카드 4개: 설명 줄 수(1~2줄)가 달라도 라벨·숫자·설명·진행 바 위치를 같은 행끼리 맞춘다.
+   설명은 두 줄 자리를 고정하고, 바 없는 카드(볼륨)도 같은 높이로 늘어나 바 자리만큼 비운다. */
+.workout-summary > .card { display: flex; }
+.workout-summary .stat-block { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.workout-summary .stat-sub { line-height: 1.45; min-height: 2.9em; margin-bottom: var(--sp-4); }
+.workout-summary .budget-track { margin-top: auto; }
+.workout-summary .skel-stat-card { min-height: 172px; box-sizing: border-box; }
 .workout-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--sp-2); }
 .workout-day {
   display: flex; flex-direction: column; align-items: center; gap: var(--sp-1);
@@ -2511,6 +2518,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-day-label { font-size: 10.5px; }
   .workout-day-part { font-size: 10.5px; }
   .skel-workout-day { min-height: 90px; }
+  .workout-summary .skel-stat-card { min-height: 153px; }
   .workout-set-head, .workout-ex-card .workout-set {
     grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) 40px 40px; gap: var(--sp-1);
   }
