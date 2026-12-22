@@ -2277,6 +2277,24 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 }
 
 /* 운동 루틴 체크 */
+/* 홈 최상단 2열: 볼륨 그래프 + 연속 운동주 (좁은 너비는 grid-2 규칙대로 1열) */
+.workout-overview { align-items: stretch; }
+.workout-volume-card, .workout-streak-card { min-width: 0; }
+.workout-volume-card .workout-ex-head, .workout-streak-card .workout-ex-head { margin-bottom: var(--sp-3); }
+.workout-volume-card .seg { flex: none; }
+.workout-streak-value { margin: 0; font-size: 40px; font-weight: 850; line-height: 1.1;
+  color: var(--ok); font-variant-numeric: tabular-nums; }
+.workout-streak-value span { margin-left: var(--sp-2); font-size: 16px; font-weight: 750; color: var(--foreground); }
+.workout-streak-sub { margin-top: var(--sp-2); }
+.workout-streak-week { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-4); }
+.workout-streak-day { display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 999px;
+  font-size: 13px; font-weight: 750; color: var(--muted-foreground); }
+.workout-streak-day.done { background: var(--ok); border-color: var(--ok); color: #fff; }
+.workout-streak-meta { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4);
+  margin-top: var(--sp-4); padding-top: var(--sp-3); border-top: 1px solid var(--border);
+  font-size: 13px; color: var(--muted-foreground); }
+.workout-streak-meta strong { color: var(--foreground); font-variant-numeric: tabular-nums; }
 .workout-nav { display: flex; gap: var(--sp-2); }
 .workout-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--sp-2); }
 .workout-day {
