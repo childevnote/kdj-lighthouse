@@ -325,8 +325,8 @@ export function routineTargetParts(routine, planArg, targets) {
 
 // ---------- 운동 볼륨·연속 운동주 ----------
 // 볼륨 = 완료 세트의 무게(kg) × 횟수 합계. 맨몸(무게 없음)은 0으로 센다.
-// 날짜별은 최근 14일, 월별은 최근 12개월, 분기별은 최근 8분기를 0인 구간까지
-// 포함해 보여준다 (빈 구간을 빼면 추이가 왜곡된다).
+// 기간 표기는 전 화면 공통(하루·한달·6개월·1년): 하루는 오늘 종목별,
+// 한달은 최근 30일 일별, 6개월·1년은 월별 막대다. 빈 구간도 0으로 포함한다.
 const utcDate = (dateIso) => new Date(dateIso + "T00:00:00Z");
 const isoUtc = (d) => d.toISOString().slice(0, 10);
 const mondayKeyOf = (dateIso) => {
@@ -335,51 +335,50 @@ const mondayKeyOf = (dateIso) => {
   return isoUtc(d);
 };
 export const WORKOUT_VOLUME_MODES = [
-  { id: "day", label: "날짜별" }, { id: "month", label: "월별" },
-  { id: "quarter", label: "분기별" },
+  { id: "day", label: "하루" }, { id: "month", label: "한달" },
+  { id: "half", label: "6개월" }, { id: "year", label: "1년" },
 ];
-export function workoutVolumeSeries(logRows, mode = "day", asOfDate = todayIso()) {
+export function workoutVolumeSeries(logRows, mode = "month", asOfDate = todayIso()) {
   const done = (logRows || []).filter((l) => l.done && l.date <= asOfDate);
   const buckets = [];
   const byKey = new Map();
   const addBucket = (key, label, tipLabel) => {
     const b = { key, label, tipLabel, value: 0, sets: 0, days: new Set() };
     buckets.push(b); byKey.set(key, b);
+    return b;
   };
   const asOf = utcDate(asOfDate);
-  if (mode === "month") {
-    for (let i = 11; i >= 0; i--) {
+  if (mode === "half" || mode === "year") {
+    const months = mode === "half" ? 6 : 12;
+    for (let i = months - 1; i >= 0; i--) {
       const d = new Date(Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth() - i, 1));
       const key = isoUtc(d).slice(0, 7);
       addBucket(key, `${String(d.getUTCFullYear()).slice(2)}.${d.getUTCMonth() + 1}`,
         `${d.getUTCFullYear()}년 ${d.getUTCMonth() + 1}월`);
     }
-  } else if (mode === "quarter") {
-    const startQ = Math.floor(asOf.getUTCMonth() / 3);
-    for (let i = 7; i >= 0; i--) {
-      const d = new Date(Date.UTC(asOf.getUTCFullYear(), (startQ - i) * 3, 1));
-      const q = Math.floor(d.getUTCMonth() / 3) + 1;
-      addBucket(`${d.getUTCFullYear()}-Q${q}`,
-        `${String(d.getUTCFullYear()).slice(2)}Q${q}`, `${d.getUTCFullYear()}년 ${q}분기`);
-    }
-  } else {
-    for (let i = 13; i >= 0; i--) {
+  } else if (mode === "month") {
+    for (let i = 29; i >= 0; i--) {
       const d = new Date(asOf); d.setUTCDate(d.getUTCDate() - i);
       const key = isoUtc(d);
       addBucket(key, `${d.getUTCMonth() + 1}/${d.getUTCDate()}`,
         `${d.getUTCFullYear()}년 ${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일`);
     }
   }
-  const keyOf = (date) => mode === "month" ? date.slice(0, 7)
-    : mode === "quarter"
-      ? `${date.slice(0, 4)}-Q${Math.floor((Number(date.slice(5, 7)) - 1) / 3) + 1}`
-      : date;
+  const keyOf = (l) => mode === "day" ? (l.exercise || "종목")
+    : mode === "month" ? l.date : l.date.slice(0, 7);
   for (const l of done) {
-    const b = byKey.get(keyOf(l.date));
-    if (!b) continue;
+    if (mode === "day" && l.date !== asOfDate) continue;
+    const key = keyOf(l);
+    let b = byKey.get(key);
+    if (!b) {
+      if (mode !== "day") continue;
+      const name = String(key);
+      b = addBucket(key, name.length > 7 ? name.slice(0, 6) + "…" : name, name);
+    }
     b.value += (Number(l.weight) || 0) * (Number(l.reps) || 0);
     b.sets += 1; b.days.add(l.date);
   }
+  if (mode === "day" && !buckets.length) addBucket(asOfDate, "오늘", "오늘");
   return buckets.map(({ days, ...b }) => ({ ...b, value: Math.round(b.value), days: days.size }));
 }
 // 연속 운동주: 월~일 한 주에 완료 세트가 1개라도 있으면 운동한 주로 센다.
@@ -421,7 +420,7 @@ let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {} };
 let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육, %], ...])
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
-let historyLogs = null; let catalogQuery = ""; let volumeMode = "day";
+let historyLogs = null; let catalogQuery = ""; let volumeMode = "month";
 export const WORKOUT_TABS = [
   { id: "home", label: "홈" }, { id: "exercises", label: "종목" },
   { id: "history", label: "기록" }, { id: "routine", label: "루틴" },
@@ -629,12 +628,13 @@ function fatigueHtml() {
   </div>`;
 }
 
-// 홈 최상단 2열: 운동 볼륨 그래프(날짜·월·분기) + 연속 운동주
+// 홈 최상단 2열: 운동 볼륨 그래프(하루·한달·6개월·1년) + 연속 운동주
 function overviewHtml() {
   const series = workoutVolumeSeries(logs, volumeMode, todayIso());
   const total = series.reduce((sum, d) => sum + d.value, 0);
-  const rangeLabel = volumeMode === "month" ? "최근 12개월"
-    : volumeMode === "quarter" ? "최근 8분기" : "최근 14일";
+  const rangeLabel = volumeMode === "day" ? "오늘 종목별"
+    : volumeMode === "half" ? "최근 6개월"
+    : volumeMode === "year" ? "최근 1년" : "최근 한달";
   const streak = workoutStreakWeeks(logs, todayIso());
   const fmtKg = (v) => `${Math.round(v).toLocaleString("ko-KR")}kg`;
   const streakSub = !streak.lastDate
@@ -910,7 +910,9 @@ function draw(el, monday) {
       return `<div class="card workout-ex-card"><div class="workout-ex-head">
           <div class="workout-ex-main">
             <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}${exercise.replacedFrom ? ` <span class="workout-custom-badge">교체 · 원래 ${esc(exercise.replacedFrom)}</span>` : ""}</h3>
-            <p class="card-desc">${sets}세트 × ${esc(target)}회${muscles.length ? ` · 자극 ${esc(muscleText(muscles))}` : ""}${prev ? ` · ${esc(prev)}` : ""}</p>
+            <p class="workout-ex-target">${sets}세트 × ${esc(target)}회</p>
+            ${muscles.length ? `<p class="workout-ex-meta">자극 ${esc(muscleText(muscles))}</p>` : ""}
+            ${prev ? `<p class="workout-ex-meta workout-ex-prev">${esc(prev)}</p>` : ""}
           </div>
           <span class="workout-ex-actions"><span class="workout-ex-count">${doneCount}/${sets}</span>
           <span class="workout-set-stepper" role="group" aria-label="${esc(name)} 세트 수 조정">

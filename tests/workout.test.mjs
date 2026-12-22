@@ -347,7 +347,7 @@ check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽�
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
 check("루틴 탭 추가·자동 저장 안내", workoutTabSrc.includes("data-workout-routine-add")
   && workoutTabSrc.includes("현재 루틴에 즉시 자동 저장됩니다"));
-// 볼륨 그래프: 날짜 14일·월 12개월·분기 8분기, 완료 세트 무게×횟수만 합산
+// 볼륨 그래프: 하루 오늘 종목별·한달 30일 일별·6개월/1년 월별, 완료 세트 무게×횟수만 합산
 const volumeLogs = [
   { date: "2026-12-22", exercise: "바벨 벤치프레스", set_no: 1, weight: 60, reps: 8, done: 1 },
   { date: "2026-12-22", exercise: "풀업", set_no: 1, weight: null, reps: 10, done: 1 },
@@ -357,14 +357,18 @@ const volumeLogs = [
 ];
 const volDay = workoutVolumeSeries(volumeLogs, "day", "2026-12-22");
 const volMonth = workoutVolumeSeries(volumeLogs, "month", "2026-12-22");
-const volQuarter = workoutVolumeSeries(volumeLogs, "quarter", "2026-12-22");
-check("볼륨 날짜별 14일·맨몸 0·미완료 제외", volDay.length === 14
-  && volDay.at(-1).value === 480 && volDay.at(-1).sets === 2 && volDay.at(-2).value === 400
-  && volDay[0].value === 0);
-check("볼륨 월별 12개월·분기별 8분기", volMonth.length === 12 && volQuarter.length === 8
-  && volMonth.at(-1).value === 880 && volMonth.at(-2).value === 500
-  && volQuarter.at(-1).value === 1380
-  && WORKOUT_VOLUME_MODES.map((m) => m.label).join("/") === "날짜별/월별/분기별");
+const volHalf = workoutVolumeSeries(volumeLogs, "half", "2026-12-22");
+const volYear = workoutVolumeSeries(volumeLogs, "year", "2026-12-22");
+check("볼륨 하루 오늘 종목별·맨몸 0·미완료 제외", volDay.length === 2
+  && volDay[0].value === 480 && volDay[0].sets === 1 && volDay[1].value === 0
+  && workoutVolumeSeries([], "day", "2026-12-22").length === 1);
+check("볼륨 한달 30일·6개월·1년 월별", volMonth.length === 30 && volHalf.length === 6
+  && volYear.length === 12
+  && volMonth.at(-1).value === 480 && volMonth.at(-2).value === 400
+  && volMonth.find((d) => d.key === "2026-11-30").value === 500
+  && volHalf.at(-1).value === 880 && volHalf.at(-2).value === 500
+  && volYear.at(-1).value === 880
+  && WORKOUT_VOLUME_MODES.map((m) => m.label).join("/") === "하루/한달/6개월/1년");
 // 연속 운동주: 월~일 기준, 이번 주 미기록이면 지난주까지 유지
 const streakLogs = ["2026-11-30", "2026-12-07", "2026-12-14", "2026-12-15"]
   .map((date) => ({ date, exercise: "x", set_no: 1, weight: 10, reps: 10, done: 1 }));

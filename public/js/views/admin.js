@@ -1159,7 +1159,7 @@ export async function renderAdmin() {
   const reqRanges = {
     day: { label: "하루", items: hourly, desc: "오늘 시간대별 · KST 기준" },
     "14d": { label: "14일", items: daily, desc: "최근 14일 일별" },
-    "30d": { label: "1달", items: daily30, desc: "최근 30일 일별" },
+    "30d": { label: "한달", items: daily30, desc: "최근 한달 일별" },
   };
   let reqRange = "14d";
   const errDetail = r.errors_detail || [];
@@ -1428,7 +1428,7 @@ export async function renderAdmin() {
         <div class="seg" id="req-range" role="tablist" aria-label="요청 추이 범위">
           <button type="button" data-range="day">하루</button>
           <button type="button" data-range="14d" class="active">14일</button>
-          <button type="button" data-range="30d">1달</button>
+          <button type="button" data-range="30d">한달</button>
         </div>
       </div>
       <div id="req-chart"></div>

@@ -221,7 +221,7 @@ export async function renderAssets() {
     const trendPts = filterTrend(data.history, data.today, trendMonths);
     const change = trendChange(trendPts);
     const trendLabel = trendMonths === 0 ? "어제 대비"
-      : trendMonths === 1 ? "최근 1달" : `최근 ${trendMonths}개월`;
+      : trendMonths === 1 ? "최근 한달" : trendMonths === 12 ? "최근 1년" : `최근 ${trendMonths}개월`;
     const changeHtml = change
       ? `<span class="${cls(change.amount)}" style="font-weight:700">${change.amount >= 0 ? "+" : "−"}${won(Math.abs(change.amount))} (${change.amount >= 0 ? "+" : "−"}${pct(Math.abs(change.rate), 1)})</span>
          <span class="muted">· ${trendLabel} (${esc(change.from)}부터)</span>`
@@ -238,7 +238,7 @@ export async function renderAssets() {
           <div class="stat-sub">주식 ${wonShort(data.stock.total_eval_krw)}원 · 현금성 ${wonShort(data.totals.cash)}원</div>
         </div>
         <div class="seg" id="trend-range-seg">
-          ${[[0, "1일"], [1, "1달"], [6, "6개월"], [12, "1년"]].map(([m, label]) =>
+          ${[[0, "하루"], [1, "한달"], [6, "6개월"], [12, "1년"]].map(([m, label]) =>
             `<button type="button" data-months="${m}" class="${trendMonths === m ? "active" : ""}">${label}</button>`).join("")}
         </div>
       </div>
