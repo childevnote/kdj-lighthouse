@@ -41,9 +41,56 @@ let expenseMonth = null;
 let expenseQuery = "";
 let expensePage = null; // null이면 URL에서 읽음
 let pendingExpenseId = null; // 전역 검색에서 넘어온 지출 건 (해당 월·페이지로 이동해 강조)
+let expenseScrollAnchor = null; // 수정 중 행의 화면 위치 (낙관적 렌더·서버 재조회 렌더에서 복원)
+
+// 모달 스크롤 잠금 중에는 window.scrollY가 아니라 body top에 원래 위치가 들어 있다.
+function effectiveScrollY() {
+  if (document.body.classList.contains("scroll-locked")) {
+    const y = parseFloat(document.body.style.top);
+    if (Number.isFinite(y)) return Math.max(0, -y);
+  }
+  return window.scrollY || 0;
+}
+
+function captureExpenseScrollAnchor(item, row) {
+  if (!item) return null;
+  return {
+    id: item.id,
+    followRow: !!row,
+    top: row ? row.getBoundingClientRect().top : null,
+    scrollY: effectiveScrollY(),
+  };
+}
+
+function restoreExpenseScrollAnchor(anchor, root) {
+  if (!anchor || expenseScrollAnchor !== anchor) return;
+  const row = anchor.followRow
+    ? root.querySelector(`[data-expense="${anchor.id}"]`) : null;
+  let targetY = anchor.scrollY;
+  if (row && anchor.top != null) {
+    targetY = effectiveScrollY() + row.getBoundingClientRect().top - anchor.top;
+  }
+  targetY = Math.max(0, targetY);
+  anchor.scrollY = targetY;
+  if (document.body.classList.contains("scroll-locked")) {
+    // 모달이 닫힐 때 스크롤 잠금 해제가 이 위치로 복원한다.
+    document.body.style.top = `-${targetY}px`;
+  } else {
+    window.scrollTo(0, targetY);
+  }
+}
+
+async function renderExpensesAndSettleAnchor(anchor) {
+  try {
+    await renderExpenses();
+  } finally {
+    if (expenseScrollAnchor === anchor) expenseScrollAnchor = null;
+  }
+}
 
 // 전역 검색 지출 결과 클릭: 지출 화면 해당 건으로 이동
 export async function openExpenseById(id) {
+  expenseScrollAnchor = null;
   pendingExpenseId = Number(id);
   if (getCurrentView() !== "expenses") await showView("expenses");
   else await renderExpenses();
@@ -51,6 +98,10 @@ export async function openExpenseById(id) {
 
 export async function renderExpenses() {
   const el = $("#view-expenses");
+  const scrollAnchor = expenseScrollAnchor;
+  // 스켈레톤으로 본문이 짧아지는 동안 문서 높이가 줄면 브라우저가
+  // 스크롤 위치를 최대값으로 잘라내므로, 수정 중에는 기존 높이를 유지한다.
+  if (scrollAnchor && el.offsetHeight) el.style.minHeight = `${el.offsetHeight}px`;
   // 고정 제목·필터는 유지하고 값 영역만 스켈레톤으로 되돌린다 (검색 포커스 보존)
   const filters = el.querySelector(":scope > .filters");
   if (filters && el.querySelector(":scope > .page-head")) {
@@ -61,7 +112,11 @@ export async function renderExpenses() {
   } else {
     el.innerHTML = viewShellHtml("expenses");
   }
-  const [all, settings] = await Promise.all([loadExpenses(), loadSettings()]);
+  const [all, settings] = await Promise.all([loadExpenses(), loadSettings()])
+    .catch((err) => {
+      if (scrollAnchor) el.style.minHeight = "";
+      throw err;
+    });
   // 월 예산 정본은 D1 settings.month_budget (지출 화면에서 수정, 변경 기록에 남음)
   const budgetSetting = Number(settings.month_budget);
   const monthBudget = Number.isFinite(budgetSetting) && budgetSetting > 0 ? budgetSetting : null;
@@ -274,6 +329,15 @@ export async function renderExpenses() {
       $("#exp-count", el).textContent = "행 클릭해서 수정";
     }
     $("#exp-table-title", el).textContent = title;
+    const anchor = expenseScrollAnchor;
+    if (anchor?.followRow && anchor.id != null) {
+      const idx = list.findIndex((e) => e.id === anchor.id);
+      if (idx >= 0) {
+        // 결제일시 수정으로 순서·페이지가 바뀌어도 수정한 행이 있는 페이지를 연다.
+        expensePage = Math.floor(idx / PAGE_SIZE) + 1;
+        setPageUrl(expensePage);
+      }
+    }
     expensePage = clampPage(expensePage, list.length);
     const shown = pageSlice(list, expensePage);
     const tableBox = $("#exp-table", el);
@@ -285,6 +349,7 @@ export async function renderExpenses() {
         || '<tr><td colspan="10" class="empty">내역이 없습니다</td></tr>'}</tbody>
     </table></div>${pagerHtml(expensePage, list.length)}`;
     bindPager(tableBox, (p) => {
+      expenseScrollAnchor = null;
       expensePage = clampPage(p, list.length);
       setPageUrl(expensePage);
       paintExpTable(true);
@@ -293,7 +358,7 @@ export async function renderExpenses() {
     $$("[data-expense]", tableBox).forEach((row) =>
       row.addEventListener("click", () => {
         const item = byId.get(Number(row.dataset.expense));
-        if (item) openExpenseEditor(item);
+        if (item) openExpenseEditor(item, row);
       }));
   };
   paintExpTable();
@@ -305,10 +370,16 @@ export async function renderExpenses() {
       row.scrollIntoView({ behavior: "smooth", block: "center" });
     }
   }
+  if (scrollAnchor) {
+    el.style.minHeight = "";
+    restoreExpenseScrollAnchor(scrollAnchor, el);
+  }
   bindSearchInput($("#exp-q", el), (q) => {
+    expenseScrollAnchor = null;
     expenseQuery = q; expensePage = 1; setPageUrl(1); paintExpTable();
   });
   $("#exp-month", el).addEventListener("change", (e) => {
+    expenseScrollAnchor = null;
     expenseMonth = e.target.value; expensePage = 1; setPageUrl(1); renderExpenses();
   });
   $("#exp-add", el).addEventListener("click", () => openExpenseEditor(null));
@@ -335,7 +406,8 @@ export async function renderExpenses() {
   });
 }
 
-function openExpenseEditor(e) {
+function openExpenseEditor(e, anchorRow = null) {
+  const scrollAnchor = captureExpenseScrollAnchor(e, anchorRow);
   const isNew = !e;
   const now = new Date();
   const localNow = `${iso(now)}T${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
@@ -380,6 +452,7 @@ function openExpenseEditor(e) {
       if (!body.name) throw new Error("이름을 입력해주세요.");
       const all = await loadExpenses();
       if (body.paid_at) expenseMonth = body.paid_at.slice(0, 7);
+      expenseScrollAnchor = isNew ? null : scrollAnchor;
       if (isNew) {
         const temp = { id: -Date.now(), notion_url: null, source: "수동입력", ...body };
         all.push(temp);
@@ -402,12 +475,12 @@ function openExpenseEditor(e) {
         Object.assign(target, body);
         renderExpenses();
         apiWrite(`/api/expenses/${e.id}`, "PUT",
-          { ...body, ...(e.version != null ? { expected_version: e.version } : {}) }, { silent: true }).then(() => {
+          { ...body, ...(e.version != null ? { expected_version: e.version } : {}) }, { silent: true }).then(async () => {
           invalidateExpenses();
-          renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회
-        }).catch((err) => {
+          await renderExpensesAndSettleAnchor(scrollAnchor); // 서버 값으로 목록·통계 즉시 재조회
+        }, async (err) => {
           Object.assign(target, prev);
-          renderExpenses();
+          await renderExpensesAndSettleAnchor(scrollAnchor);
           showAlert("지출 저장 실패: " + friendlyErrorMessage(err));
         });
       }
@@ -416,13 +489,14 @@ function openExpenseEditor(e) {
       const all = await loadExpenses();
       const idx = all.findIndex((x) => x.id === e.id);
       const removed = idx >= 0 ? all.splice(idx, 1)[0] : e;
+      expenseScrollAnchor = scrollAnchor;
       renderExpenses();
-      apiWrite(`/api/expenses/${e.id}`, "DELETE", null, { silent: true }).then(() => {
+      apiWrite(`/api/expenses/${e.id}`, "DELETE", null, { silent: true }).then(async () => {
         invalidateExpenses();
-        renderExpenses();
-      }).catch((err) => {
+        await renderExpensesAndSettleAnchor(scrollAnchor);
+      }, async (err) => {
         if (idx >= 0) all.splice(idx, 0, removed);
-        renderExpenses();
+        await renderExpensesAndSettleAnchor(scrollAnchor);
         showAlert("지출 삭제 실패: " + friendlyErrorMessage(err));
       });
     },
