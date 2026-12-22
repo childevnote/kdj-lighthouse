@@ -1908,8 +1908,12 @@ function bind(el, monday) {
           const items = results.querySelectorAll(".workout-catalog-item");
           if (items.length <= 3) return;
           const measure = () => Math.ceil(items[2].offsetTop + items[2].offsetHeight - items[0].offsetTop);
-          results.style.maxHeight = `${measure()}px`;
-          results.style.maxHeight = `${measure()}px`;
+          // 모바일(키보드 포함)에서는 결과 상자가 모달 하단 버튼·아래 입력칸을
+          // 덮지 않게 화면 높이의 일부로 제한하고, 나머지는 상자 안에서 스크롤한다
+          const cap = window.innerWidth <= 768
+            ? Math.max(160, Math.floor(window.innerHeight * 0.32)) : Infinity;
+          results.style.maxHeight = `${Math.min(measure(), cap)}px`;
+          results.style.maxHeight = `${Math.min(measure(), cap)}px`;
         };
         const renderResults = () => {
           const q = search.value.trim().toLowerCase();

@@ -640,9 +640,13 @@ check("운동 탭 전환 즉시 스켈레톤",
     && pickerSlice.includes("resetResultBox")
     && pickerSlice.includes("if (items.length <= 3) return;")
     && pickerSlice.includes("items[2].offsetTop + items[2].offsetHeight - items[0].offsetTop")
-    && styleCss.includes(".workout-catalog-results { position: relative; display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }")
+    && styleCss.includes(".workout-catalog-results { position: relative; display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; min-width: 0; }")
     && styleCss.includes(".workout-catalog-results:empty { margin-bottom: 0; }")
-    && styleCss.includes(".workout-catalog-item { display: flex; flex: none;"));
+    && styleCss.includes(".workout-catalog-item { display: flex; flex: none;")
+    && pickerSlice.includes("window.innerHeight * 0.32")
+    && styleCss.includes(".workout-catalog-item > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }")
+    && styleCss.includes(".modal-actions { position: sticky; bottom: 0; z-index: 6;")
+    && styleCss.includes("#gm-body { overflow-y: auto; min-height: 0;"));
 }
 
 finish();
