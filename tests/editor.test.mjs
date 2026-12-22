@@ -1,7 +1,8 @@
 // 블록 편집기 파싱/왕복 + 슬래시 명령 필터 검증
 // 실행: node tests/editor.test.mjs
-import { parseBlocks, joinBlocks, filterSlashCommands, SLASH_COMMANDS } from "../public/js/editor.js";
-import { renderMarkdown, nextMarker, parseTableMeta } from "../public/js/markdown.js";
+import { readFileSync } from "node:fs";
+import { parseBlocks, joinBlocks, filterSlashCommands, SLASH_COMMANDS, createBlockEditor } from "../public/js/editor.js";
+import { renderMarkdown, mdInline, nextMarker, parseTableMeta } from "../public/js/markdown.js";
 import { embedSrc, blockAnchorId } from "../public/js/rich.js";
 import { createChecker } from "./helpers/test_env.mjs";
 
@@ -186,5 +187,95 @@ check("임베드 스포티파이", embedSrc("https://open.spotify.com/track/abc"
 check("임의 URL 임베드 차단", embedSrc("https://evil.example/embed") === null
   && renderMarkdown("https://evil.example/embed").includes("md-bookmark"));
 check("URL 문단 임베드", renderMarkdown("https://open.spotify.com/track/abc").includes("open.spotify.com/embed/track/abc"));
+
+// 인라인 코드 스팬 보호: 태그·수식·마크다운 기호가 코드 안에서 손상되지 않아야 함
+check("인라인 코드 안 HTML 태그 보존",
+  mdInline("`<div>hello</div>`") === "<code>&lt;div&gt;hello&lt;/div&gt;</code>",
+  mdInline("`<div>hello</div>`"));
+check("인라인 코드 안 $ 변수 수식 오인 방지",
+  mdInline("`echo $HOME and $USER`") === "<code>echo $HOME and $USER</code>",
+  mdInline("`echo $HOME and $USER`"));
+check("인라인 코드 안 강조·취소선·링크 보존",
+  mdInline("`a * b * c` `**bold**` `__init__` `~~del~~` `[a](https://x.test)`")
+    === "<code>a * b * c</code> <code>**bold**</code> <code>__init__</code> <code>~~del~~</code> <code>[a](https://x.test)</code>",
+  mdInline("`a * b * c` `**bold**` `__init__` `~~del~~` `[a](https://x.test)`"));
+check("인라인 코드 안 span 태그 리터럴 보존",
+  mdInline('`<span style="color:#ff0000">hi</span>`')
+    === "<code>&lt;span style=&quot;color:#ff0000&quot;&gt;hi&lt;/span&gt;</code>",
+  mdInline('`<span style="color:#ff0000">hi</span>`'));
+check("색상 span으로 감싼 인라인 코드 유지",
+  mdInline('<span style="color:#d44c47">`foo`</span>')
+    === '<span style="color:#d44c47"><code>foo</code></span>',
+  mdInline('<span style="color:#d44c47">`foo`</span>'));
+check("HTML <code> 태그 안 수식 오인 방지",
+  mdInline("<code>$a+$b</code>") === "<code>$a+$b</code>",
+  mdInline("<code>$a+$b</code>"));
+check("코드 밖 마크다운·수식은 정상 동작",
+  mdInline("`<div>` **굵게** $a+b$")
+    === '<code>&lt;div&gt;</code> <strong>굵게</strong> <span class="md-math-inline" data-tex="a+b">a+b</span>',
+  mdInline("`<div>` **굵게** $a+b$"));
+
+// 편집기 전역 리스너 누수 방지: createBlockEditor의 모든 document/window 리스너가 destroy()로 일괄 해제
+{
+  const activeGlobal = new Set();
+  const makeTarget = (name) => ({
+    addEventListener(type, fn, opts) {
+      const entry = { name, type, fn };
+      activeGlobal.add(entry);
+      const sig = typeof opts === "object" ? opts?.signal : null;
+      if (sig) {
+        if (sig.aborted) activeGlobal.delete(entry);
+        else sig.addEventListener("abort", () => activeGlobal.delete(entry), { once: true });
+      }
+    },
+    removeEventListener(type, fn) {
+      for (const e of activeGlobal) if (e.name === name && e.type === type && e.fn === fn) activeGlobal.delete(e);
+    },
+  });
+  const makeEl = () => {
+    const el = {
+      dataset: {}, style: {}, isConnected: true, innerHTML: "", children: [],
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      addEventListener() {}, removeEventListener() {},
+      querySelector(sel) { return sel.includes("blk-") ? makeEl() : null; },
+      querySelectorAll() { return []; },
+      appendChild() {}, remove() {}, setAttribute() {}, contains() { return false; },
+    };
+    return el;
+  };
+  const prevWin = globalThis.window, prevDoc = globalThis.document;
+  globalThis.window = {
+    ...makeTarget("window"),
+    matchMedia: () => ({ matches: false }),
+    getSelection: () => null,
+    requestAnimationFrame: () => 0,
+  };
+  globalThis.document = {
+    ...makeTarget("document"),
+    body: makeEl(),
+    activeElement: null,
+    createElement: () => makeEl(),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  try {
+    const ed1 = createBlockEditor(makeEl(), "첫 번째 노트");
+    const countAfter1 = activeGlobal.size;
+    check("편집기 마운트 시 전역 리스너 등록", countAfter1 >= 15, `count=${countAfter1}`);
+    check("destroy() 메서드 제공", typeof ed1.destroy === "function");
+    ed1.destroy();
+    check("destroy() 호출 후 전역 리스너 0개", activeGlobal.size === 0, `remain=${activeGlobal.size}`);
+    const ed2 = createBlockEditor(makeEl(), "두 번째 노트");
+    ed2.destroy();
+    check("반복 마운트/해제 후에도 전역 리스너 0개", activeGlobal.size === 0, `remain=${activeGlobal.size}`);
+  } finally {
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+  }
+  const notesSrc = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
+  check("notes.js에서 이탈·전환 시 destroyActiveEditor 호출",
+    notesSrc.includes("function destroyActiveEditor()") &&
+    (notesSrc.match(/destroyActiveEditor\(\)/g) || []).length >= 7);
+}
 
 finish();

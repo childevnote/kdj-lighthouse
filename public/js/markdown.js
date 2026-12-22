@@ -17,9 +17,16 @@ export const BG_COLORS = [
 ];
 
 export function mdInline(s) {
+  // 인라인 코드(`...`)는 마크다운·수식·태그 제거에 손상되지 않게 자리표시로 먼저 보호한다
+  const codes = [];
+  const holdCode = (raw) => {
+    codes.push(`<code>${esc(raw)}</code>`);
+    return `\u0004${codes.length - 1}\u0005`;
+  };
+  s = String(s).replace(/`([^`]+)`/g, (m, code) => holdCode(code));
   // 색상 span은 자리표시로 보호했다가 렌더링 후 복원 (그 외 span은 제거)
   const spans = [];
-  s = String(s).replace(/<span\s+style="([^"]*)">/g, (m, style) => {
+  s = s.replace(/<span\s+style="([^"]*)">/g, (m, style) => {
     const color = (style.match(/(?:^|;)\s*color:\s*(#[0-9a-fA-F]{3,8})/) || [])[1];
     const bg = (style.match(/background(?:-color)?:\s*(#[0-9a-fA-F]{3,8})/) || [])[1];
     if (!color && !bg) return "";
@@ -29,7 +36,11 @@ export function mdInline(s) {
     return `\u0001${spans.length - 1}\u0002`;
   }).replace(/<\/span>/g, "\u0003").replace(/\\~/g, "~");
   let t = esc(s);
-  t = t.replace(/`([^`]+)`/g, "<code>$1</code>");
+  // HTML <code>...</code> 태그도 자리표시로 보호 (후속 강조·수식·태그 제거로부터 안전)
+  t = t.replace(/&lt;code&gt;([\s\S]*?)&lt;\/code&gt;/g, (m, inner) => {
+    codes.push(`<code>${inner}</code>`);
+    return `\u0004${codes.length - 1}\u0005`;
+  });
   t = t.replace(
     /!\[([^\]]*)\]\((https?:[^)\s]+|\/api\/files\/\d+)\)/g,
     '<img src="$2" alt="$1" loading="lazy" style="max-width:100%;border-radius:8px">'
@@ -54,7 +65,6 @@ export function mdInline(s) {
   t = t.replace(/&lt;u&gt;(.*?)&lt;\/u&gt;/g, "<u>$1</u>");
   t = t.replace(/&lt;(?:b|strong)&gt;(.*?)&lt;\/(?:b|strong)&gt;/g, "<strong>$1</strong>");
   t = t.replace(/&lt;(?:i|em)&gt;(.*?)&lt;\/(?:i|em)&gt;/g, "<em>$1</em>");
-  t = t.replace(/&lt;code&gt;(.*?)&lt;\/code&gt;/g, "<code>$1</code>");
   t = t.replace(/&lt;br\s*\/?&gt;/g, "<br>");
   t = t.replace(/&lt;date\b[^&]*?start="([^"]+)"[^&]*?\/?&gt;/g,
     (m, d) => `<span class="md-date-mention" data-date="${d}">@${d}</span>`);
@@ -66,7 +76,8 @@ export function mdInline(s) {
   t = t.replace(/\$([^$\n]+)\$/g,
     (m, tex) => `<span class="md-math-inline" data-tex="${tex.replace(/"/g, "&quot;")}">${tex}</span>`);
   t = t.replace(/\u0001(\d+)\u0002/g, (m, i) => spans[Number(i)] || "")
-       .replace(/\u0003/g, "</span>");
+       .replace(/\u0003/g, "</span>")
+       .replace(/\u0004(\d+)\u0005/g, (m, i) => codes[Number(i)] || "");
   return t;
 }
 

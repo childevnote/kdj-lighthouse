@@ -152,4 +152,28 @@ check("타임아웃·입력검증 분류",
 check("에러 그룹 건수순 정렬",
   es.groups.every((g, i) => i === 0 || es.groups[i - 1].count >= g.count));
 
+// 운동 경로·API 텔레메트리 + 메뉴·테이블 누락 방지
+sqlite.exec(`INSERT INTO workout_logs (user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
+  VALUES (1, '2026-12-22', '바벨 벤치프레스', 'db:1', 1, 60, 8, 0, 1, '2026-12-22T01:00:00Z', '2026-12-22T01:00:00Z')`);
+r = await call("GET", "/workout", { auth: true });
+check("로그인 /workout → index.html", r.status === 200 && (await r.text()) === "ASSET:/index.html");
+r = await call("GET", "/api/workouts/plan", { auth: true });
+check("로그인 /api/workouts/plan 200", r.status === 200);
+await call("GET", "/api/workouts/plan", { auth: true });
+r = await call("GET", "/api/admin/stats", { auth: true });
+const d3 = await r.json();
+const g3 = Object.fromEntries(d3.requests.by_group_7d.map((x) => [x.path_group, x.c]));
+const woReq = sqlite.prepare("SELECT path_group, SUM(count) AS c FROM req_stats WHERE path_group IN ('/workout', '/api/workouts') GROUP BY path_group").all();
+check("운동 경로/API 통계 그룹 집계(other 아님)",
+  g3["/workout"] >= 1 && g3["/api/workouts"] >= 2 && woReq.length === 2,
+  JSON.stringify({ g3, woReq }));
+const woMenu = d3.menus.find((m) => m.label === "운동");
+check("운동 메뉴 통계 집계", woMenu?.count === 1 && woMenu.fresh === "2026-12-22", JSON.stringify(woMenu));
+const tableNames = new Set(d3.tables.map((t) => t.name));
+for (const tbl of ["workout_logs", "exercise_muscle_targets", "exercise_target_aliases",
+    "shortcut_tokens", "shortcut_benefit_lines", "api_errors", "news_items", "idempotency_keys"]) {
+  check(`테이블 목록에 ${tbl} 포함`, tableNames.has(tbl) &&
+    typeof d3.tables.find((t) => t.name === tbl)?.rows === "number");
+}
+
 finish();

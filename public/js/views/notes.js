@@ -326,6 +326,11 @@ async function fetchNotePage(kind, st) {
 // ---------- 노트 상세 = 바로 편집 (Notion 방식, 읽기/수정 모드 구분 없음) ----------
 // 입력이 멈추면 디바운스 자동 저장. 저장 안 된 변경이 있을 때만 이탈 경고.
 let activeNoteSaver = null; // { isDirty(), flush() } — beforeunload/라우터 가드용
+let activeEditor = null; // 전역 리스너 누수 방지: 이탈·전환 시 destroy() 호출
+function destroyActiveEditor() {
+  activeEditor?.destroy?.();
+  activeEditor = null;
+}
 let noteUnloadBound = false;
 function bindNoteUnload() {
   if (noteUnloadBound) return;
@@ -339,6 +344,7 @@ function bindNoteUnload() {
 }
 
 async function renderNoteDetail(kind, el, st, token) {
+  destroyActiveEditor();
   const cfg = NOTE_CONFIG[kind];
   let n = null;
   if (st.selectedId) {
@@ -546,10 +552,11 @@ async function renderNoteDetail(kind, el, st, token) {
   // 라우터 이탈 가드: 먼저 자동 저장을 마치고, 실패했을 때만 물어본다
   setLeaveGuard(async () => {
     if (activeNoteSaver !== saver) return true;
-    if (!saver.isDirty()) { activeNoteSaver = null; return true; }
-    if (await flush()) { activeNoteSaver = null; return true; }
+    if (!saver.isDirty()) { activeNoteSaver = null; destroyActiveEditor(); return true; }
+    if (await flush()) { activeNoteSaver = null; destroyActiveEditor(); return true; }
     if (await showConfirm("저장하지 못한 변경이 있습니다. 그래도 나가시겠습니까?", { okLabel: "나가기" })) {
       activeNoteSaver = null;
+      destroyActiveEditor();
       return true;
     }
     return false;
@@ -557,10 +564,12 @@ async function renderNoteDetail(kind, el, st, token) {
   statusEl.addEventListener("click", () => { if (failed) flush(); });
 
   const { createBlockEditor } = await prefetchEditor();
-  if (!el.isConnected) return;
+  if (token !== st.renderSeq || !el.isConnected || activeNoteSaver !== saver) return;
+  destroyActiveEditor();
   editor = createBlockEditor($('[data-role="nt-editor"]', el), n?.body || "",
     { toggleScope: n ? "note-" + n.id : null, onChange: scheduleSave,
       searchNotes: searchNotesForLink, loadSyncBlocks, saveSyncBlock });
+  activeEditor = editor;
   scrollToBlockAnchor(el);
 
   // 제목·날짜·메타 입력도 자동 저장 대상
@@ -595,6 +604,7 @@ async function renderNoteDetail(kind, el, st, token) {
       if (!await showConfirm("저장하지 못한 변경이 있습니다. 그래도 나가시겠습니까?", { okLabel: "나가기" })) return;
     }
     if (activeNoteSaver === saver) activeNoteSaver = null;
+    destroyActiveEditor();
     setLeaveGuard(null);
     // 목록 버튼은 히스토리 이전 항목이 아니라 이 탭의 목록으로 간다.
     // (다른 메뉴를 거쳐 뒤로가기로 이 상세에 돌아온 경우 history.back은
@@ -612,6 +622,7 @@ async function renderNoteDetail(kind, el, st, token) {
     clearTimeout(timer);
     dirty = false;
     if (activeNoteSaver === saver) activeNoteSaver = null;
+    destroyActiveEditor();
     setLeaveGuard(null);
     // 낙관적 삭제: 목록에서 먼저 빼고 바로 이동, 실패하면 되돌린다
     if (st.list) st.list = st.list.filter((x) => x.id !== noteId);
@@ -652,6 +663,7 @@ export async function renderNotes(kind) {
   }
   if ((st.mode === "read" && st.selectedId) || st.mode === "edit")
     return renderNoteDetail(kind, el, st, token);
+  destroyActiveEditor();
   setLeaveGuard(null);
   if (activeNoteSaver && !activeNoteSaver.isDirty()) activeNoteSaver = null;
   if (st.page == null) st.page = pageFromUrl();

@@ -334,6 +334,9 @@ export function createBlockEditor(container, initialBody,
   let dirty = false;
   let slashMenu = null;
   let slashState = null;
+  // 전역(document/window) 리스너 수명 관리 — 노트 이탈/전환 시 destroy()로 일괄 해제
+  const lifecycle = new AbortController();
+  const { signal } = lifecycle;
 
   container.classList.add("block-editor", "md-body");
   container.innerHTML = "";
@@ -419,13 +422,16 @@ export function createBlockEditor(container, initialBody,
   }
   let caretPaintQueued = false;
   function queuePaintCaret() {
-    if (caretPaintQueued) return;
+    if (caretPaintQueued || signal.aborted || !container.isConnected) return;
     caretPaintQueued = true;
-    requestAnimationFrame(() => { caretPaintQueued = false; paintCustomCaret(); });
+    requestAnimationFrame(() => {
+      caretPaintQueued = false;
+      if (!signal.aborted && container.isConnected) paintCustomCaret();
+    });
   }
   document.addEventListener("selectionchange", () => {
     if (container.isConnected) queuePaintCaret();
-  });
+  }, { signal });
   container.addEventListener("focusin", queuePaintCaret);
   container.addEventListener("focusout", () => setTimeout(queuePaintCaret, 0));
   container.addEventListener("input", queuePaintCaret);
@@ -439,8 +445,8 @@ export function createBlockEditor(container, initialBody,
     container.classList.remove("blk-composing");
     queuePaintCaret();
   });
-  window.addEventListener("resize", queuePaintCaret);
-  window.addEventListener("scroll", queuePaintCaret, { passive: true, capture: true });
+  window.addEventListener("resize", queuePaintCaret, { signal });
+  window.addEventListener("scroll", queuePaintCaret, { passive: true, capture: true, signal });
   let activeEditable = null;
   let programmaticSelectUntil = 0;
   function deactivateEditable(ed = activeEditable) {
@@ -540,7 +546,7 @@ export function createBlockEditor(container, initialBody,
     if (!container.isConnected || !coarsePointer() || !touchGuard) return;
     if (activeEditable) { window.getSelection()?.removeAllRanges(); deactivateEditable(); }
     if (activeBlk) setActiveBlk(null);
-  }, { passive: true });
+  }, { passive: true, signal });
   // 선택 시작 자체를 막는다 (입력칸 제외). 탭 커서는 위 pointerup이 직접 놓는다.
   container.addEventListener("selectstart", (e) => {
     if (coarsePointer() && !e.target.closest?.("input, textarea")) e.preventDefault();
@@ -555,7 +561,7 @@ export function createBlockEditor(container, initialBody,
     if (!sel || sel.isCollapsed || !sel.anchorNode) return;
     if (Date.now() < programmaticSelectUntil) return;
     if (container.contains(sel.anchorNode)) sel.collapse(sel.anchorNode, sel.anchorOffset);
-  });
+  }, { signal });
 
   // PC 다중 블록 텍스트 선택: 블록마다 contenteditable이 따로라 브라우저
   // 네이티브 선택은 시작한 블록(편집 호스트) 안에 갇힌다. 마우스 드래그가
@@ -681,11 +687,14 @@ export function createBlockEditor(container, initialBody,
     ).join("");
   }
   function queuePaintSel() {
-    if (selPaintQueued) return;
+    if (selPaintQueued || signal.aborted || !container.isConnected) return;
     selPaintQueued = true;
-    requestAnimationFrame(() => { selPaintQueued = false; paintSelOverlay(); });
+    requestAnimationFrame(() => {
+      selPaintQueued = false;
+      if (!signal.aborted && container.isConnected) paintSelOverlay();
+    });
   }
-  window.addEventListener("resize", () => { if (multiSelectMode) queuePaintSel(); });
+  window.addEventListener("resize", () => { if (multiSelectMode) queuePaintSel(); }, { signal });
   function enterMultiSelect() {
     if (multiSelectMode || coarsePointer()) return;
     multiSelectMode = true;
@@ -753,7 +762,7 @@ export function createBlockEditor(container, initialBody,
       d.flipped = true;
       enterMultiSelect(); // 이후 확장은 네이티브 드래그가 이어간다
     }
-  }, { passive: true });
+  }, { passive: true, signal });
   const endMouseDrag = () => {
     const wasFlipped = mouseDrag?.flipped;
     mouseDrag = null;
@@ -765,8 +774,8 @@ export function createBlockEditor(container, initialBody,
           || !container.contains(sel.anchorNode))) exitMultiSelect();
     }, 0);
   };
-  document.addEventListener("pointerup", endMouseDrag, { passive: true });
-  document.addEventListener("pointercancel", endMouseDrag, { passive: true });
+  document.addEventListener("pointerup", endMouseDrag, { passive: true, signal });
+  document.addEventListener("pointercancel", endMouseDrag, { passive: true, signal });
   // 편집기 밖 클릭 시 선택 해제 + 읽기 전용 해제. 빈 여백·버튼 클릭은
   // 브라우저가 선택을 접지 않을 수 있어 명시적으로 지운다.
   // (바깥 여백 드래그로 새 선택을 시작하는 경우에도 옛 선택은 먼저 지워진다)
@@ -775,7 +784,7 @@ export function createBlockEditor(container, initialBody,
       window.getSelection()?.removeAllRanges();
       exitMultiSelect();
     }
-  }, { passive: true });
+  }, { passive: true, signal });
   // 화살표 등으로 선택이 접히면 편집 가능으로 복귀
   document.addEventListener("selectionchange", () => {
     if (!multiSelectMode) return;
@@ -783,7 +792,7 @@ export function createBlockEditor(container, initialBody,
     if (mouseDrag) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !container.contains(sel.anchorNode)) exitMultiSelect();
-  });
+  }, { signal });
   // 편집기 바깥 여백(본문 카드 좌우·상하 등 main 안 빈 공간)에서 드래그를
   // 시작해 글들로 끌고 들어와도 선택이 시작되게 한다. 네이티브 선택은
   // 편집기 밖에서 시작하면 본문으로 이어지지 않으므로, 시작점을 편집기
@@ -869,10 +878,11 @@ export function createBlockEditor(container, initialBody,
       stopScroll();
       if (started) endMouseDrag();
     };
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-    document.addEventListener("pointercancel", onUp);
-  });
+    document.addEventListener("pointermove", onMove, { signal });
+    document.addEventListener("pointerup", onUp, { signal });
+    document.addEventListener("pointercancel", onUp, { signal });
+    signal.addEventListener("abort", stopScroll, { once: true });
+  }, { signal });
   // 다중 블록 선택 복사: 선택 범위 전체를 평문으로 보장한다.
   // 읽기 전용 전환으로 포커스가 body로 빠져 copy 이벤트가 컨테이너를
   // 거치지 않으므로 문서에서 받는다.
@@ -884,7 +894,7 @@ export function createBlockEditor(container, initialBody,
     if (!text) return;
     e.clipboardData?.setData("text/plain", text);
     e.preventDefault();
-  });
+  }, { signal });
   document.addEventListener("keydown", (e) => {
     if (!multiSelectMode || coarsePointer()) return;
     const sel = window.getSelection();
@@ -919,7 +929,7 @@ export function createBlockEditor(container, initialBody,
     } else if (mod && ["b", "i", "u", "x", "v"].includes(e.key.toLowerCase())) {
       e.preventDefault(); // 서식·잘라내기·붙여넣기는 다중 블록 선택에서 불가
     }
-  });
+  }, { signal });
 
   // 실행취소: 본문 스냅샷 스택 (입력은 디바운스)
   const history = [original];
@@ -1208,8 +1218,8 @@ export function createBlockEditor(container, initialBody,
               document.removeEventListener("pointerup", onUp);
               if (grip.dataset.pct) updateImg({ width: grip.dataset.pct + "%" });
             };
-            document.addEventListener("pointermove", onMove);
-            document.addEventListener("pointerup", onUp);
+            document.addEventListener("pointermove", onMove, { signal });
+            document.addEventListener("pointerup", onUp, { signal });
           });
           return el;
         }
@@ -1517,8 +1527,8 @@ export function createBlockEditor(container, initialBody,
             dirty = true;
             notify();
           };
-          document.addEventListener("pointermove", onMove);
-          document.addEventListener("pointerup", onUp);
+          document.addEventListener("pointermove", onMove, { signal });
+          document.addEventListener("pointerup", onUp, { signal });
         });
       });
     } else if (b.tag === "column") {
@@ -2035,8 +2045,8 @@ export function createBlockEditor(container, initialBody,
         renderAll();
         notify();
       };
-      document.addEventListener("pointermove", onMove);
-      document.addEventListener("pointerup", onUp);
+      document.addEventListener("pointermove", onMove, { signal });
+      document.addEventListener("pointerup", onUp, { signal });
     });
   }
 
@@ -2128,9 +2138,12 @@ export function createBlockEditor(container, initialBody,
       closeBlockMenu();
       deleteBlock(b);
     });
-    setTimeout(() => document.addEventListener("click", function off(e) {
-      if (blockMenu && !blockMenu.contains(e.target)) { closeBlockMenu(); document.removeEventListener("click", off); }
-    }), 0);
+    setTimeout(() => {
+      if (signal.aborted) return;
+      document.addEventListener("click", function off(e) {
+        if (blockMenu && !blockMenu.contains(e.target)) { closeBlockMenu(); document.removeEventListener("click", off); }
+      }, { signal });
+    }, 0);
   }
 
   // ---------- 선택 서식 툴바 ----------
@@ -2239,7 +2252,7 @@ export function createBlockEditor(container, initialBody,
     bar.classList.remove("hidden");
     bar.style.left = Math.max(8, rect.left + rect.width / 2 - 110) + "px";
     bar.style.top = (rect.top + window.scrollY - 44) + "px";
-  });
+  }, { signal });
 
   // ---------- 인라인 팝업: @날짜 · [[페이지 · :이모지: ----------
   const EMOJI_DATA = [
@@ -2571,8 +2584,9 @@ export function createBlockEditor(container, initialBody,
         el?.focus();
       }
     };
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointermove", onMove, { signal });
+    document.addEventListener("pointerup", onUp, { signal });
+    signal.addEventListener("abort", () => rectEl?.remove(), { once: true });
   });
 
   // 블록 사이 빈 공간 클릭: 그 자리에 빈 문단을 넣어 바로 입력할 수 있게 한다.
@@ -3107,7 +3121,7 @@ export function createBlockEditor(container, initialBody,
   document.addEventListener("click", (e) => {
     if (slashMenu && !slashMenu.contains(e.target)) closeSlash();
     if (inlineMenu && !inlineMenu.contains(e.target)) closeInline();
-  });
+  }, { signal });
 
   // ---------- 빈 영역 클릭 → 새 블록 (노션 방식) ----------
   container.addEventListener("click", (e) => {
@@ -3162,6 +3176,19 @@ export function createBlockEditor(container, initialBody,
     notify();
   });
 
+  function destroy() {
+    lifecycle.abort();
+    clearTimeout(historyTimer);
+    clearTouchGuard();
+    hideCustomCaret();
+    clearSelOverlay();
+    closeSlash();
+    closeInline();
+    closeBlockMenu();
+    fmtBar?.remove();
+    fmtBar = null;
+  }
+
   renderAll();
-  return { getBody, setBody, isDirty: () => dirty };
+  return { getBody, setBody, isDirty: () => dirty, destroy };
 }

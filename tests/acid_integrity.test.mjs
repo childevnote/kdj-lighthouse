@@ -122,4 +122,28 @@ const brow = sqlite.prepare(
 check("혜택 반영 + version 증가", brow?.card_discount === 180 && brow?.version >= 2,
   JSON.stringify({ r: r.data, brow }));
 
+// 백업 복원 시 session_version 유지 (전 기기 로그아웃 후 복원해도 옛 세션 부활·현재 세션 만료 방지)
+r = await call("POST", "/api/admin/logout-all", {});
+check("전 기기 로그아웃 session_version=2", r.status === 200 && r.data.session_version === 2, JSON.stringify(r.data));
+const _v2Payload = `v1.${Date.now() + 86400000}.2`;
+const _v2Sig = createHmac("sha256", "test-secret").update(_v2Payload).digest("base64url");
+const V2_COOKIE = `kdj_session=${_v2Payload}.${_v2Sig}`;
+r = await call("GET", "/api/ping", null, { cookie: SESSION_COOKIE });
+check("로그아웃 후 옛 v1 세션 401", r.status === 401);
+r = await call("POST", "/api/admin/backup/import", backupText, { cookie: V2_COOKIE });
+check("v2 세션으로 백업 import 성공", r.status === 200 && r.data.ok === true, JSON.stringify(r.data));
+const svRow = sqlite.prepare("SELECT value FROM settings WHERE user_id = 1 AND key = 'session_version'").get();
+check("백업 복원 후 session_version=2 유지", svRow && JSON.parse(svRow.value) === 2, JSON.stringify(svRow));
+r = await call("GET", "/api/ping", null, { cookie: SESSION_COOKIE });
+check("백업 복원 후에도 옛 v1 세션 부활 차단(401)", r.status === 401);
+r = await call("GET", "/api/ping", null, { cookie: V2_COOKIE });
+check("백업 복원 후 현재 v2 세션 유지(200)", r.status === 200);
+// 백업 파일에 session_version=1을 끼워 넣어도 무시되고 2가 유지돼야 함
+const tampered = JSON.parse(backupText);
+tampered.tables.settings = [...(tampered.tables.settings || []), { user_id: 1, key: "session_version", value: "1" }];
+r = await call("POST", "/api/admin/backup/import", JSON.stringify(tampered), { cookie: V2_COOKIE });
+check("변조된 session_version 백업 복원 후에도 2 유지",
+  r.status === 200 && JSON.parse(sqlite.prepare(
+    "SELECT value FROM settings WHERE user_id = 1 AND key = 'session_version'").get()?.value || "0") === 2);
+
 finish();
