@@ -119,6 +119,9 @@ check("D1 사용량 집계", d.quota.d1_rows_read_today_utc > 0
   JSON.stringify(d.quota));
 check("D1 저장공간 추정", d.quota.d1_storage_est_bytes > 0);
 check("리셋 시각 미래", new Date(d.quota.reset_at) > new Date());
+check("Pages 사용량 필드 (동기화 전이면 null)",
+  "pages_builds_used" in d.quota && "pages_files_used" in d.quota
+  && "pages_usage_synced_at" in d.quota);
 check("d1_usage 테이블 행수", d.tables.find((t) => t.name === "d1_usage")?.rows >= 1);
 
 // 에러 기록 + 원인 그룹핑: 404 응답도 api_errors에 남고, 관리 통계가 종류별로 묶어 해석

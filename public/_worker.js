@@ -6070,6 +6070,7 @@ async function adminStats(env, request) {
     newsHealth,
     shortcutHealth,
     skillEvidence,
+    pagesUsageRow,
     ...menuRows
   ] = await Promise.all([
     one(`SELECT
@@ -6133,6 +6134,7 @@ async function adminStats(env, request) {
            (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
            (SELECT MAX(created_at) FROM history WHERE actor = '스킬' AND entity = 'events') AS cs_date`,
         USER_ID, USER_ID, USER_ID, USER_ID),
+    one("SELECT value FROM settings WHERE user_id = ? AND key = 'pages_usage'", USER_ID),
     ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, USER_ID)),
   ]);
 
@@ -6154,8 +6156,16 @@ async function adminStats(env, request) {
 
   const nextReset = new Date();
   nextReset.setUTCHours(24, 0, 0, 0);
+  // Pages 빌드·파일 수는 워커가 직접 셀 수 없어 Muse VM 동기화 스크립트
+  // (scripts/sync_pages_usage.py)가 settings.pages_usage에 실측값을 넣는다.
+  let pagesUsage = null;
+  try { pagesUsage = pagesUsageRow?.value ? JSON.parse(pagesUsageRow.value) : null; } catch { pagesUsage = null; }
+  const utcMonth = new Date().toISOString().slice(0, 7);
   const quota = {
     limits: CF_LIMITS,
+    pages_builds_used: pagesUsage?.month === utcMonth && Number.isFinite(pagesUsage.builds) ? pagesUsage.builds : null,
+    pages_files_used: Number.isFinite(pagesUsage?.files) ? pagesUsage.files : null,
+    pages_usage_synced_at: pagesUsage?.synced_at ?? null,
     reset_at: nextReset.toISOString(), // 다음 UTC 자정 = KST 오전 9시
     workers_requests_today_utc: workersToday?.c ?? 0,
     d1_rows_read_today_utc: d1Today?.rows_read ?? 0,

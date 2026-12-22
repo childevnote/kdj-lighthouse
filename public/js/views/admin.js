@@ -1064,7 +1064,15 @@ export async function renderAdmin() {
         q.d1_storage_bytes != null
           ? "DB당 500MB · 계정 총 5GB · D1 실측 크기"
           : "DB당 500MB · 계정 총 5GB · 본문/파일/변경 기록 바이트 합산 추정")}
-      <p class="muted" style="margin-top:12px">Pages 빌드 월 ${num(lim.pages_builds_month || 500, 0)}회 · 프로젝트당 파일 ${num(lim.pages_files_per_site || 20000, 0)}개 · 파일당 최대 25MiB · 대역폭 무제한 (자체 집계 불가 항목은 한도만 표기). Workers CPU 시간 요청당 ${lim.workers_cpu_ms_per_request || 10}ms.</p>
+      ${q.pages_builds_used != null
+        ? quotaRow("Pages 빌드 (이번 달, UTC)", q.pages_builds_used, lim.pages_builds_month || 500, fmtCount,
+            "배포 1회 = 빌드 1회" + (q.pages_usage_synced_at ? " · " + relTime(q.pages_usage_synced_at) + " 동기화" : ""))
+        : `<div class="quota-row"><div class="quota-head"><span class="quota-name">Pages 빌드 (이번 달, UTC)</span><span class="quota-vals">확인 불가 / ${fmtCount(lim.pages_builds_month || 500)}회</span></div><div class="quota-sub">동기화 기록이 없습니다</div></div>`}
+      ${q.pages_files_used != null
+        ? quotaRow("Pages 파일 수 (프로젝트당)", q.pages_files_used, lim.pages_files_per_site || 20000, fmtCount,
+            "정적 파일 기준 (_worker 제외)")
+        : `<div class="quota-row"><div class="quota-head"><span class="quota-name">Pages 파일 수 (프로젝트당)</span><span class="quota-vals">확인 불가 / ${fmtCount(lim.pages_files_per_site || 20000)}개</span></div><div class="quota-sub">동기화 기록이 없습니다</div></div>`}
+      <p class="muted" style="margin-top:12px">파일당 최대 25MiB · 대역폭 무제한 · Workers CPU 시간 요청당 ${lim.workers_cpu_ms_per_request || 10}ms.</p>
     </div>`
   );
 

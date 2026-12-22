@@ -73,4 +73,9 @@ check("2열 배치: 현황 한도|헬스체크, 보안 에러 원인|에러 추�
   admin.includes('<div class="grid grid-2 stack">${quotaHtml}${healthHtml}</div>') &&
   admin.includes('<div class="grid grid-2 stack">${errorSummaryHtml}${errorTrendHtml}</div>'));
 
+check("한도 카드: Pages 빌드·파일 수 사용량 행 (하단 설명만 아님)",
+  admin.includes('quotaRow("Pages 빌드 (이번 달, UTC)", q.pages_builds_used') &&
+  admin.includes('quotaRow("Pages 파일 수 (프로젝트당)", q.pages_files_used') &&
+  !admin.includes("자체 집계 불가 항목은 한도만 표기"));
+
 finish();
