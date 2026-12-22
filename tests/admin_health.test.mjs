@@ -1,0 +1,36 @@
+// 관리 헬스체크·인프라 구성도·자동 스킬 실행 상태
+import { readFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import worker from "../public/_worker.js";
+import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
+
+const { check, finish } = createChecker();
+const admin = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
+
+const sqlite = createTestDb();
+const env = createEnv(sqlite, {
+  ASSETS: { fetch: async () => new Response("ASSET", { status: 200 }) },
+});
+const payload = `v1.${Date.now() + 30 * 86400000}`;
+const sig = createHmac("sha256", "test-secret").update(payload).digest("base64url");
+const cookie = `kdj_session=${payload}.${sig}`;
+const pending = [];
+const ctx = { waitUntil: (p) => pending.push(p) };
+const res = await worker.fetch(new Request(HOST + "/api/admin/stats", {
+  headers: { cookie },
+}), env, ctx);
+await Promise.all(pending.splice(0));
+const d = await res.json();
+check("admin stats 200", res.status === 200);
+check("health_extra 포함", d.health_extra && "news" in d.health_extra && "shortcut" in d.health_extra
+  && typeof d.health_extra.errors_24h === "number");
+check("스킬 7종 상태", Array.isArray(d.skills) && d.skills.length === 7
+  && d.skills.every((s) => ["ok", "late", "due", "unknown"].includes(s.status)));
+check("조회 전용 vc·wb 확인 불가",
+  d.skills.find((s) => s.id === "vc")?.status === "unknown"
+  && d.skills.find((s) => s.id === "wb")?.status === "unknown");
+check("구성도·헬스·스킬 카드 렌더",
+  admin.includes('"인프라 구성도"') && admin.includes('"자동 스킬 실행 상태"')
+  && admin.includes("${infraHtml}") && admin.includes("${skillsHtml}"));
+check("옛 repo 표기 없음", !admin.includes("kdj-dashboard") && !admin.includes("옛 repo"));
+finish();

@@ -597,7 +597,9 @@ export function skeletonHtml(view) {
         <div class="stack">${skeletonCard(`${skelHead("90px")}<div class="perf-grid">${Array.from({ length: 6 }, () =>
           `<div class="skel-card">${skelLine("45%", 12)}${skelLine("65%", 28, "margin-top:12px")}${skelLine("55%", 12, "margin-top:8px")}<div class="skel skel-bar"></div></div>`).join("")}</div>`)}</div>
         <div class="stack">${skelRowsCard(4)}</div>
-        <div class="grid grid-2 stack">${skelRowsCard(5)}${skelRowsCard(4)}</div>
+        <div class="stack">${skelRowsCard(5)}</div>
+        <div class="grid grid-2 stack">${skelRowsCard(8)}${skelRowsCard(7)}</div>
+        <div class="stack">${skelRowsCard(4)}</div>
         <div class="stack">${skelRowsCard(4)}</div>
         <div class="grid grid-2 stack">${skelRowsCard(6)}${skelChartCard(200)}</div>`;
     case "tx":

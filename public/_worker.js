@@ -5971,6 +5971,44 @@ const ADMIN_MENU_DEFS = [
 
 const TABLE_COUNTS_SQL = "SELECT " + ADMIN_TABLES.map((t) => `(SELECT COUNT(*) FROM ${t}) AS "${t}"`).join(", ");
 
+
+// 자동 스킬 크론 일정 (KST)과 사이트에 남는 실행 근거.
+// 근거가 없는 조회 전용 스킬(vc·wb)은 확인 불가로 표시한다 (지어내지 않음).
+const SKILL_SCHEDULES = [
+  { id: "dq", name: "dq 매일묵상", label: "매일 05:00", days: [0,1,2,3,4,5,6], hour: 5, min: 0, evidence: "qt_date" },
+  { id: "gm", name: "gm 아침브리핑", label: "매일 08:30", days: [0,1,2,3,4,5,6], hour: 8, min: 30, evidence: "briefing_date" },
+  { id: "ts", name: "ts 주식리포트", label: "평일 16:00", days: [1,2,3,4,5], hour: 16, min: 0, evidence: "report_date" },
+  { id: "mo", name: "mo 메일정리", label: "화·목·토·일 19:00", days: [0,2,4,6], hour: 19, min: 0, evidence: "mail_date" },
+  { id: "vc", name: "vc 예산검증", label: "화·금 00:00", days: [2,5], hour: 0, min: 0, evidence: null },
+  { id: "wb", name: "wb 주간예산", label: "월 08:16", days: [1], hour: 8, min: 16, evidence: null },
+  { id: "cs", name: "cs 일정동기화", label: "월·목 14:00 + 즉시 훅", days: [1,4], hour: 14, min: 0, evidence: "cs_date" },
+];
+function lastExpectedRun(skill, k) {
+  for (let back = 0; back < 14; back++) {
+    const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() - back, skill.hour, skill.min));
+    if (!skill.days.includes(d.getUTCDay())) continue;
+    if (d.getTime() <= k.getTime()) return d;
+  }
+  return null;
+}
+function skillStatuses(evidence, k) {
+  return SKILL_SCHEDULES.map((skill) => {
+    const expected = lastExpectedRun(skill, k);
+    const expectedDate = expected ? expected.toISOString().slice(0, 10) : null;
+    const ev = skill.evidence ? (evidence?.[skill.evidence] || null) : null;
+    const evDate = ev ? String(ev).slice(0, 10) : null;
+    let status = "unknown";
+    if (skill.evidence) {
+      if (evDate && expectedDate && evDate >= expectedDate) status = "ok";
+      else if (expected && k.getTime() - expected.getTime() < 90 * 60000) status = "due";
+      else status = "late";
+    }
+    return { id: skill.id, name: skill.name, schedule: skill.label,
+      expected_at: expectedDate ? `${expectedDate} ${String(skill.hour).padStart(2,"0")}:${String(skill.min).padStart(2,"0")}` : null,
+      evidence_at: evDate, status };
+  });
+}
+
 async function adminStats(env, request) {
   const db = env.DB;
   await Promise.all([ensureReqStats(env), ensureD1Usage(env), ensureHistory(db), ensureRegistry(db), ensureAssets(db)]);
@@ -6030,6 +6068,9 @@ async function adminStats(env, request) {
     d1Since,
     storage,
     sess,
+    newsHealth,
+    shortcutHealth,
+    skillEvidence,
     ...menuRows
   ] = await Promise.all([
     one(`SELECT
@@ -6080,6 +6121,19 @@ async function adminStats(env, request) {
          + (SELECT COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) FROM history)
            AS bytes`),
     sessionPayload(request, env),
+    one(`SELECT COUNT(*) AS c, MAX(created_at) AS fresh,
+           COALESCE(SUM(CASE WHEN created_at >= datetime('now', '-26 hours') THEN 1 ELSE 0 END), 0) AS recent
+         FROM news_items`),
+    one(`SELECT (SELECT COUNT(*) FROM shortcut_tokens) AS tokens,
+           (SELECT MAX(last_used_at) FROM shortcut_tokens) AS token_fresh,
+           (SELECT MAX(created_at) FROM history WHERE actor = '단축어') AS history_fresh`),
+    one(`SELECT
+           (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'qt') AS qt_date,
+           (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'briefing') AS briefing_date,
+           (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'mail') AS mail_date,
+           (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
+           (SELECT MAX(created_at) FROM history WHERE actor = '스킬' AND entity = 'events') AS cs_date`,
+        USER_ID, USER_ID, USER_ID, USER_ID),
     ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, USER_ID)),
   ]);
 
@@ -6120,6 +6174,14 @@ async function adminStats(env, request) {
   return {
     server_time: new Date().toISOString(),
     health: { db_ok: dbOk, db_ms: dbMs, session_exp: sess?.exp ?? null },
+    health_extra: {
+      news: { count: newsHealth?.c ?? null, recent_26h: newsHealth?.recent ?? null, fresh: newsHealth?.fresh ?? null },
+      shortcut: { tokens: shortcutHealth?.tokens ?? null,
+        fresh: shortcutHealth?.token_fresh || shortcutHealth?.history_fresh || null },
+      errors_24h: apiErrorRows.filter((x) =>
+        x.created_at >= new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ")).length,
+    },
+    skills: skillStatuses(skillEvidence, k),
     // 성능 실측: 기준선(최적화 전)과 이번 요청의 서버 실측값
     perf: {
       baseline: PERF_BASELINE,

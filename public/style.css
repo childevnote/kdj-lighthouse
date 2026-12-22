@@ -379,6 +379,16 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
   .perf-tile { padding: var(--sp-3); }
 }
 
+/* 인프라 구성도 (관리) */
+.infra-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
+.infra-zone { min-width: 0; border: 1px dashed var(--border); border-radius: var(--radius); padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
+.infra-zone-title { font-size: 12px; font-weight: 700; color: var(--muted-foreground); }
+.infra-box { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-2) var(--sp-3); background: var(--card); display: flex; flex-direction: column; gap: 2px; }
+.infra-box b { font-size: 13.5px; overflow-wrap: anywhere; }
+.infra-box span { font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+@media (max-width: 1100px) { .infra-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .infra-grid { grid-template-columns: minmax(0, 1fr); } }
+
 /* ---------- 차트 ---------- */
 .chart-wrap { position: relative; }
 .chart-wrap svg { display: block; width: 100%; height: auto; }

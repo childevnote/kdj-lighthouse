@@ -883,6 +883,63 @@ export async function renderAdmin() {
       </div>
     </section>`;
 
+  // 인프라 구성도 + 전체 헬스체크 + 자동 스킬 실행 상태
+  const infraZone = (title, items) => `<div class="infra-zone">
+      <div class="infra-zone-title">${esc(title)}</div>
+      ${items.map(([t, dsc]) => `<div class="infra-box"><b>${esc(t)}</b><span>${esc(dsc)}</span></div>`).join("")}
+    </div>`;
+  const infraHtml = card("인프라 구성도", "데이터 정본은 Cloudflare D1 · 인증은 패스키(WebAuthn)", `
+    <div class="infra-grid">
+      ${infraZone("사용자 기기", [
+        ["iPhone 웹앱 · PC 브라우저", "패스키 로그인으로 Worker API 호출"],
+        ["iPhone 단축어", "승인문자·사진 OCR을 Bearer 토큰으로 전송"],
+      ])}
+      ${infraZone("Cloudflare (운영)", [
+        ["Pages 프론트 + Worker API", "인증 · 단축어 파서 · CRUD"],
+        ["D1 데이터베이스", "개인 데이터 정본"],
+        ["뉴스 크론 워커", "매시 수집 → Workers AI 정리 → D1"],
+      ])}
+      ${infraZone("외부 서비스", [
+        ["Google Calendar · Gmail", "일정 동기화(사이트→구글) · 메일 분류"],
+        ["Yahoo Finance · Open-Meteo", "시세·환율 · 날씨(실패 시 wttr.in)"],
+        ["Bing 뉴스 · jsDelivr", "뉴스 수집 · Pretendard 폰트 CDN"],
+      ])}
+      ${infraZone("Muse VM (자동화)", [
+        ["스킬 크론", "gm · ts · dq · mo · vc · wb · cs 정기 실행"],
+        ["cs 즉시 동기화 훅", "60초 해시 감지 → 약 1분 내 구글 반영"],
+      ])}
+      ${infraZone("GitHub", [
+        ["childevnote/kdj-lighthouse", "main 푸시 → Pages 자동 배포"],
+      ])}
+    </div>
+    <p class="muted" style="margin-top:12px">흐름: 기기 → Worker API → D1 저장 · 스킬 크론은 API 토큰으로 사이트에 기록 · 코드 푸시는 자동 배포됩니다.</p>`);
+
+  const hx = d.health_extra || {};
+  const newsOk = (hx.news?.recent_26h ?? 0) > 0;
+  const healthHtml = card("헬스체크", "서버 " + new Date(d.server_time).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }) + " KST", `
+    <div class="legend" style="gap:12px">
+      <div class="legend-row"><span class="name">데이터베이스 (D1)</span>${healthBadge(h.db_ok, h.db_ms + "ms")}</div>
+      <div class="legend-row"><span class="name">API 핑</span>${healthBadge(!!ping?.ok, pingMs + "ms")}</div>
+      <div class="legend-row"><span class="name">뉴스 크론 (매시 수집)</span>${healthBadge(newsOk, hx.news?.fresh ? "최근 " + relTime(hx.news.fresh) : "수집 기록 없음")}</div>
+      <div class="legend-row"><span class="name">단축어 (승인문자·사진)</span><span class="amt">토큰 ${num(hx.shortcut?.tokens, 0)}개 · 최근 사용 ${relTime(hx.shortcut?.fresh)}</span></div>
+      <div class="legend-row"><span class="name">로그인 세션</span>${healthBadge(!!h.session_exp, sessionLeft)}</div>
+      <div class="legend-row"><span class="name">패스키</span><span class="amt">${num(d.passkeys, 0)}개 등록 · 최근 ${relTime(d.passkey_fresh)}</span></div>
+      <div class="legend-row"><span class="name">최근 24시간 에러</span><span class="amt">${num(hx.errors_24h, 0)}건</span></div>
+      <div class="legend-row"><span class="name">사용자</span><span class="amt">${num(d.users, 0)}명</span></div>
+    </div>`);
+
+  const skillBadge = (st) => st === "ok" ? '<span class="badge tag-green">정상</span>'
+    : st === "late" ? '<span class="badge tag-red">지연</span>'
+    : st === "due" ? '<span class="badge tag-yellow">실행 대기</span>'
+    : '<span class="badge tag-gray">확인 불가</span>';
+  const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(vc·wb)은 기록이 없어 확인 불가", `
+    <div class="legend" style="gap:12px">
+      ${(d.skills || []).map((sk) => `
+        <div class="legend-row"><span class="name">${esc(sk.name)} <span class="muted">${esc(sk.schedule)}</span></span>
+          <span class="amt">${sk.evidence_at ? "최근 기록 " + esc(sk.evidence_at) : "기록 없음"}${sk.expected_at ? " · 예정 " + esc(sk.expected_at) : ""}</span>
+          ${skillBadge(sk.status)}</div>`).join("") || '<p class="empty">스킬 정보가 없습니다</p>'}
+    </div>`);
+
   // 에러 원인 정리: api_errors를 종류별로 묶은 그룹 + 해석 (서버가 분류해 내려줌)
   const errSummary = d.error_summary || { total_30d: 0, total_7d: 0, groups: [] };
   const errGroups = errSummary.groups || [];
@@ -950,16 +1007,12 @@ export async function renderAdmin() {
     </div>
     <div class="stack">${perfHtml}</div>
     <div class="stack">${quotaHtml}</div>
+    <div class="stack">${infraHtml}</div>
     <div class="grid grid-2 stack">
-      ${card("헬스체크", "서버 " + new Date(d.server_time).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }) + " KST", `
-        <div class="legend" style="gap:12px">
-          <div class="legend-row"><span class="name">데이터베이스 (D1)</span>${healthBadge(h.db_ok, h.db_ms + "ms")}</div>
-          <div class="legend-row"><span class="name">API 핑</span>${healthBadge(!!ping?.ok, pingMs + "ms")}</div>
-          <div class="legend-row"><span class="name">로그인 세션</span>${healthBadge(!!h.session_exp, sessionLeft)}</div>
-          <div class="legend-row"><span class="name">패스키</span><span class="amt">${num(d.passkeys, 0)}개 등록 · 최근 ${relTime(d.passkey_fresh)}</span></div>
-          <div class="legend-row"><span class="name">사용자</span><span class="amt">${num(d.users, 0)}명</span></div>
-        </div>`)}
-      ${card("상태코드 (최근 7일)", "2xx 정상 · 3xx 리다이렉트 · 4xx/5xx 에러", `
+      ${healthHtml}
+      ${skillsHtml}
+    </div>
+    <div class="stack">${card("상태코드 (최근 7일)", "2xx 정상 · 3xx 리다이렉트 · 4xx/5xx 에러", `
         <div class="legend" style="gap:12px">
           ${r.by_status_7d.map((x, i) => `
             <div class="legend-row"><span class="dot" style="background:${colorOf(i + 1)}"></span>
@@ -967,8 +1020,7 @@ export async function renderAdmin() {
               <span class="amt">${num(x.c, 0)}건</span>
               <span class="pct">${((x.c / statusTotal) * 100).toFixed(1)}%</span></div>`).join("")
             || '<p class="empty">아직 데이터가 없습니다</p>'}
-        </div>`)}
-    </div>
+        </div>`)}</div>
     <div class="stack">${errorSummaryHtml}</div>
     <div class="grid grid-2 stack">
       ${card("경로별 요청 (최근 7일)", "많이 본 메뉴·API 순", `
