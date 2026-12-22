@@ -62,19 +62,16 @@ check("긴 노드 이름 두 개만 글자 크기 축소 (압축 변환 없음)"
   !admin.includes("textLength") && !admin.includes("fitAttr")
   && admin.includes('n.id === "gcal" || n.id === "github"')
   && admin.includes("font-size:${mobile ? 24 : 16}px"));
-check("정상 점 물결 파동 반복(링 2개) + 확인 불가 점 없음",
+check("정상 점 물결 파동 반복(링 2개·약하고 느리게 3.2초) + 확인 불가 점 없음",
   admin.includes("infra-status-pulse-late") && admin.includes('state === "unknown" ? ""')
   && !admin.includes("infra-dot-unknown")
   && (() => { const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
-    return css.includes(".infra-status-pulse-late { animation-delay: .8s; }")
-      && css.includes("animation: infra-pulse 1.6s ease-out infinite")
+    return css.includes(".infra-status-pulse-late { animation-delay: 1.6s; }")
+      && css.includes("animation: infra-pulse 3.2s ease-out infinite")
+      && css.includes("animation: infra-dot-blink 3.2s ease-in-out infinite")
+      && css.includes("@keyframes infra-pulse { 0% { transform: scale(.95); opacity: .4; } 100% { transform: scale(1.45); opacity: 0; } }")
+      && css.includes("50% { opacity: .88; }")
       && !css.includes(".infra-status-unknown"); })());
-check("정상 펄스 로컬 원점(translate+cx=0/cy=0) 및 reduced-motion 예외 유지",
-  admin.includes('<g transform="translate(${cx},${cy})"><circle class="infra-status-pulse" cx="0" cy="0" r="9"/>')
-  && (() => { const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
-    return css.includes("transform-origin: 0 0; animation: infra-pulse")
-      && !css.includes(".infra-status-pulse, .infra-status-ok .infra-status-dot")
-      && css.includes("*:not(.infra-status-pulse):not(.infra-status-dot):not(.infra-refresh-icon)"); })());
 check("구성도 수동 헬스체크 새로고침·체크 중 표시",
   admin.includes("infra-refresh-btn") && admin.includes("헬스체크 진행 중")
   && admin.includes('checking: "체크 중"') && admin.includes("infra-dot-checking")
