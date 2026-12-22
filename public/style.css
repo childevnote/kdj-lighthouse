@@ -543,7 +543,11 @@ thead th {
 tbody td { padding: 11px 10px; text-align: right; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; font-weight: 500; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr { transition: background .1s; }
-tbody tr:hover { background: var(--accent); }
+/* 행 호버 배경은 마우스 기기 전용. 터치 기기(iOS)는 탭·스크롤 터치 뒤
+   :hover가 눌어붙어 행 전체가 회색으로 남으므로 적용하지 않는다. */
+@media (hover: hover) and (pointer: fine) {
+  tbody tr:hover { background: var(--accent); }
+}
 th:first-child, td:first-child { text-align: left; }
 td .cell-sub { color: var(--muted-foreground); font-size: 12.5px; }
 tr.clickable { cursor: pointer; }
@@ -2252,7 +2256,7 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   padding-left: max(28px, env(safe-area-inset-left));
   padding-right: max(28px, env(safe-area-inset-right));
 }
-button, a, [role="button"], summary, .brand, .mobile-nav, .nav {
+button, a, [role="button"], summary, .brand, .mobile-nav, .nav, tr.clickable {
   -webkit-tap-highlight-color: transparent;
 }
 button, [role="button"], summary, .brand, .mobile-nav, .nav, .seg, .filter-chips {

@@ -41,6 +41,12 @@ check("모바일 지출: 할인·적립·누적은 펼칠 때만+날짜 제외 2
   css.includes("width: fit-content") &&
   read("UI_RULES.md").includes("할인·적립·누적은 행별 펼치기"));
 
+check("CSS: 표 행 호버는 마우스 기기 전용+클릭 행 탭 하이라이트 끔 (터치 눌어붙음 방지)",
+  css.includes("@media (hover: hover) and (pointer: fine) {\n  tbody tr:hover { background: var(--accent); }") &&
+  !css.includes("\ntbody tr:hover") &&
+  css.includes("tr.clickable {\n  -webkit-tap-highlight-color: transparent;") &&
+  read("UI_RULES.md").includes("터치 기기에서는 탭·스크롤 뒤"));
+
 check("UI_RULES에 카드형 표 규칙 명시",
   read("UI_RULES.md").includes(".resp-table"));
 
