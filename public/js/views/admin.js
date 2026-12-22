@@ -243,15 +243,20 @@ function infraSvgHtml(mobile, statuses = {}) {
     const [x, y, w, h] = L.nodes[n.id];
     const st = statuses[n.id] || { state: "unknown", label: "측정 근거 없음" };
     const state = INFRA_STATUS_LABEL[st.state] ? st.state : "unknown";
-    // 상태 점은 노드 안 우측 상단(펄스 링까지 노드 안에 들어오게 여백 확보). 정상만 물결 펄스, 나머지는 정적 점.
+    // 상태 점은 노드 안 우측 상단(펄스 링까지 노드 안에 들어오게 여백 확보).
+    // 정상·체크 중은 물결 파동(링 2개가 번갈아 퍼짐), 주의·이상은 정적 점.
+    // 헬스체크 불가(확인 불가) 노드(Groot 채팅·Yahoo Finance·Open-Meteo 등)는 점을 아예 표시하지 않는다.
     const cx = x + w - 18, cy = y + 18;
-    const dot = `<g class="infra-status infra-status-${state}"><title>상태: ${INFRA_STATUS_LABEL[state]} · ${esc(st.label || "")}</title>` +
-      ((state === "ok" || state === "checking") ? `<circle class="infra-status-pulse" cx="${cx}" cy="${cy}" r="9"/>` : "") +
+    const dot = state === "unknown" ? "" :
+      `<g class="infra-status infra-status-${state}"><title>상태: ${INFRA_STATUS_LABEL[state]} · ${esc(st.label || "")}</title>` +
+      ((state === "ok" || state === "checking")
+        ? `<circle class="infra-status-pulse" cx="${cx}" cy="${cy}" r="9"/><circle class="infra-status-pulse infra-status-pulse-late" cx="${cx}" cy="${cy}" r="9"/>`
+        : "") +
       `<circle class="infra-status-dot" cx="${cx}" cy="${cy}" r="8"/></g>`;
     // 글자는 노드 가운데 그대로 두고, 긴 이름 두 개(Google Calendar·kdj-lighthouse repo)만
     // 데스크톱에서 글자 크기를 약간 줄여 상태 점과 겹치지 않게 한다 (압축 변환 금지).
     const titleStyle = !mobile && (n.id === "gcal" || n.id === "github") ? ' style="font-size:16px"' : "";
-    return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기, 상태 ${INFRA_STATUS_LABEL[state]}">` +
+    return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기${state === "unknown" ? "" : ", 상태 " + INFRA_STATUS_LABEL[state]}">` +
       `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>` +
       `<text class="infra-node-title" x="${x + w / 2}" y="${y + h / 2 - 4}" text-anchor="middle"${titleStyle}>${esc(n.title)}</text>` +
       `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle">${esc(n.sub)}</text>${dot}</g>`;
@@ -345,7 +350,7 @@ function bindInfra(el, statuses = {}, onRefresh = null) {
             : `← ${infraNodeById[a].title} (${label})`);
         const st = currentStatuses[selected];
         detail.textContent = `${n.title} — ${n.desc}` +
-          (st ? ` · 상태 ${INFRA_STATUS_LABEL[st.state] || "확인 불가"} (${st.label})` : "") +
+          (st && st.state !== "unknown" ? ` · 상태 ${INFRA_STATUS_LABEL[st.state]} (${st.label})` : "") +
           ` · ${links.join(" · ")}`;
       }
     }
@@ -355,7 +360,10 @@ function bindInfra(el, statuses = {}, onRefresh = null) {
     if (!force && wrap.dataset.mode === String(mobile) && wrap.querySelector("svg")) return;
     wrap.dataset.mode = String(mobile);
     const shown = checking
-      ? Object.fromEntries(INFRA_NODES.map((n) => [n.id, { state: "checking", label: "헬스체크 진행 중입니다" }]))
+      ? Object.fromEntries(INFRA_NODES.map((n) => [n.id,
+          currentStatuses[n.id]?.state === "unknown"
+            ? currentStatuses[n.id]
+            : { state: "checking", label: "헬스체크 진행 중입니다" }]))
       : currentStatuses;
     wrap.innerHTML = infraSvgHtml(mobile, shown);
     wrap.querySelectorAll("[data-infra-node]").forEach((g) => {
@@ -1288,7 +1296,6 @@ export async function renderAdmin() {
       <span><i class="infra-dot-key infra-dot-ok"></i>정상</span>
       <span><i class="infra-dot-key infra-dot-warn"></i>주의</span>
       <span><i class="infra-dot-key infra-dot-bad"></i>이상</span>
-      <span><i class="infra-dot-key infra-dot-unknown"></i>확인 불가</span>
       <span><i class="infra-dot-key infra-dot-checking"></i>체크 중</span>
     </div>
     <p class="muted infra-detail"></p>

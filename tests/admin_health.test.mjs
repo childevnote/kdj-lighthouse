@@ -62,6 +62,13 @@ check("긴 노드 이름 두 개만 글자 크기 축소 (압축 변환 없음)"
   !admin.includes("textLength") && !admin.includes("fitAttr")
   && admin.includes('n.id === "gcal" || n.id === "github"')
   && admin.includes('style="font-size:16px"'));
+check("정상 점 물결 파동 반복(링 2개) + 확인 불가 점 없음",
+  admin.includes("infra-status-pulse-late") && admin.includes('state === "unknown" ? ""')
+  && !admin.includes("infra-dot-unknown")
+  && (() => { const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+    return css.includes(".infra-status-pulse-late { animation-delay: .8s; }")
+      && css.includes("animation: infra-pulse 1.6s ease-out infinite")
+      && !css.includes(".infra-status-unknown"); })());
 check("구성도 수동 헬스체크 새로고침·체크 중 표시",
   admin.includes("infra-refresh-btn") && admin.includes("헬스체크 진행 중")
   && admin.includes('checking: "체크 중"') && admin.includes("infra-dot-checking")
