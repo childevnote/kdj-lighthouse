@@ -435,7 +435,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-status-ok .infra-status-dot { fill: var(--ok); animation: infra-dot-blink 1.6s ease-in-out infinite; }
 .infra-status-warn .infra-status-dot { fill: #b45309; }
 .infra-status-bad .infra-status-dot { fill: var(--up); }
-.infra-status-pulse { fill: none; stroke: var(--ok); stroke-width: 3; opacity: 0; transform-box: fill-box; transform-origin: center; animation: infra-pulse 1.6s ease-out infinite; }
+.infra-status-pulse { fill: none; stroke: var(--ok); stroke-width: 3; opacity: 0; transform-origin: 0 0; animation: infra-pulse 1.6s ease-out infinite; }
 .infra-status-pulse-late { animation-delay: .8s; }
 @keyframes infra-pulse { 0% { transform: scale(.9); opacity: .9; } 100% { transform: scale(1.7); opacity: 0; } }
 @keyframes infra-dot-blink { 0%, 100% { opacity: 1; } 50% { opacity: .7; } }
@@ -457,7 +457,6 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-status-checking .infra-status-pulse-late { animation-delay: .45s; }
 .infra-dot-checking { background: var(--down); }
 @media (max-width: 560px) { .infra-refresh-btn { min-height: 40px; } .infra-check-status { white-space: normal; text-align: right; } }
-@media (prefers-reduced-motion: reduce) { .infra-status-pulse, .infra-status-ok .infra-status-dot, .infra-status-checking .infra-status-dot, .infra-refresh-btn.is-checking .infra-refresh-icon { animation: none; } }
 
 /* ---------- 차트 ---------- */
 .chart-wrap { position: relative; }
@@ -1911,9 +1910,10 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .search-pill { transition: border-color .15s ease, box-shadow .15s ease; }
 .weight-fill { width: 100%; transform-origin: left center; transition: transform .5s cubic-bezier(.25, .8, .35, 1); }
 
-/* 움직임 끄기: 전체 애니메이션·전환 차단 (JS 쪽은 motion.js가 따로 확인) */
+/* 움직임 끄기: 전체 애니메이션·전환 차단 (JS 쪽은 motion.js가 따로 확인).
+   인프라 상태 점·새로고침 아이콘 같은 소형 실시간 상태 표시는 Windows 시각 효과 끄기·원격 데스크톱 등에서도 유지한다 */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *:not(.infra-status-pulse):not(.infra-status-dot):not(.infra-refresh-icon), *::before, *::after {
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;

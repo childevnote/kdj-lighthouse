@@ -250,7 +250,7 @@ function infraSvgHtml(mobile, statuses = {}) {
     const dot = state === "unknown" ? "" :
       `<g class="infra-status infra-status-${state}"><title>상태: ${INFRA_STATUS_LABEL[state]} · ${esc(st.label || "")}</title>` +
       ((state === "ok" || state === "checking")
-        ? `<circle class="infra-status-pulse" cx="${cx}" cy="${cy}" r="9"/><circle class="infra-status-pulse infra-status-pulse-late" cx="${cx}" cy="${cy}" r="9"/>`
+        ? `<g transform="translate(${cx},${cy})"><circle class="infra-status-pulse" cx="0" cy="0" r="9"/><circle class="infra-status-pulse infra-status-pulse-late" cx="0" cy="0" r="9"/></g>`
         : "") +
       `<circle class="infra-status-dot" cx="${cx}" cy="${cy}" r="8"/></g>`;
     // 글자는 노드 가운데 그대로 두고, 긴 이름 두 개(Google Calendar·kdj-lighthouse repo)만

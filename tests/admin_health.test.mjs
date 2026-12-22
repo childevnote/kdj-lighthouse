@@ -69,6 +69,12 @@ check("정상 점 물결 파동 반복(링 2개) + 확인 불가 점 없음",
     return css.includes(".infra-status-pulse-late { animation-delay: .8s; }")
       && css.includes("animation: infra-pulse 1.6s ease-out infinite")
       && !css.includes(".infra-status-unknown"); })());
+check("정상 펄스 로컬 원점(translate+cx=0/cy=0) 및 reduced-motion 예외 유지",
+  admin.includes('<g transform="translate(${cx},${cy})"><circle class="infra-status-pulse" cx="0" cy="0" r="9"/>')
+  && (() => { const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+    return css.includes("transform-origin: 0 0; animation: infra-pulse")
+      && !css.includes(".infra-status-pulse, .infra-status-ok .infra-status-dot")
+      && css.includes("*:not(.infra-status-pulse):not(.infra-status-dot):not(.infra-refresh-icon)"); })());
 check("구성도 수동 헬스체크 새로고침·체크 중 표시",
   admin.includes("infra-refresh-btn") && admin.includes("헬스체크 진행 중")
   && admin.includes('checking: "체크 중"') && admin.includes("infra-dot-checking")
