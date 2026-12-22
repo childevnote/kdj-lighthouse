@@ -1254,18 +1254,53 @@ export async function renderAdmin() {
     if (rec.history) perfHist = rec.history;
   } catch { /* 적재 실패 시 기존 추이만 표시 */ }
   const perfDaily = (perfHist?.daily || []).slice(-14);
-  const perfTrendItems = perfDaily.map((x) => ({
-    label: x.day.slice(5), value: x.api_ms ?? 0,
-    tip: `${x.day} · ${x.count}건 · API 중앙값 ${x.api_ms ?? "-"}ms · TTFB ${x.ttfb_ms ?? "-"}ms · DB ${x.db_ms ?? "-"}ms`,
-  }));
-  const recent7 = perfHist?.recent7_api;
-  const prev7 = perfHist?.prev7_api;
-  const trendDelta = recent7?.median != null && prev7?.median
-    ? Math.round(((prev7.median - recent7.median) / prev7.median) * 100) : null;
+  // 체크항목별 추이: 적재된 항목(TTFB·API·DB·통계 집계·폰트 전송량)의 일별 중앙값 + 적재 건수.
+  // 워커 크기·홈 초기 API는 고정값이라 적재 대상이 아니어서 추이에서 제외한다.
+  const perfMedianOf = (vals) => {
+    const a = vals.filter((v) => Number.isFinite(v)).sort((x, y) => x - y);
+    if (!a.length) return null;
+    const mid = Math.floor(a.length / 2);
+    return a.length % 2 ? a[mid] : Math.round((a[mid - 1] + a[mid]) / 2);
+  };
+  const perfTrendDefs = [
+    { key: "ttfb_ms", label: "문서 TTFB", fmt: (v) => `${num(v, 0)}ms` },
+    { key: "api_ms", label: "API 왕복", fmt: (v) => `${num(v, 0)}ms` },
+    { key: "db_ms", label: "DB 응답", fmt: (v) => `${num(v, 0)}ms` },
+    { key: "stats_ms", label: "통계 집계", fmt: (v) => `${num(v, 0)}ms` },
+    { key: "font_bytes", label: "폰트 전송량", fmt: (v) => fmtBytes(v) },
+    { key: "count", label: "적재 건수", fmt: (v) => `${num(v, 0)}건`, neutral: true },
+  ];
+  const perfTrendPanel = (def) => {
+    const items = perfDaily.map((x) => ({
+      label: x.day.slice(5), value: x[def.key] ?? 0,
+      tip: `${x.day} · ${x.count}건 중 중앙값`,
+    }));
+    const vals = perfDaily.map((x) => x[def.key]).filter((v) => Number.isFinite(v));
+    const latest = vals.length ? vals[vals.length - 1] : null;
+    const recent = perfMedianOf(perfDaily.slice(-7).map((x) => x[def.key]));
+    const prev = perfMedianOf(perfDaily.slice(-14, -7).map((x) => x[def.key]));
+    const delta = !def.neutral && recent != null && prev
+      ? Math.round(((prev - recent) / prev) * 100) : null;
+    const deltaText = def.neutral
+      ? `오늘 ${perfHist?.today_count ?? 0}/${perfHist?.daily_limit ?? 20}건`
+      : delta == null ? "비교 기록 부족"
+        : delta >= 0 ? `최근 7일 ${delta}% 개선` : `최근 7일 ${-delta}% 증가`;
+    return `<div class="perf-trend-panel">
+        <div class="perf-trend-panel-head">
+          <span class="stat-label">${esc(def.label)}</span>
+          <span class="perf-trend-latest">${latest == null ? "-" : esc(def.fmt(latest))}</span>
+        </div>
+        ${items.length
+          ? barChart(items, { height: 96, colorFn: () => "var(--down)",
+              tipFn: (d) => [d.tip, def.fmt(d.value)] })
+          : '<p class="empty">아직 적재된 실측이 없습니다</p>'}
+        <p class="perf-sub">${esc(deltaText)}</p>
+      </div>`;
+  };
   const perfTrendHtml = `
       <div class="perf-trend">
         <div class="perf-trend-head">
-          <span class="stat-label">적재 추이 · API 왕복 일별 중앙값 (최근 14일)</span>
+          <span class="stat-label">체크항목 추이 · 일별 중앙값 (최근 14일)</span>
           ${perfBadge(perfHist
             ? `오늘 ${perfHist.today_count}/${perfHist.daily_limit}건 · 전체 ${num(perfHist.total, 0)}건`
             : "적재 기록 없음", perfRecorded === true)}
@@ -1273,13 +1308,8 @@ export async function renderAdmin() {
         <p class="perf-sub">${perfRecorded === false
           ? "오늘 적재 상한(20건)에 도달해 이번 실측은 기록하지 않았습니다."
           : "관리 화면을 열 때마다 1건씩 적재합니다 (하루 최대 20건 · 365일 보관)."}
-          ${trendDelta == null
-            ? " 최근 7일과 이전 7일을 비교할 기록이 아직 부족합니다."
-            : ` 최근 7일 중앙값 ${recent7.median}ms (${recent7.count}건), 이전 7일 ${prev7.median}ms (${prev7.count}건) 대비 ${trendDelta >= 0 ? trendDelta + "% 개선" : (-trendDelta) + "% 증가"}입니다.`}</p>
-        ${perfTrendItems.length
-          ? barChart(perfTrendItems, { height: 140, colorFn: () => "var(--down)",
-              tipFn: (d) => [d.tip, `${num(d.value, 0)}ms`] })
-          : '<p class="empty">아직 적재된 실측이 없습니다</p>'}
+          워커 크기·홈 초기 API는 고정값이라 추이에서 제외합니다.</p>
+        <div class="perf-trend-grid">${perfTrendDefs.map(perfTrendPanel).join("")}</div>
       </div>`;
   const ttfbDelta = pctDelta(navTtfb, base.root_ttfb_ms);
   const workerDelta = pctDelta(base.worker_bytes_after, base.worker_bytes_before);

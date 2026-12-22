@@ -387,9 +387,15 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .perf-trend-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
 .perf-trend-head .stat-label { min-width: 0; overflow-wrap: anywhere; }
 .perf-trend .chart-wrap { margin-top: var(--sp-3); }
-@media (max-width: 1100px) { .perf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.perf-trend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); margin-top: var(--sp-4); }
+.perf-trend-panel { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-3); background: var(--card); }
+.perf-trend-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
+.perf-trend-panel-head .stat-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.perf-trend-latest { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.perf-trend-panel .chart-wrap { margin-top: var(--sp-2); }
+@media (max-width: 1100px) { .perf-grid, .perf-trend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) {
-  .perf-grid { grid-template-columns: minmax(0, 1fr); }
+  .perf-grid, .perf-trend-grid { grid-template-columns: minmax(0, 1fr); }
   .perf-value { font-size: 26px; }
   .perf-tile { padding: var(--sp-3); }
 }

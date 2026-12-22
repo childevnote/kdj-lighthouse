@@ -6897,7 +6897,7 @@ async function perfHistory(db) {
   const today = kstToday();
   const since = new Date(kstNow().getTime() - 29 * 86400000).toISOString().slice(0, 10);
   const rows = (await db.prepare(
-    `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms FROM perf_samples
+    `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
      WHERE user_id = ? AND day >= ? ORDER BY day, id`
   ).bind(USER_ID, since).all()).results;
   const totalRow = await db.prepare(
@@ -6915,6 +6915,7 @@ async function perfHistory(db) {
     api_ms: perfMedian(rs.map((r) => r.api_ms)),
     db_ms: perfMedian(rs.map((r) => r.db_ms)),
     stats_ms: perfMedian(rs.map((r) => r.stats_ms)),
+    font_bytes: perfMedian(rs.map((r) => r.font_bytes)),
   }));
   const windowMedian = (fromAgo, toAgo, key) => {
     const vals = rows.filter((r) => {

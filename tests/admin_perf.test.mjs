@@ -88,6 +88,14 @@ check("통계 응답에 적재 추이 포함", d2.perf?.history?.today_count ===
   d2.perf.history.daily_limit === 20 && Array.isArray(d2.perf.history.daily));
 check("테이블 행수에 perf_samples 포함",
   d2.tables.some((t) => t.name === "perf_samples" && t.rows === 20));
+check("체크항목별 추이 그래프 (적재 항목 6패널)",
+  admin.includes("체크항목 추이") && admin.includes("perfTrendDefs") &&
+  admin.includes("perf-trend-grid") && admin.includes('"폰트 전송량"') &&
+  admin.includes('"적재 건수"') && admin.includes("고정값이라 추이에서 제외"));
+check("일별 중앙값에 폰트 전송량 포함",
+  first.body.history.daily[0].font_bytes === 0);
+check("스켈레톤에 항목별 추이 자리",
+  skeletonHtml("admin").includes("perf-trend-grid"));
 check("클라이언트가 열 때마다 적재 요청",
   admin.includes('"/api/admin/perf-samples"') && admin.includes("하루 최대 20건") &&
   admin.includes("perf-trend") && admin.includes("오늘 ${perfHist.today_count}/${perfHist.daily_limit}건"));
