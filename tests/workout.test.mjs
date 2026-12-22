@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -458,6 +458,29 @@ check("서버 체중 명시적 null 삭제", r.status === 200 && r.data.plan.bod
 const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
+check("기록 탭 날짜별 부위 설명·기본 접힘·전체 펼치기/접기", (() => {
+  const pushDay = [
+    { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", reps: 8, done: 1 },
+    { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", reps: 7, done: 1 },
+    { exercise: "덤벨 레터럴 레이즈", exercise_id: "routine:덤벨 레터럴 레이즈", reps: 12, done: 1 },
+    { exercise: "횟수 없는 세트", exercise_id: "custom:x", reps: 0, done: 1 },
+  ];
+  return workoutHistoryPartSummary(pushDay, null, {}) === "가슴 47% · 어깨 35% · 팔 13%"
+    && workoutHistoryPartSummary([{ exercise: "모르는 종목", exercise_id: "custom:y", reps: 10 }], null, {})
+      === "부위 정보 없음"
+    && workoutTabSrc.includes("주요 부위 ${esc(workoutHistoryPartSummary(dayRows, plan, targetMuscles))}")
+    && workoutTabSrc.includes("let historyOpenDates = new Set()")
+    && workoutTabSrc.includes('if (id === "history") historyOpenDates = new Set()')
+    && workoutTabSrc.includes("data-workout-history-toggle")
+    && workoutTabSrc.includes('aria-expanded="${open}"')
+    && workoutTabSrc.includes('${open ? "" : "hidden"}')
+    && workoutTabSrc.includes("data-workout-history-expand-all")
+    && workoutTabSrc.includes("data-workout-history-collapse-all")
+    && workoutTabSrc.includes(">전체 펼치기</button>")
+    && workoutTabSrc.includes(">전체 접기</button>")
+    && styleCss.includes(".workout-history-body[hidden] { display: none; }")
+    && skeletonHtml("workout", { workoutTab: "history" }).includes("skel-card");
+})());
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
 check("종목 탭 신체도 동일 기능 + 큰 부위 라디오 선택",
   workoutTabSrc.includes("return `${fatigueHtml()}<div class=\"card stack workout-catalog-card\">")

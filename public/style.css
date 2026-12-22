@@ -2575,8 +2575,15 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-db-row:first-child { border-top: 0; }
 .workout-db-name { font-size: 13.5px; font-weight: 750; min-width: 0; overflow-wrap: anywhere; }
 .workout-db-muscles { font-size: 12.5px; color: var(--muted-foreground); min-width: 0; overflow-wrap: anywhere; }
-.workout-history-note { margin-top: var(--sp-4); }
+.workout-history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-top: var(--sp-4); min-width: 0; }
+.workout-history-note { min-width: 0; overflow-wrap: anywhere; }
+.workout-history-actions { display: inline-flex; flex: none; gap: var(--sp-2); }
+.workout-history-actions .btn, .workout-history-toggle { min-height: 40px; white-space: nowrap; }
+.workout-history-toggle { flex: none; align-self: flex-start; }
+.workout-history-body { margin-top: var(--sp-3); }
+.workout-history-body[hidden] { display: none; }
 .workout-history-ex { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--border); }
+.workout-history-ex:first-child { border-top: 0; }
 .workout-history-name { font-size: 13.5px; font-weight: 750; min-width: 0; overflow-wrap: anywhere; }
 .workout-history-sets { font-size: 12.5px; color: var(--muted-foreground); min-width: 0; overflow-wrap: anywhere; }
 .workout-routine-list { display: flex; flex-direction: column; gap: var(--sp-3); }
@@ -2592,6 +2599,8 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 @media (max-width: 640px) {
   .workout-db-row { grid-template-columns: minmax(0, 1fr) auto; }
   .workout-db-muscles { grid-column: 1 / -1; }
+  .workout-history-toolbar { flex-direction: column; align-items: stretch; }
+  .workout-history-actions { align-self: flex-end; }
   .workout-history-ex { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
   .workout-routine-days { grid-template-columns: minmax(0, 1fr); }
   .workout-head-actions { justify-content: flex-start; }

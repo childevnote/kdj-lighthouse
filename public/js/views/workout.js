@@ -417,6 +417,28 @@ export function exerciseGroupShare(muscles, groupId) {
 }
 export const muscleGroupOfPart = (part) =>
   WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part))?.id || null;
+// 기록 탭 날짜별 간단 부위 설명: 그날 기록한 세트마다 종목 자극 비율을
+// 큰 부위로 합산해 비중 높은 순 상위 3개만 보여준다 (예: 가슴 46% · 어깨 27%).
+export function workoutHistoryPartSummary(logRows, planArg, targets) {
+  const totals = new Map();
+  let mapped = 0;
+  for (const l of logRows || []) {
+    if (!isWorkoutSetRecorded(l)) continue;
+    for (const [part, pct] of expandMuscleParts(
+      exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
+      const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part));
+      if (!group) continue;
+      totals.set(group.label, (totals.get(group.label) || 0) + pct);
+      mapped += pct;
+    }
+  }
+  if (!mapped) return "부위 정보 없음";
+  const ranked = [...totals.entries()]
+    .map(([label, value]) => ({ label, share: value / mapped * 100 }))
+    .sort((a, b) => b.share - a.share);
+  const shown = ranked.filter((r, i) => i === 0 || r.share >= 5).slice(0, 3);
+  return shown.map((r) => `${r.label} ${Math.round(r.share)}%`).join(" · ");
+}
 
 // 자극 비율 정본은 D1 exercise_muscle_targets (API /api/workouts/targets).
 // targets: { 종목명: [[근육, %], ...] } (별칭은 서버가 종목명으로 함께 내려준다)
@@ -612,6 +634,7 @@ let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
 let historyLogs = null; let catalogQuery = ""; let catalogGroup = "all"; let volumeMode = "month";
+let historyOpenDates = new Set(); // 기록 탭 날짜 카드 펼침 상태 (기본 전부 접힘)
 let exerciseCols = 2; let exerciseColsLoaded = false; let muscleDetailOpen = false;
 let editingRoutineId = null; let editingDraft = null; let editingDay = 1; let savingRoutineEdit = false; // 루틴 탭 수정 폼 임시 상태 (수정완료 전 미저장)
 const cloneRoutine = (r) => JSON.parse(JSON.stringify(r));
@@ -1144,6 +1167,8 @@ function exercisesTabHtml() {
 }
 
 // ---------- 기록 탭: 이전 기록 읽기 전용 (수정·삭제 불가) ----------
+// 날짜 카드마다 간단한 부위 설명을 보여주고, 종목·세트 상세는 기본 접힌
+// 상태로 둔다. 날짜별 펼치기/접기와 전체 펼치기/접기 버튼으로 연다.
 function historyTabHtml() {
   const rows = [...(historyLogs || [])].filter((l) => l.date <= todayIso() && isWorkoutSetRecorded(l));
   if (!rows.length) return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>`;
@@ -1151,26 +1176,44 @@ function historyTabHtml() {
   for (const l of rows) {
     if (!byDate.has(l.date)) byDate.set(l.date, new Map());
     const byEx = byDate.get(l.date);
-    if (!byEx.has(l.exercise)) byEx.set(l.exercise, []);
-    byEx.get(l.exercise).push(l);
+    const key = `${l.exercise_id || ""}\u0000${l.exercise}`;
+    if (!byEx.has(key)) byEx.set(key, { name: l.exercise, sets: [] });
+    byEx.get(key).sets.push(l);
   }
   const dates = [...byDate.keys()].sort().reverse();
-  return `<p class="card-desc workout-history-note">이전 기록은 읽기 전용입니다. 수정·삭제할 수 없습니다.</p>`
-    + dates.map((date) => {
-      const exs = [...byDate.get(date).entries()];
-      const doneSets = exs.flatMap(([, sets]) => sets).filter((l) => l.done).length;
-      return `<div class="card stack workout-history-day">
-        <div class="workout-ex-head"><div class="workout-ex-main">
-          <h3 class="card-title">${esc(fmtDate(date))}</h3>
-          <p class="card-desc">완료 ${doneSets}세트 · 종목 ${exs.length}개</p>
-        </div></div>
-        ${exs.map(([name, sets]) => `<div class="workout-history-ex">
+  const openCount = dates.filter((d) => historyOpenDates.has(d)).length;
+  const toolbar = `<div class="workout-history-toolbar">
+    <p class="card-desc workout-history-note">이전 기록은 읽기 전용입니다. 수정·삭제할 수 없습니다.</p>
+    <span class="workout-history-actions">
+      <button type="button" class="btn" data-workout-history-expand-all
+        ${openCount === dates.length ? "disabled" : ""}>전체 펼치기</button>
+      <button type="button" class="btn" data-workout-history-collapse-all
+        ${openCount === 0 ? "disabled" : ""}>전체 접기</button>
+    </span>
+  </div>`;
+  return toolbar + dates.map((date) => {
+    const exs = [...byDate.get(date).values()];
+    const dayRows = exs.flatMap(({ sets }) => sets);
+    const doneSets = dayRows.filter((l) => l.done).length;
+    const open = historyOpenDates.has(date);
+    const bodyId = `workout-history-${date}`;
+    return `<div class="card stack workout-history-day" data-workout-history-day="${esc(date)}">
+      <div class="workout-ex-head"><div class="workout-ex-main">
+        <h3 class="card-title">${esc(fmtDate(date))}</h3>
+        <p class="card-desc">주요 부위 ${esc(workoutHistoryPartSummary(dayRows, plan, targetMuscles))}</p>
+        <p class="card-desc">완료 ${doneSets}세트 · 종목 ${exs.length}개</p>
+      </div>
+      <button type="button" class="btn workout-history-toggle" data-workout-history-toggle="${esc(date)}"
+        aria-expanded="${open}" aria-controls="${bodyId}">${open ? "접기" : "펼치기"}</button></div>
+      <div class="workout-history-body" id="${bodyId}" ${open ? "" : "hidden"}>
+        ${exs.map(({ name, sets }) => `<div class="workout-history-ex">
           <span class="workout-history-name">${esc(name)}</span>
-          <span class="workout-history-sets">${sets.sort((a, b) => a.set_no - b.set_no).map((l) =>
+          <span class="workout-history-sets">${[...sets].sort((a, b) => a.set_no - b.set_no).map((l) =>
             `${l.set_no}세트 ${l.weight != null ? `${l.weight}kg` : "맨몸"}×${l.reps ?? "-"}${l.to_failure ? "·실패지점" : ""}${l.done ? "·완료" : ""}`).join(" / ")}</span>
         </div>`).join("")}
-      </div>`;
-    }).join("");
+      </div>
+    </div>`;
+  }).join("");
 }
 
 // ---------- 루틴 탭: 일주일 사이클 루틴 목록·수정 폼 (2열 1:3) ----------
@@ -1472,6 +1515,7 @@ function bind(el, monday) {
         commitBodyWeight(bwInput, { allowEmpty: false });
       }
       clearRoutineEdit(); // 다른 탭 이동 시 저장되지 않은 루틴 수정 내용은 버린다
+      if (id === "history") historyOpenDates = new Set(); // 기록 탭은 기본 접힌 상태로 연다
       const seq = beginWorkoutTabLoading(el, b);
       try {
         navigateTo(`/workout?tab=${id}`);
@@ -1781,6 +1825,43 @@ function bind(el, monday) {
     el.querySelectorAll("[data-workout-fatigue-labels]").forEach((box) => {
       box.hidden = !fatigueListOpen;
     });
+  });
+  // 기록 탭 날짜 카드 펼치기/접기: 다시 그리지 않고 본문만 열고 닫아 스크롤 위치를 유지한다.
+  const syncHistoryToggles = () => {
+    const cards = [...el.querySelectorAll("[data-workout-history-day]")];
+    let openCount = 0;
+    for (const card of cards) {
+      const date = card.dataset.workoutHistoryDay;
+      const open = historyOpenDates.has(date);
+      if (open) openCount += 1;
+      const body = card.querySelector(".workout-history-body");
+      if (body) body.hidden = !open;
+      const btn = card.querySelector("[data-workout-history-toggle]");
+      if (btn) {
+        btn.setAttribute("aria-expanded", String(open));
+        btn.textContent = open ? "접기" : "펼치기";
+      }
+    }
+    const expandAll = el.querySelector("[data-workout-history-expand-all]");
+    const collapseAll = el.querySelector("[data-workout-history-collapse-all]");
+    if (expandAll) expandAll.disabled = openCount === cards.length;
+    if (collapseAll) collapseAll.disabled = openCount === 0;
+  };
+  el.querySelectorAll("[data-workout-history-toggle]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const date = btn.dataset.workoutHistoryToggle;
+      if (historyOpenDates.has(date)) historyOpenDates.delete(date);
+      else historyOpenDates.add(date);
+      syncHistoryToggles();
+    }));
+  el.querySelector("[data-workout-history-expand-all]")?.addEventListener("click", () => {
+    el.querySelectorAll("[data-workout-history-day]").forEach((card) =>
+      historyOpenDates.add(card.dataset.workoutHistoryDay));
+    syncHistoryToggles();
+  });
+  el.querySelector("[data-workout-history-collapse-all]")?.addEventListener("click", () => {
+    historyOpenDates = new Set();
+    syncHistoryToggles();
   });
   el.querySelectorAll("[data-workout-date]").forEach((b) =>
     b.addEventListener("click", () => { selectedDate = b.dataset.workoutDate; draw(el, mondayOf(selectedDate)); }));
