@@ -136,7 +136,8 @@ const INFRA_LAYOUT = {
   },
 };
 const infraNodeById = Object.fromEntries(INFRA_NODES.map((n) => [n.id, n]));
-function infraSvgHtml(mobile) {
+const INFRA_STATUS_LABEL = { ok: "정상", warn: "주의", bad: "이상", unknown: "확인 불가" };
+function infraSvgHtml(mobile, statuses = {}) {
   const L = mobile ? INFRA_LAYOUT.mobile : INFRA_LAYOUT.desktop;
   // 연결선은 곡선이 아니라 90도로 꺾이는 둥근 직각(rounded orthogonal)으로 그린다.
   // 노드 사이 빈 통로(구역 경계·열/행 사이)를 따라가는 명시적 경유점을 써서
@@ -240,15 +241,22 @@ function infraSvgHtml(mobile) {
     `<marker id="infra-arrow-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="infra-arrow infra-arrow-${k}" d="M0,0 L10,5 L0,10 z"/></marker>`).join("");
   const nodes = INFRA_NODES.map((n) => {
     const [x, y, w, h] = L.nodes[n.id];
-    return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기">` +
+    const st = statuses[n.id] || { state: "unknown", label: "측정 근거 없음" };
+    const state = INFRA_STATUS_LABEL[st.state] ? st.state : "unknown";
+    // 상태 점은 노드 우측 상단 안쪽. 정상만 물결 펄스(링 확산+점 깜빡임), 나머지는 정적 점.
+    const cx = x + w - 2, cy = y + 2;
+    const dot = `<g class="infra-status infra-status-${state}"><title>상태: ${INFRA_STATUS_LABEL[state]} · ${esc(st.label || "")}</title>` +
+      (state === "ok" ? `<circle class="infra-status-pulse" cx="${cx}" cy="${cy}" r="7"/>` : "") +
+      `<circle class="infra-status-dot" cx="${cx}" cy="${cy}" r="6"/></g>`;
+    return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기, 상태 ${INFRA_STATUS_LABEL[state]}">` +
       `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>` +
       `<text class="infra-node-title" x="${x + w / 2}" y="${y + h / 2 - 4}" text-anchor="middle">${esc(n.title)}</text>` +
-      `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle">${esc(n.sub)}</text></g>`;
+      `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle">${esc(n.sub)}</text>${dot}</g>`;
   }).join("");
   return `<svg class="infra-svg${mobile ? " is-mobile" : ""}" viewBox="0 0 ${L.vb[0]} ${L.vb[1]}" role="group" aria-label="인프라 구성도">` +
     `<defs>${markers}</defs>${zones}${edges}${zoneLabels}${nodes}</svg>`;
 }
-function bindInfra(el) {
+function bindInfra(el, statuses = {}) {
   const wrap = el.querySelector(".infra-wrap");
   if (!wrap) return;
   const detail = el.querySelector(".infra-detail");
@@ -285,7 +293,10 @@ function bindInfra(el) {
           .map(([a, b, , label]) => a === selected
             ? `→ ${infraNodeById[b].title} (${label})`
             : `← ${infraNodeById[a].title} (${label})`);
-        detail.textContent = `${n.title} — ${n.desc} · ${links.join(" · ")}`;
+        const st = statuses[selected];
+        detail.textContent = `${n.title} — ${n.desc}` +
+          (st ? ` · 상태 ${INFRA_STATUS_LABEL[st.state] || "확인 불가"} (${st.label})` : "") +
+          ` · ${links.join(" · ")}`;
       }
     }
   };
@@ -293,7 +304,7 @@ function bindInfra(el) {
     const mobile = wrap.clientWidth > 0 && wrap.clientWidth < 700;
     if (wrap.dataset.mode === String(mobile) && wrap.querySelector("svg")) return;
     wrap.dataset.mode = String(mobile);
-    wrap.innerHTML = infraSvgHtml(mobile);
+    wrap.innerHTML = infraSvgHtml(mobile, statuses);
     wrap.querySelectorAll("[data-infra-node]").forEach((g) => {
       const toggle = () => { selected = selected === g.dataset.infraNode ? null : g.dataset.infraNode; apply(); };
       g.addEventListener("click", toggle);
@@ -1072,7 +1083,6 @@ export async function renderAdmin() {
         ? quotaRow("Pages 파일 수 (프로젝트당)", q.pages_files_used, lim.pages_files_per_site || 20000, fmtCount,
             "정적 파일 기준 (_worker 제외)")
         : `<div class="quota-row"><div class="quota-head"><span class="quota-name">Pages 파일 수 (프로젝트당)</span><span class="quota-vals">확인 불가 / ${fmtCount(lim.pages_files_per_site || 20000)}개</span></div><div class="quota-sub">동기화 기록이 없습니다</div></div>`}
-      <p class="muted" style="margin-top:12px">파일당 최대 25MiB · 대역폭 무제한 · Workers CPU 시간 요청당 ${lim.workers_cpu_ms_per_request || 10}ms.</p>
     </div>`
   );
 
@@ -1161,18 +1171,58 @@ export async function renderAdmin() {
     </section>`;
 
   // 인프라 구성도(실제 노드·연결선, 클릭 하이라이트) + 전체 헬스체크
-  const infraHtml = card("인프라 구성도", "데이터 정본은 Cloudflare D1 · 인증은 패스키(WebAuthn) · 노드를 누르면 연결이 강조됩니다", `
+  const hx = d.health_extra || {};
+  const newsOk = (hx.news?.recent_26h ?? 0) > 0;
+  // 노드 상태는 헬스체크·스킬 실행 기록 근거로만 판정한다. 근거 없는 노드는 확인 불가(회색).
+  const skillState = (id) => {
+    const sk = (d.skills || []).find((x) => x.id === id);
+    if (!sk) return { state: "unknown", label: "실행 기록 없음" };
+    return sk.status === "ok" ? { state: "ok", label: `${id} 최근 기록 ${sk.evidence_at || "-"}` }
+      : sk.status === "late" ? { state: "bad", label: `${id} 지연 · 예정 ${sk.expected_at || "-"}` }
+      : sk.status === "due" ? { state: "warn", label: `${id} 실행 대기 · 예정 ${sk.expected_at || "-"}` }
+      : { state: "unknown", label: `${id} 확인 불가` };
+  };
+  const skillList = d.skills || [];
+  const infraStatuses = {
+    iphone: d.passkeys > 0 ? { state: "ok", label: `패스키 ${num(d.passkeys, 0)}개 등록` } : { state: "warn", label: "패스키 없음" },
+    pc: d.passkeys > 0 ? { state: "ok", label: `패스키 ${num(d.passkeys, 0)}개 등록` } : { state: "warn", label: "패스키 없음" },
+    shortcut: hx.shortcut?.tokens > 0
+      ? (hx.shortcut?.fresh ? { state: "ok", label: "최근 사용 " + relTime(hx.shortcut.fresh) } : { state: "warn", label: "토큰 있으나 사용 기록 없음" })
+      : { state: "bad", label: "단축어 토큰 없음" },
+    pages: ping?.ok ? { state: "ok", label: "화면·API 응답 정상" } : { state: "warn", label: "API 핑 실패" },
+    worker: ping?.ok ? { state: "ok", label: `API 핑 ${pingMs}ms` } : { state: "bad", label: "API 핑 실패" },
+    d1: h.db_ok ? { state: "ok", label: `응답 ${h.db_ms}ms` } : { state: "bad", label: "DB 응답 없음" },
+    newscron: newsOk ? { state: "ok", label: "최근 수집 " + relTime(hx.news?.fresh) } : { state: "bad", label: "최근 26시간 수집 없음" },
+    workersai: newsOk ? { state: "ok", label: "최근 정리본 저장됨" } : { state: "unknown", label: "최근 정리 기록 없음" },
+    newssrc: newsOk ? { state: "ok", label: "최근 수집 원천 응답" } : { state: "unknown", label: "최근 수집 기록 없음" },
+    weather: { state: "unknown", label: "헬스체크 측정 없음" },
+    yahoo: { state: "unknown", label: "헬스체크 측정 없음" },
+    cdn: fontRes.length ? { state: "ok", label: "이번 로드 폰트 전송됨" } : { state: "unknown", label: "캐시 사용 중이라 측정 불가" },
+    gmail: skillState("mo"),
+    gcal: skillState("cs"),
+    skills: skillList.some((x) => x.status === "late") ? { state: "bad", label: "지연된 스킬 있음" }
+      : skillList.some((x) => x.status === "due") ? { state: "warn", label: "실행 대기 스킬 있음" }
+      : skillList.some((x) => x.status === "ok") ? { state: "ok", label: "예정 스킬 기록 정상" }
+      : { state: "unknown", label: "실행 기록 없음" },
+    hook: skillState("cs"),
+    groot: { state: "unknown", label: "헬스체크 측정 없음" },
+    github: q.pages_builds_used == null ? { state: "unknown", label: "빌드 동기화 기록 없음" }
+      : q.pages_builds_used >= (lim.pages_builds_month || 500) * 0.9 ? { state: "warn", label: `이번 달 빌드 ${num(q.pages_builds_used, 0)}회` }
+      : { state: "ok", label: `이번 달 빌드 ${num(q.pages_builds_used, 0)}회 동기화됨` },
+  };
+  const infraHtml = card("인프라 구성도", "데이터 정본은 Cloudflare D1 · 인증은 패스키(WebAuthn) · 노드를 누르면 연결이 강조됩니다 · 우측 상단 점은 헬스 상태", `
     <div class="infra-wrap"></div>
     <div class="infra-legend">
       <span><i class="infra-key infra-key-req"></i>사용자 요청</span>
       <span><i class="infra-key infra-key-auto"></i>자동화</span>
       <span><i class="infra-key infra-key-store"></i>저장·배포</span>
       <span><i class="infra-key infra-key-ext"></i>외부 조회</span>
+      <span><i class="infra-dot-key infra-dot-ok"></i>정상</span>
+      <span><i class="infra-dot-key infra-dot-warn"></i>주의</span>
+      <span><i class="infra-dot-key infra-dot-bad"></i>이상</span>
+      <span><i class="infra-dot-key infra-dot-unknown"></i>확인 불가</span>
     </div>
     <p class="muted infra-detail"></p>`);
-
-  const hx = d.health_extra || {};
-  const newsOk = (hx.news?.recent_26h ?? 0) > 0;
   const healthHtml = card("헬스체크", "서버 " + new Date(d.server_time).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }) + " KST", `
     <div class="legend" style="gap:12px">
       <div class="legend-row"><span class="name">데이터베이스 (D1)</span>${healthBadge(h.db_ok, h.db_ms + "ms")}</div>
@@ -1289,7 +1339,7 @@ export async function renderAdmin() {
       ${statCard("응답 지연", pingMs + "ms", "관리 통계+핑 왕복 기준")}
     </div>
     <div class="stack">${perfHtml}</div>
-    <div class="grid grid-2 stack">${quotaHtml}<div>${healthHtml}<div class="stack">${statusHtml}</div></div></div>
+    <div class="grid grid-2 stack admin-quota-grid">${quotaHtml}<div class="admin-health-col">${healthHtml}<div class="stack">${statusHtml}</div></div></div>
     `)}
     ${panel("data", `
     <div class="grid grid-2">
@@ -1352,7 +1402,7 @@ export async function renderAdmin() {
     e.currentTarget.textContent = foldState.paths ? "접기" : `펼치기 · 전체 ${num(r.by_group_7d.length, 0)}건 보기`;
   });
   bindAdminTabs(el);
-  bindInfra(el);
+  bindInfra(el, infraStatuses);
   bindTips(el);
   bindStorage();
   bindRegistry();
