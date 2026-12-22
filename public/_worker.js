@@ -6261,7 +6261,7 @@ async function handleFiles(request, db, segs, actor) {
 
 // 백업 범위 정본 (RULES.md): 사용자 데이터 전체 + 혜택 원장.
 // 제외: 인증 비밀(passkeys·shortcut_tokens·session_version), 단기 운영 데이터
-// (auth_attempts·req_stats·d1_usage·api_errors·news_items 7일 보관).
+// (auth_attempts·req_stats·d1_usage·api_errors·news_items·perf_samples).
 const BACKUP_TABLES = [
   "users", "settings", "holdings", "transactions", "reports", "events",
   "expenses", "notes", "files", "registry", "assets", "asset_snapshots", "history", "workout_logs",
@@ -6274,6 +6274,7 @@ const BACKUP_EXCLUDED_TABLES = {
   req_stats: "단기 운영 통계",
   d1_usage: "단기 운영 통계",
   api_errors: "30일 보관 에러 기록",
+  perf_samples: "성능 실측 적재 (하루 최대 20건 · 365일 보관 운영 데이터)",
   news_items: "7일 보관 뉴스 정리본(재수집 가능)",
 };
 
@@ -6667,6 +6668,10 @@ async function onRequest(context) {
       // 관리 통계는 로그인 세션 전용 (API 토큰 단독 접근 차단)
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
       res = json(await adminStats(env, request));
+    } else if (root === "admin" && segs[1] === "perf-samples" && request.method === "POST" && segs.length === 2) {
+      // 성능 실측 적재는 로그인 세션 전용 (API 토큰 단독 접근 차단)
+      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      res = await handlePerfSample(request, db);
     } else if (root === "admin" && segs[1] === "storage" && request.method === "GET" && segs.length === 2) {
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
       res = json(await handleAdminStorage(db));
@@ -6845,6 +6850,126 @@ const PERF_BASELINE = {
 
 const kstNow = () => new Date(Date.now() + KST_OFFSET_MS);
 
+// 성능 실측 적재: 관리 화면을 열 때마다 1건, KST 하루 최대 20건, 365일 보관.
+// 실시간 계측만으로는 개선 추이를 볼 수 없어 DB에 쌓는다 (RULES.md).
+const PERF_DAILY_LIMIT = 20;
+const PERF_RETENTION_DAYS = 365;
+const PERF_SAMPLES_DDL = `CREATE TABLE IF NOT EXISTS perf_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  ttfb_ms INTEGER,
+  api_ms INTEGER,
+  db_ms INTEGER,
+  stats_ms INTEGER,
+  font_bytes INTEGER,
+  viewport_w INTEGER
+)`;
+const PERF_SAMPLES_IDX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_perf_samples_user_day ON perf_samples(user_id, day, id)";
+const perfSamplesReadyByDb = new WeakMap();
+function ensurePerfSamples(db) {
+  const cacheKey = db.__historyKey || db;
+  let ready = perfSamplesReadyByDb.get(cacheKey);
+  if (!ready) {
+    ready = (async () => {
+      await db.prepare(PERF_SAMPLES_DDL).run();
+      await db.prepare(PERF_SAMPLES_IDX_DDL).run();
+    })().catch((e) => { perfSamplesReadyByDb.delete(cacheKey); throw e; });
+    perfSamplesReadyByDb.set(cacheKey, ready);
+  }
+  return ready;
+}
+const perfInt = (v, max) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.round(n), max) : null;
+};
+const perfMedian = (vals) => {
+  const a = vals.filter((v) => Number.isFinite(v)).sort((x, y) => x - y);
+  if (!a.length) return null;
+  const mid = Math.floor(a.length / 2);
+  return a.length % 2 ? a[mid] : Math.round((a[mid - 1] + a[mid]) / 2);
+};
+// 최근 30일 일별 중앙값 + 오늘 적재 건수 (개선 추이 표시용)
+async function perfHistory(db) {
+  await ensurePerfSamples(db);
+  const today = kstToday();
+  const since = new Date(kstNow().getTime() - 29 * 86400000).toISOString().slice(0, 10);
+  const rows = (await db.prepare(
+    `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms FROM perf_samples
+     WHERE user_id = ? AND day >= ? ORDER BY day, id`
+  ).bind(USER_ID, since).all()).results;
+  const totalRow = await db.prepare(
+    "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
+  ).bind(USER_ID).first();
+  const byDay = new Map();
+  for (const r of rows) {
+    if (!byDay.has(r.day)) byDay.set(r.day, []);
+    byDay.get(r.day).push(r);
+  }
+  const daily = [...byDay.entries()].map(([day, rs]) => ({
+    day,
+    count: rs.length,
+    ttfb_ms: perfMedian(rs.map((r) => r.ttfb_ms)),
+    api_ms: perfMedian(rs.map((r) => r.api_ms)),
+    db_ms: perfMedian(rs.map((r) => r.db_ms)),
+    stats_ms: perfMedian(rs.map((r) => r.stats_ms)),
+  }));
+  const windowMedian = (fromAgo, toAgo, key) => {
+    const vals = rows.filter((r) => {
+      const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 86400000);
+      return ago >= fromAgo && ago <= toAgo;
+    }).map((r) => r[key]);
+    return { median: perfMedian(vals), count: vals.filter((v) => Number.isFinite(v)).length };
+  };
+  return {
+    daily_limit: PERF_DAILY_LIMIT,
+    retention_days: PERF_RETENTION_DAYS,
+    today,
+    today_count: byDay.get(today)?.length ?? 0,
+    total: totalRow?.c ?? 0,
+    since: totalRow?.since ?? null,
+    daily,
+    recent7_api: windowMedian(0, 6, "api_ms"),
+    prev7_api: windowMedian(7, 13, "api_ms"),
+  };
+}
+async function handlePerfSample(request, db) {
+  const body = await request.json().catch(() => ({}));
+  const sample = {
+    ttfb_ms: perfInt(body?.ttfb_ms, 60000),
+    api_ms: perfInt(body?.api_ms, 60000),
+    db_ms: perfInt(body?.db_ms, 60000),
+    stats_ms: perfInt(body?.stats_ms, 60000),
+    font_bytes: perfInt(body?.font_bytes, 10 * 1024 * 1024),
+    viewport_w: perfInt(body?.viewport_w, 10000),
+  };
+  if (sample.api_ms == null && sample.db_ms == null && sample.ttfb_ms == null) {
+    return json({ error: "성능 실측 값이 없습니다." }, 400);
+  }
+  await ensurePerfSamples(db);
+  const today = kstToday();
+  // 하루 상한을 INSERT 한 문장 안에서 검사해 동시 요청에도 20건을 넘지 않는다.
+  const ins = await db.prepare(
+    `INSERT INTO perf_samples
+       (user_id, day, created_at, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes, viewport_w)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE (SELECT COUNT(*) FROM perf_samples WHERE user_id = ? AND day = ?) < ?`
+  ).bind(USER_ID, today, new Date().toISOString(),
+    sample.ttfb_ms, sample.api_ms, sample.db_ms, sample.stats_ms,
+    sample.font_bytes, sample.viewport_w,
+    USER_ID, today, PERF_DAILY_LIMIT).run();
+  const recorded = (ins.meta?.changes ?? 0) > 0;
+  if (recorded) {
+    const cutoff = new Date(kstNow().getTime() - PERF_RETENTION_DAYS * 86400000)
+      .toISOString().slice(0, 10);
+    await db.prepare("DELETE FROM perf_samples WHERE user_id = ? AND day < ?")
+      .bind(USER_ID, cutoff).run().catch(() => {});
+  }
+  return json({ ok: true, recorded, history: await perfHistory(db) });
+}
+
 // 알려진 경로만 그룹으로 남기고 나머지는 other로 묶는다 (가짜 경로로 행 부풀리기 방지)
 const KNOWN_API_ROOTS = new Set([
   "summary", "fx", "indices", "weather", "news", "holdings", "transactions", "reports", "events", "expenses",
@@ -6920,7 +7045,7 @@ const ADMIN_TABLES = [
   "events", "expenses", "notes", "files", "passkeys", "auth_attempts", "req_stats", "d1_usage", "history", "registry",
   "assets", "asset_snapshots",
   "workout_logs", "exercise_muscle_targets", "exercise_target_aliases",
-  "shortcut_tokens", "shortcut_benefit_lines", "api_errors", "news_items", "idempotency_keys",
+  "shortcut_tokens", "shortcut_benefit_lines", "api_errors", "news_items", "idempotency_keys", "perf_samples",
 ];
 
 const ADMIN_MENU_DEFS = [
@@ -7164,6 +7289,7 @@ async function adminStats(env, request) {
         >= STORAGE_WARN_PCT,
   };
 
+  const perfHist = await perfHistory(db).catch(() => null);
   return {
     server_time: new Date().toISOString(),
     health: { db_ok: dbOk, db_ms: dbMs, session_exp: sess?.exp ?? null },
@@ -7179,6 +7305,7 @@ async function adminStats(env, request) {
     perf: {
       baseline: PERF_BASELINE,
       current: { db_ms: dbMs, stats_ms: Date.now() - tStats },
+      history: perfHist,
     },
     requests: {
       counting_since: counting?.since ?? null,

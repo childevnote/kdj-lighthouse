@@ -48,5 +48,48 @@ check("KPI 타일 그리드 디자인 (큰 숫자·뱃지·기준선 바)",
   admin.includes("perf-badge") && admin.includes("perf-fill"));
 check("스켈레톤에 성능 카드 자리",
   skeletonHtml("admin").includes("perf-grid"));
+check("스켈레톤에 적재 추이 자리",
+  skeletonHtml("admin").includes("perf-trend"));
+
+// ---- 실측 적재: 관리 열 때마다 1건, KST 하루 최대 20건 ----
+const postSample = async (body, headers = { cookie }) => {
+  const r = await worker.fetch(new Request(HOST + "/api/admin/perf-samples", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  }), env, ctx);
+  await Promise.all(pending.splice(0));
+  return { status: r.status, body: await r.json().catch(() => ({})) };
+};
+const noAuth = await postSample({ api_ms: 100 }, {});
+check("적재는 세션 전용 (비인증 401)", noAuth.status === 401);
+const empty = await postSample({});
+check("값 없는 적재 거부", empty.status === 400);
+const first = await postSample({ ttfb_ms: 120, api_ms: 180, db_ms: 12, stats_ms: 40, font_bytes: 0, viewport_w: 1400 });
+check("첫 적재 기록", first.status === 200 && first.body.recorded === true &&
+  first.body.history?.today_count === 1 && first.body.history?.daily_limit === 20 &&
+  first.body.history?.total === 1);
+check("일별 중앙값 집계", first.body.history?.daily?.length === 1 &&
+  first.body.history.daily[0].api_ms === 180 && first.body.history.daily[0].count === 1);
+let last = null;
+for (let i = 0; i < 19; i++) last = await postSample({ api_ms: 100 + i, db_ms: 10 });
+check("하루 20건까지 적재", last.body.recorded === true && last.body.history.today_count === 20);
+const over = await postSample({ api_ms: 999, db_ms: 10 });
+check("21건째는 상한으로 미기록", over.status === 200 && over.body.recorded === false &&
+  over.body.history.today_count === 20 && over.body.history.total === 20);
+const rows = sqlite.prepare("SELECT COUNT(*) AS c, MAX(api_ms) AS mx FROM perf_samples").get();
+check("DB 행수 20 · 상한 초과 값 미저장", rows.c === 20 && rows.mx < 999);
+const res2 = await worker.fetch(new Request(HOST + "/api/admin/stats", {
+  headers: { cookie },
+}), env, ctx);
+await Promise.all(pending.splice(0));
+const d2 = await res2.json();
+check("통계 응답에 적재 추이 포함", d2.perf?.history?.today_count === 20 &&
+  d2.perf.history.daily_limit === 20 && Array.isArray(d2.perf.history.daily));
+check("테이블 행수에 perf_samples 포함",
+  d2.tables.some((t) => t.name === "perf_samples" && t.rows === 20));
+check("클라이언트가 열 때마다 적재 요청",
+  admin.includes('"/api/admin/perf-samples"') && admin.includes("하루 최대 20건") &&
+  admin.includes("perf-trend") && admin.includes("오늘 ${perfHist.today_count}/${perfHist.daily_limit}건"));
 
 finish();

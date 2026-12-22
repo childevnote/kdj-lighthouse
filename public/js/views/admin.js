@@ -1237,6 +1237,50 @@ export async function renderAdmin() {
       </div>
       ${ratio == null ? "" : `<div class="perf-track"><div class="perf-fill" style="transform:scaleX(${Math.min(Math.max(ratio, 0.02), 1).toFixed(4)})"></div></div>`}
     </div>`;
+  // 실측 적재: 관리 화면을 열 때마다 1건, 서버가 KST 하루 최대 20건으로 제한한다.
+  // 적재 실패가 관리 화면 표시를 막지 않게 조용히 넘긴다.
+  let perfHist = perf.history || null;
+  let perfRecorded = null;
+  try {
+    const rec = await apiWrite("/api/admin/perf-samples", "POST", {
+      ttfb_ms: navTtfb,
+      api_ms: pingMs,
+      db_ms: perf.current?.db_ms ?? h.db_ms,
+      stats_ms: perf.current?.stats_ms,
+      font_bytes: fontBytes,
+      viewport_w: window.innerWidth,
+    }, { silent: true });
+    perfRecorded = rec.recorded;
+    if (rec.history) perfHist = rec.history;
+  } catch { /* 적재 실패 시 기존 추이만 표시 */ }
+  const perfDaily = (perfHist?.daily || []).slice(-14);
+  const perfTrendItems = perfDaily.map((x) => ({
+    label: x.day.slice(5), value: x.api_ms ?? 0,
+    tip: `${x.day} · ${x.count}건 · API 중앙값 ${x.api_ms ?? "-"}ms · TTFB ${x.ttfb_ms ?? "-"}ms · DB ${x.db_ms ?? "-"}ms`,
+  }));
+  const recent7 = perfHist?.recent7_api;
+  const prev7 = perfHist?.prev7_api;
+  const trendDelta = recent7?.median != null && prev7?.median
+    ? Math.round(((prev7.median - recent7.median) / prev7.median) * 100) : null;
+  const perfTrendHtml = `
+      <div class="perf-trend">
+        <div class="perf-trend-head">
+          <span class="stat-label">적재 추이 · API 왕복 일별 중앙값 (최근 14일)</span>
+          ${perfBadge(perfHist
+            ? `오늘 ${perfHist.today_count}/${perfHist.daily_limit}건 · 전체 ${num(perfHist.total, 0)}건`
+            : "적재 기록 없음", perfRecorded === true)}
+        </div>
+        <p class="perf-sub">${perfRecorded === false
+          ? "오늘 적재 상한(20건)에 도달해 이번 실측은 기록하지 않았습니다."
+          : "관리 화면을 열 때마다 1건씩 적재합니다 (하루 최대 20건 · 365일 보관)."}
+          ${trendDelta == null
+            ? " 최근 7일과 이전 7일을 비교할 기록이 아직 부족합니다."
+            : ` 최근 7일 중앙값 ${recent7.median}ms (${recent7.count}건), 이전 7일 ${prev7.median}ms (${prev7.count}건) 대비 ${trendDelta >= 0 ? trendDelta + "% 개선" : (-trendDelta) + "% 증가"}입니다.`}</p>
+        ${perfTrendItems.length
+          ? barChart(perfTrendItems, { height: 140, colorFn: () => "var(--down)",
+              tipFn: (d) => [d.tip, `${num(d.value, 0)}ms`] })
+          : '<p class="empty">아직 적재된 실측이 없습니다</p>'}
+      </div>`;
   const ttfbDelta = pctDelta(navTtfb, base.root_ttfb_ms);
   const workerDelta = pctDelta(base.worker_bytes_after, base.worker_bytes_before);
   const dbMs = perf.current?.db_ms ?? h.db_ms;
@@ -1295,6 +1339,7 @@ export async function renderAdmin() {
           footLeft: `기준 ${base.home_api_count ?? "-"}개 병렬`, footRight: "동일 구조",
         })}
       </div>
+      ${perfTrendHtml}
     </section>`;
 
   // 인프라 구성도(실제 노드·연결선, 클릭 하이라이트) + 전체 헬스체크

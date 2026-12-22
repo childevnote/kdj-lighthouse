@@ -43,7 +43,7 @@ KDJ Lighthouse의 데이터 정본과 쓰기 규칙. 화면 규칙은 `UI_RULES.
 - 제외: 인증 비밀(`passkeys`·`shortcut_tokens`·`session_version` — 복원 시
   옛 세션·토큰 부활 방지, 새 기기 재등록·재발급으로 복구),
   단기 운영 데이터(`auth_attempts`·`req_stats`·`d1_usage`·`api_errors`·
-  `news_items`).
+  `news_items`·`perf_samples`).
 - 파일 삭제는 복원 불가다 (데이터를 보관하지 않음). 삭제 전 확인창에서 경고한다.
 
 ## 명칭
@@ -89,3 +89,12 @@ KDJ Lighthouse의 데이터 정본과 쓰기 규칙. 화면 규칙은 `UI_RULES.
   테이블만 한 batch로 통째 교체한다. 불완전 백업(`complete: false`)은
   거부하고, 인증 비밀과 `session_version`은 복원하지 않는다.
   중간 실패 시 기존 데이터가 그대로 남는다.
+
+## 성능 실측 적재
+
+- 관리 화면을 열 때마다 성능 실측 1건을 `perf_samples`에 적재한다
+  (`POST /api/admin/perf-samples`, 세션 전용). 값은 문서 TTFB·API 왕복·
+  DB 응답·통계 집계·폰트 전송량·화면 너비다.
+- 상한은 KST 하루 최대 20건이며 INSERT 문장 안에서 검사한다. 365일
+  지난 행은 적재 시 정리한다. 실시간 계측만으로는 개선 추이를 볼 수
+  없어 적재하되, 조건(기기·네트워크·캐시)이 달라 방향 확인용이다.
