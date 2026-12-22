@@ -409,6 +409,12 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .legend-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .legend-row .pct { font-variant-numeric: tabular-nums; font-weight: 700; }
 .legend-row .amt { color: var(--muted-foreground); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+/* 자동 스킬 실행 상태: 좁은 화면에서는 이름이 잘리지 않게 두 줄로 접는다 */
+@media (max-width: 640px) {
+  .skill-row { flex-wrap: wrap; row-gap: 4px; }
+  .skill-row .name { flex: 1 1 100%; }
+  .skill-row .amt { flex: 1; min-width: 0; }
+}
 .legend-row[data-donut-click] { cursor: pointer; border-radius: 6px; padding: 2px 6px; margin: 0 -6px; }
 .legend-row[data-donut-click]:hover { background: var(--accent); }
 circle[data-donut-click]:hover { opacity: .78; }

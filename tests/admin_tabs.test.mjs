@@ -12,9 +12,10 @@ const components = readFileSync(new URL("../public/js/components.js", import.met
 // 섹션 탭: 기존 segTabs 컴포넌트 재사용, 5개 섹션
 check("segTabs 재사용 + 섹션 5개",
   admin.includes("segTabs(ADMIN_TABS") &&
-  ["현황", "데이터", "보안", "변경기록", "레지스트리"].every((l) => admin.includes(`label: "${l}"`)));
+  ["현황", "데이터", "보안", "변경기록", "스킬"].every((l) => admin.includes(`label: "${l}"`)) &&
+  !admin.includes('label: "레지스트리"'));
 check("패널 5개 data-admin-panel",
-  ["status", "data", "security", "history", "registry"]
+  ["status", "data", "security", "history", "skill"]
     .every((id) => admin.includes(`panel("${id}"`)));
 check("카드 배치: 현황=요청·한도·헬스·에러 / 데이터=메뉴·용량 / 보안=백업·단축어",
   admin.indexOf('panel("status"') < admin.indexOf("${quotaHtml}") &&
@@ -23,14 +24,17 @@ check("카드 배치: 현황=요청·한도·헬스·에러 / 데이터=메뉴·
   admin.indexOf("${storageCardHtml()}") < admin.indexOf('panel("security"') &&
   admin.indexOf('panel("security"') < admin.indexOf("${securityCardHtml()}") &&
   admin.indexOf("${shortcutCardHtml()}") < admin.indexOf('panel("history"') &&
-  admin.indexOf("${historyCardHtml()}") < admin.indexOf('panel("registry"'));
+  admin.indexOf("${historyCardHtml()}") < admin.indexOf('panel("skill"') &&
+  admin.indexOf('panel("skill"') < admin.indexOf("${skillsHtml}") &&
+  admin.indexOf("${skillsHtml}") < admin.indexOf("${registryCardHtml()}"));
 
 // URL 쿼리 상태 유지 + 뒤로가기(navigateTo push, popstate는 app.js가 재렌더)
 check("?tab= 쿼리 읽기/쓰기",
   admin.includes('new URLSearchParams(location.search).get("tab")') &&
   admin.includes("navigateTo(") && admin.includes("`/admin?tab=${id}`"));
-check("잘못된 tab 값은 현황으로 폴백",
-  admin.includes('ADMIN_TABS.some((x) => x.id === t) ? t : "status"'));
+check("잘못된 tab 값은 현황으로 폴백 + 옛 registry 주소는 스킬 탭 승계",
+  admin.includes('ADMIN_TABS.some((x) => x.id === t) ? t : "status"') &&
+  admin.includes('if (t === "registry") return "skill"'));
 
 // 긴 목록 접기: 기본 5건
 check("접기 기본 5건 + 펼치기 버튼",

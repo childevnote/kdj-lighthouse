@@ -52,10 +52,12 @@ const ADMIN_TABS = [
   { id: "data", label: "데이터" },
   { id: "security", label: "보안" },
   { id: "history", label: "변경기록" },
-  { id: "registry", label: "레지스트리" },
+  { id: "skill", label: "스킬" },
 ];
 const adminTabFromUrl = () => {
   const t = new URLSearchParams(location.search).get("tab");
+  // 옛 레지스트리 탭 주소(?tab=registry)는 스킬 탭으로 승계
+  if (t === "registry") return "skill";
   return ADMIN_TABS.some((x) => x.id === t) ? t : "status";
 };
 
@@ -264,7 +266,7 @@ function bindHistory() {
 }
 
 
-// ---------- 메뉴·스킬 레지스트리 ----------
+// ---------- 메뉴·스킬 (스킬 탭) ----------
 const REG_STATUS = {
   applied: ["적용됨", "tag-green"],
   pending: ["반영 대기", "tag-yellow"],
@@ -273,7 +275,7 @@ let registryItems = [];
 
 function registryCardHtml() {
   return card(
-    "메뉴·스킬 레지스트리",
+    "메뉴·스킬",
     "사이트 DB가 설정 정본입니다. 여기서 수정하면 반영 대기 상태로 저장되고, 동기화 에이전트가 실제 스킬 파일·크론에 반영한 뒤 적용됨으로 표시합니다",
     `<div class="filters" style="margin-bottom:12px;justify-content:flex-end;align-items:center">
        <span class="muted" id="reg-pending"></span>
@@ -322,7 +324,7 @@ async function loadRegistry() {
     registryItems = d.registry || [];
   } catch (e) {
     const list = $("#reg-list");
-    if (list) list.innerHTML = `<p class="empty">레지스트리 불러오기 실패: ${esc(friendlyErrorMessage(e))}</p>`;
+    if (list) list.innerHTML = `<p class="empty">스킬 목록 불러오기 실패: ${esc(friendlyErrorMessage(e))}</p>`;
     return;
   }
   renderRegistry();
@@ -332,7 +334,7 @@ function openRegistryEditor(item) {
   const isNew = !item;
   const v = (k) => esc(item?.[k] || "");
   openGenericModal({
-    title: isNew ? "스킬 추가" : `레지스트리 수정 · ${item.menu}`,
+    title: isNew ? "스킬 추가" : `스킬 수정 · ${item.menu}`,
     saveLabel: isNew ? "등록 (반영 대기)" : "저장 (반영 대기)",
     bodyHtml: `
       <div class="field-row">
@@ -911,7 +913,7 @@ export async function renderAdmin() {
   const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(wb)은 기록이 없어 확인 불가", `
     <div class="legend" style="gap:12px">
       ${(d.skills || []).map((sk) => `
-        <div class="legend-row"><span class="name">${esc(sk.name)} <span class="muted">${esc(sk.schedule)}</span></span>
+        <div class="legend-row skill-row"><span class="name">${esc(sk.name)} <span class="muted">${esc(sk.schedule)}</span></span>
           <span class="amt">${sk.evidence_at ? "최근 기록 " + esc(sk.evidence_at) : "기록 없음"}${sk.expected_at ? " · 예정 " + esc(sk.expected_at) : ""}</span>
           ${skillBadge(sk.status)}</div>`).join("") || '<p class="empty">스킬 정보가 없습니다</p>'}
     </div>`);
@@ -984,10 +986,7 @@ export async function renderAdmin() {
     <div class="stack">${perfHtml}</div>
     <div class="stack">${quotaHtml}</div>
     <div class="stack">${infraHtml}</div>
-    <div class="grid grid-2 stack">
-      ${healthHtml}
-      ${skillsHtml}
-    </div>
+    <div class="stack">${healthHtml}</div>
     <div class="stack">${card("상태코드 (최근 7일)", "2xx 정상 · 3xx 리다이렉트 · 4xx/5xx 에러", `
         <div class="legend" style="gap:12px">
           ${r.by_status_7d.map((x, i) => `
@@ -1047,8 +1046,9 @@ export async function renderAdmin() {
     ${panel("history", `
     <div>${historyCardHtml()}</div>
     `)}
-    ${panel("registry", `
-    <div>${registryCardHtml()}</div>
+    ${panel("skill", `
+    <div>${skillsHtml}</div>
+    <div class="stack">${registryCardHtml()}</div>
     `)}`;
   const paintReqChart = () => {
     const box = $("#req-chart", el);
