@@ -429,7 +429,20 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-dot-warn { background: #b45309; }
 .infra-dot-bad { background: var(--up); }
 .infra-dot-unknown { background: var(--faint); }
-@media (prefers-reduced-motion: reduce) { .infra-status-pulse, .infra-status-ok .infra-status-dot { animation: none; } }
+.infra-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-3); flex-wrap: wrap; }
+.infra-card-title { min-width: 0; }
+.infra-refresh-wrap { display: flex; align-items: center; gap: var(--sp-2); margin-left: auto; min-width: 0; }
+.infra-check-status { font-size: 12.5px; color: var(--muted-foreground); white-space: nowrap; }
+.infra-refresh-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.infra-refresh-btn:disabled { opacity: .75; cursor: wait; }
+.infra-refresh-icon { display: inline-block; font-size: 15px; line-height: 1; }
+.infra-refresh-btn.is-checking .infra-refresh-icon { animation: infra-spin .8s linear infinite; }
+@keyframes infra-spin { to { transform: rotate(360deg); } }
+.infra-status-checking .infra-status-dot { fill: var(--down); animation: infra-dot-blink .9s ease-in-out infinite; }
+.infra-status-checking .infra-status-pulse { stroke: var(--down); animation-duration: .9s; }
+.infra-dot-checking { background: var(--down); }
+@media (max-width: 560px) { .infra-refresh-btn { min-height: 40px; } .infra-check-status { white-space: normal; text-align: right; } }
+@media (prefers-reduced-motion: reduce) { .infra-status-pulse, .infra-status-ok .infra-status-dot, .infra-status-checking .infra-status-dot, .infra-refresh-btn.is-checking .infra-refresh-icon { animation: none; } }
 
 /* ---------- 차트 ---------- */
 .chart-wrap { position: relative; }

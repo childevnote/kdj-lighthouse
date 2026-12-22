@@ -56,8 +56,12 @@ check("노드 클릭 하이라이트·토글 해제",
   && admin.includes("selected === g.dataset.infraNode ? null"));
 check("노드 안 우측 상단 헬스 상태 점(크게) + 정상 펄스",
   admin.includes("const cx = x + w - 18, cy = y + 18") && admin.includes('infra-status-dot" cx="${cx}" cy="${cy}" r="8"') && admin.includes("infra-status-pulse") && admin.includes("infraStatuses")
-  && admin.includes("bindInfra(el, infraStatuses)")
+  && admin.includes("bindInfra(el, infraStatuses,") && admin.includes("computeInfraStatuses")
   && readFileSync(new URL("../public/style.css", import.meta.url), "utf8").includes("@keyframes infra-pulse"));
+check("구성도 수동 헬스체크 새로고침·체크 중 표시",
+  admin.includes("infra-refresh-btn") && admin.includes("헬스체크 진행 중")
+  && admin.includes('checking: "체크 중"') && admin.includes("infra-dot-checking")
+  && readFileSync(new URL("../public/style.css", import.meta.url), "utf8").includes(".infra-status-checking"));
 check("구성도 연결 정확성 (폰트 양쪽 기기·cs 정기·Worker 환율)",
   admin.includes('["iphone", "cdn"') && admin.includes('["pc", "cdn"')
   && admin.includes('["skills", "gcal"') && admin.includes('["worker", "yahoo"')
