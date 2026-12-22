@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -52,6 +52,35 @@ check("휴식 삭제 시 6일 주기", workoutRoutineForDate("2026-12-22", noRes
   && workoutRoutineForDate("2026-12-27", noRest)?.day === 6
   && workoutRoutineForDate("2026-12-28", noRest)?.day === 1
   && workoutRestDow(noRest) === null);
+
+// 휴식일 최대 4일: 운동하는 날만 세어 DAY 순서가 주를 넘어 이어진다
+const twoRest = { restDows: [1, 4], offset: 0, extra: {} };
+check("휴식 2일 순서 유지·반복",
+  ["2026-12-22", "2026-12-23", "2026-12-25", "2026-12-26", "2026-12-27",
+   "2026-12-29", "2026-12-30", "2027-01-01"].every((d, i) =>
+    workoutRoutineForDate(d, twoRest)?.day === [1, 2, 3, 4, 5, 6, 1, 2][i])
+  && workoutRoutineForDate("2026-12-24", twoRest) === null
+  && workoutRoutineForDate("2026-12-28", twoRest) === null
+  && workoutRestDows(twoRest).join(",") === "1,4");
+const fourRest = { restDows: [0, 1, 3, 5], offset: 0, extra: {} };
+check("휴식 4일 순서 유지·반복",
+  MAX_WORKOUT_REST_DAYS === 4
+  && ["2026-12-22", "2026-12-24", "2026-12-26", "2026-12-29", "2026-12-31", "2027-01-02"]
+    .every((d, i) => workoutRoutineForDate(d, fourRest)?.day === i + 1)
+  && workoutRestDows(fourRest).join(",") === "1,3,5,0");
+check("휴식 5일 입력은 4일로 제한",
+  workoutRestDows({ restDows: [1, 2, 3, 4, 5] }).length === 4);
+// 휴식 추가: 그날 DAY를 다음 운동일이 이어받아 건너뛰지 않는다
+const addedRest = workoutPlanWithRestDows(pulled, [1, 2], "2026-12-22");
+check("휴식 추가 시 순서 이어받기", addedRest.restDows.join(",") === "1,2"
+  && workoutRoutineForDate("2026-12-22", addedRest) === null
+  && workoutRoutineForDate("2026-12-23", addedRest)?.day === 2
+  && workoutRoutineForDate("2026-12-24", addedRest)?.day === 3);
+// 휴식 해제: 앞당겨진 운동일이 다음 DAY를 먼저 받는다
+const removedRest = workoutPlanWithRestDows(twoRest, [1], "2026-12-24");
+check("휴식 해제 시 순서 이어받기", removedRest.restDows.join(",") === "1"
+  && workoutRoutineForDate("2026-12-24", removedRest)?.day === 3
+  && workoutRoutineForDate("2026-12-25", removedRest)?.day === 4);
 
 // 피로도: 오늘 벤치 4세트(실패 1) → 가슴 피로도 > 삼두, 3일 뒤 감소
 const fatigueLogs = [1,2,3,4].map((set_no)=>({date:"2026-12-22",exercise:"바벨 벤치프레스",set_no,reps:8,done:1,to_failure:set_no===4?1:0}));
@@ -236,6 +265,13 @@ r = await call("PUT", "/api/workouts/plan", { rest: true, restDow: 1, offset: -1
 check("월 휴식 고정·당기기 저장", r.status === 200 && r.data.plan.restDow === 1 && r.data.plan.offset === -1);
 r = await call("PUT", "/api/workouts/plan", { rest: true, restDow: 7, offset: 0, extra: {}, sets: {} });
 check("잘못된 휴식 요일 400", r.status === 400);
+r = await call("PUT", "/api/workouts/plan", { rest: true, restDows: [4, 1, 0, 3], offset: 0, extra: {}, sets: {} });
+check("휴식 4일 저장·월~일 정렬", r.status === 200
+  && r.data.plan.restDows.join(",") === "1,3,4,0" && r.data.plan.restDow === 1);
+r = await call("PUT", "/api/workouts/plan", { rest: true, restDows: [1, 2, 3, 4, 5], offset: 0, extra: {}, sets: {} });
+check("휴식 5일이면 400", r.status === 400);
+r = await call("PUT", "/api/workouts/plan", { rest: true, restDows: [1, 1], offset: 0, extra: {}, sets: {} });
+check("휴식 요일 중복이면 400", r.status === 400);
 r = await call("PUT", "/api/workouts/plan", {
   rest: false, offset: 2,
   extra: { "1": [{ name: "인클라인 덤벨 플라이", sets: 3, target: "10~12", muscles: [["대흉근 중부", 100]] }] },

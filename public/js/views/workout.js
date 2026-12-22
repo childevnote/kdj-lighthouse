@@ -65,29 +65,49 @@ export const WORKOUT_DAYS = [
   ] },
 ];
 
-export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, offset: 0, extra: {}, sets: {}, replace: {} };
+export const MAX_WORKOUT_REST_DAYS = 4;
+export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {} };
 // 기준일: 2026-12-21(월) 휴식, 다음 날부터 DAY 1~6
 const ANCHOR = "2026-12-21";
 const mod = (n, m) => ((n % m) + m) % m;
 const daysSinceAnchor = (dateIso) =>
   Math.round((Date.parse(dateIso + "T00:00:00Z") - Date.parse(ANCHOR + "T00:00:00Z")) / 86400000);
+const dowOfIso = (dateIso) => new Date(dateIso + "T00:00:00Z").getUTCDay();
+// 휴식 요일은 월~일 순서로 정렬해 표시·저장한다 (0=일 … 6=토).
+const sortRestDows = (dows) => [...new Set(dows)]
+  .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+  .sort((a, b) => mod(a - 1, 7) - mod(b - 1, 7))
+  .slice(0, MAX_WORKOUT_REST_DAYS);
 
-// 날짜 → 루틴(DAY) 또는 null(휴식). 순서는 항상 DAY 1→6 유지.
-// 휴식 요일(restDow)은 고정하고, offset은 운동 할당만 이동한다:
-// +1 = 하루 밀기(DAY 1이 하루 뒤로), -1 = 하루 당기기(DAY 2가 하루 앞으로).
-// 예: 월 휴식 + offset -1 → 화 DAY 2, 수 DAY 3 … 일 DAY 1, 월 휴식.
-// 휴식 삭제(rest=false) 시 6일 주기로 돌아 요일이 매주 밀린다.
-// 구버전 plan(restDow 없음)은 offset이 휴식일까지 밀던 값이라, 표시가 바뀌지
-// 않게 휴식 요일로 환산하고 운동 회전은 0으로 정규화한다.
+// 날짜 → 루틴(DAY) 또는 null(휴식). 휴식일은 최대 4개 요일까지 지정할 수 있고,
+// 운동하는 날만 세어 DAY 1→6 순서를 그대로 이어 반복한다. 그래서 휴식이
+// 늘어도 DAY가 건너뛰거나 한 주 안에서 잘리지 않는다.
+// 예: 월·목 휴식 → 화 DAY 1, 수 DAY 2, 금 DAY 3, 토 DAY 4, 일 DAY 5,
+//     다음 화 DAY 6, 수 DAY 1 …
+// offset은 휴식 요일을 고정한 채 운동 할당만 이동한다:
+// +1 = 하루 밀기, -1 = 하루 당기기 (월 휴식 + -1 → 화 DAY 2 … 일 DAY 1).
+// 구버전 plan(restDows·restDow 없음)은 offset이 휴식일까지 밀던 값이라,
+// 표시가 바뀌지 않게 휴식 요일로 환산하고 운동 회전은 0으로 정규화한다.
 const routineFields = (src = {}) => {
   const base = { ...DEFAULT_WORKOUT_PLAN,
-    rest: src?.rest, restDow: src?.restDow, offset: src?.offset,
+    offset: src?.offset,
     extra: src?.extra || {}, sets: src?.sets || {}, replace: src?.replace || {} };
-  if (base.rest === false) return { ...base, restDow: null };
-  if (!Number.isInteger(src?.restDow) || src.restDow < 0 || src.restDow > 6) {
-    return { ...base, restDow: mod(1 + (Number(base.offset) || 0), 7), offset: 0 };
+  let restDows;
+  let offset = Number(base.offset) || 0;
+  if (src?.rest === false) {
+    restDows = [];
+  } else if (Array.isArray(src?.restDows)) {
+    restDows = sortRestDows(src.restDows.map(Number));
+  } else if (Number.isInteger(src?.restDow) && src.restDow >= 0 && src.restDow <= 6) {
+    restDows = [src.restDow];
+  } else if (src && ("rest" in src || "offset" in src)) {
+    restDows = [mod(1 + offset, 7)];
+    offset = 0;
+  } else {
+    restDows = [...DEFAULT_WORKOUT_PLAN.restDows];
   }
-  return base;
+  return { ...base, rest: restDows.length > 0,
+    restDow: restDows[0] ?? null, restDows, offset };
 };
 // 루틴 = 일주일 사이클 하나(휴식일·할당·DAY별 종목/세트 패턴). plan 최상위
 // 필드는 현재 루틴의 복사본이라 기존 계산이 그대로 동작하고, routines 목록이
@@ -104,11 +124,14 @@ export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
   // 옛 항목보다 우선하고 현재 루틴 항목에도 그대로 동기화된다 (자동 저장).
   const top = {};
   if (Array.isArray(src.routines) && src.routines.length) {
-    for (const k of ["rest", "restDow", "offset", "extra", "sets", "replace"]) {
+    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace"]) {
       if (k in src) top[k] = src[k];
     }
   }
-  const activeFields = routineFields({ ...active, ...top });
+  const merged = { ...active, ...top };
+  // 최상위에 옛 단일 휴식일만 있으면 routines의 restDows가 이기지 않게 지운다
+  if (!("restDows" in top) && ("restDow" in top || top.rest === false)) delete merged.restDows;
+  const activeFields = routineFields(merged);
   const name = String(src.name || active.name).slice(0, 40);
   routines = routines.map((r) => r.id === active.id
     ? { id: r.id, name, ...activeFields } : r);
@@ -121,19 +144,60 @@ export const workoutPlanPayload = (planArg) => {
     routines: routines.map((r) => r.id === activeRoutineId
       ? { id: r.id, name, ...fields } : r) };
 };
+// 기준일 다음 날부터 dateIso까지(기준일 이전이면 그 반대 구간) 운동하는
+// 날의 누적 개수. 연속한 운동일끼리는 정확히 1씩 늘어난다.
+function trainingOrdinal(dateIso, restDows) {
+  const rest = new Set(restDows);
+  const days = daysSinceAnchor(dateIso);
+  const n = Math.abs(days);
+  const perWeek = 7 - rest.size;
+  let count = Math.floor(n / 7) * perWeek;
+  const rem = n % 7;
+  for (let i = 0; i < rem; i++) {
+    // days>0: 기준일 다음 날부터, days<0: 기준일을 끝으로 하는 구간
+    const dow = days >= 0 ? mod(2 + i, 7) : mod(2 - rem + i, 7);
+    if (!rest.has(dow)) count++;
+  }
+  return days >= 0 ? count : -count;
+}
 export function workoutRoutineForDate(dateIso, plan = DEFAULT_WORKOUT_PLAN) {
   const normalized = normalizeWorkoutPlan(plan);
-  const offset = Number(normalized.offset) || 0;
-  if (normalized.rest === false) {
-    return WORKOUT_DAYS[mod(daysSinceAnchor(dateIso) - 1 - offset, 6)];
-  }
-  const dow = new Date(dateIso + "T00:00:00Z").getUTCDay();
-  if (dow === normalized.restDow) return null;
-  const slot = mod(dow - normalized.restDow, 7) - 1; // 휴식 다음 날이 0
-  return WORKOUT_DAYS[mod(slot - offset, 6)];
+  if (normalized.restDows.includes(dowOfIso(dateIso))) return null;
+  const index = trainingOrdinal(dateIso, normalized.restDows) - 1
+    - (Number(normalized.offset) || 0);
+  return WORKOUT_DAYS[mod(index, 6)];
 }
+export const workoutRestDows = (plan = DEFAULT_WORKOUT_PLAN) =>
+  normalizeWorkoutPlan(plan).restDows;
 export const workoutRestDow = (plan = DEFAULT_WORKOUT_PLAN) =>
   normalizeWorkoutPlan(plan).restDow;
+const restDaysLabel = (plan) =>
+  workoutRestDows(plan).map((dow) => `${DOW[dow]}요일`).join("·");
+// 휴식일을 바꿔도 루틴 순서가 끊기지 않게 offset을 맞춘다: 기준일 이후
+// 첫 운동일이 바꾸기 전 첫 운동일과 같은 DAY를 받는다. 휴식이 늘어 그날이
+// 쉬는 날이 되면 다음 운동일이 그 DAY를 이어받고, 휴식이 줄면 앞당겨진
+// 운동일이 그 DAY를 먼저 받는다 (DAY 건너뜀·반복 없음).
+export function workoutPlanWithRestDows(plan, restDows, referenceDate) {
+  const before = normalizeWorkoutPlan(plan);
+  const nextRestDows = sortRestDows((restDows || []).map(Number));
+  const next = { ...before, rest: nextRestDows.length > 0,
+    restDow: nextRestDows[0] ?? null, restDows: nextRestDows };
+  if (!referenceDate) return normalizeWorkoutPlan(next);
+  const firstTraining = (restSet) => {
+    let d = referenceDate;
+    while (restSet.includes(dowOfIso(d))) d = addDaysIso(d, 1);
+    return d;
+  };
+  const beforeDate = firstTraining(before.restDows);
+  const afterDate = firstTraining(nextRestDows);
+  const beforeIndex = trainingOrdinal(beforeDate, before.restDows) - 1
+    - (Number(before.offset) || 0);
+  const wanted = mod(trainingOrdinal(afterDate, nextRestDows) - 1 - beforeIndex, 6);
+  const oldOffset = Number(before.offset) || 0;
+  // offset은 6으로 나눈 나머지만 할당에 영향을 주므로 기존 값과 가장 가깝게 맞춘다
+  const delta = mod(wanted - oldOffset + 3, 6) - 3;
+  return normalizeWorkoutPlan({ ...next, offset: oldOffset + delta });
+}
 
 export const muscleText = (muscles) =>
   (muscles || []).map(([part, pct]) => `${part} ${pct}%`).join(" · ");
@@ -678,26 +742,30 @@ function overviewHtml() {
 }
 
 function settingsHtml() {
-  const restDow = workoutRestDow(plan);
+  const restDows = workoutRestDows(plan);
   const dowOrder = [1, 2, 3, 4, 5, 6, 0]; // 월~일
-  const chips = dowOrder.map((dow) =>
-    `<button type="button" class="filter-chip ${restDow === dow ? "active" : ""}"
-      data-workout-rest="${dow}" aria-pressed="${restDow === dow}" title="${DOW[dow]}요일">${DOW[dow]}</button>`).join("")
-    + `<button type="button" class="filter-chip workout-chip-danger ${plan.rest === false ? "active" : ""}"
-      data-workout-rest="none" aria-pressed="${plan.rest === false}">휴식 없음</button>`;
+  const chips = dowOrder.map((dow) => {
+    const on = restDows.includes(dow);
+    const full = !on && restDows.length >= MAX_WORKOUT_REST_DAYS;
+    return `<button type="button" class="filter-chip ${on ? "active" : ""}"
+      data-workout-rest="${dow}" aria-pressed="${on}" ${full ? 'aria-disabled="true"' : ""}
+      title="${DOW[dow]}요일${full ? " (휴식일은 최대 4일까지 지정할 수 있습니다)" : ""}">${DOW[dow]}</button>`;
+  }).join("")
+    + `<button type="button" class="filter-chip workout-chip-danger ${restDows.length === 0 ? "active" : ""}"
+      data-workout-rest="none" aria-pressed="${restDows.length === 0}">휴식 없음</button>`;
   return `<div class="card workout-settings">
     <div class="workout-settings-line">
       <h3 class="card-title workout-settings-title">루틴 설정</h3>
-      <span class="workout-setting-label">휴식일</span>
+      <span class="workout-setting-label">휴식일 (최대 4일)</span>
       <div class="workout-chips">${chips}</div>
       <div class="workout-shift">
         <button type="button" class="btn" data-workout-shift="-1">← 당기기</button>
         <button type="button" class="btn" data-workout-shift="1">밀기 →</button>
       </div>
     </div>
-    <p class="card-desc workout-setting-note">${plan.rest === false
-      ? "휴식이 없습니다. DAY 1~6이 6일 주기로 돌아 요일이 매주 밀립니다. 운동 순서는 DAY 1부터 DAY 6까지 그대로 유지됩니다."
-      : `지금은 ${DOW[restDow]}요일이 휴식입니다. 다른 요일을 누르면 휴식일만 그 요일로 옮겨지고, 밀기/당기기는 휴식일을 고정한 채 운동 할당만 이동합니다. 운동 순서는 DAY 1부터 DAY 6까지 그대로 유지됩니다.`}</p>
+    <p class="card-desc workout-setting-note">${restDows.length === 0
+      ? "휴식이 없습니다. DAY 1부터 DAY 6까지 순서대로 계속 반복됩니다."
+      : `지금은 ${restDaysLabel(plan)}이 휴식입니다. 요일을 눌러 휴식일을 최대 4일까지 추가하거나 해제할 수 있습니다. 휴식일이 늘어나도 운동하는 날만 세어 DAY 1부터 DAY 6까지 순서가 그대로 이어져 반복되고, 밀기/당기기는 휴식일을 고정한 채 운동 할당만 이동합니다.`}</p>
   </div>`;
 }
 
@@ -785,7 +853,7 @@ function routineTabHtml(monday) {
     return `<div class="workout-routine-row ${active ? "active" : ""}">
       <div class="workout-ex-main">
         <h3 class="card-title">${esc(r.name)}${active ? ` <span class="workout-custom-badge">현재 루틴</span>` : ""}</h3>
-        <p class="card-desc">${r.rest === false ? "휴식 없음 · 6일 주기" : `${DOW[workoutRestDow(r)]}요일 휴식`} · 종목 ${exCount}개 · 주 ${setCount}세트</p>
+        <p class="card-desc">${workoutRestDows(r).length === 0 ? "휴식 없음" : `${restDaysLabel(r)} 휴식`} · 종목 ${exCount}개 · 주 ${setCount}세트</p>
       </div>
       <span class="workout-ex-actions">
         ${active ? "" : `<button type="button" class="btn" data-workout-routine-use="${esc(r.id)}">이 루틴 사용</button>`}
@@ -825,7 +893,7 @@ function draw(el, monday) {
   const weekDays = Array.from({ length: 7 }, (_, i) => addDaysIso(monday, i));
   const weekDone = weekDays.reduce((s, d) => s + dayStats(d).done, 0);
   const weekTotal = weekDays.reduce((s, d) => s + dayStats(d).total, 0);
-  const restDow = workoutRestDow(plan);
+  const restDows = workoutRestDows(plan);
 
   const weekStrip = `<div class="workout-week stack" role="tablist" aria-label="요일 선택">
     ${weekDays.map((d) => {
@@ -848,9 +916,9 @@ function draw(el, monday) {
   const head = pageHead("운동", tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
     : tab === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
     : tab === "routine" ? "일주일 사이클 루틴을 관리합니다."
-    : plan.rest === false
+    : restDows.length === 0
     ? "휴식 없이 DAY 1부터 DAY 6까지 순서대로 진행합니다."
-    : `${DOW[restDow]}요일은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`,
+    : `${restDaysLabel(plan)}은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`,
     `<div class="workout-head-actions">
       ${segTabs(WORKOUT_TABS, tab, { dataAttr: "workout-tab", label: "운동 탭" })}
       ${tab === "home" ? `<div class="workout-nav">
@@ -868,7 +936,7 @@ function draw(el, monday) {
     <div class="card">${statBlock({ label: "선택일 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
       sub: "완료 세트의 무게 × 횟수 합계입니다." })}</div>
     <div class="card">${statBlock({ label: "이번 주 진행", value: `${weekDone} / ${weekTotal}세트`,
-      sub: plan.rest === false ? "휴식 없는 7일 기준입니다." : "휴식일을 제외한 6일 기준입니다.",
+      sub: `이번 주 운동일 ${7 - restDows.length}일 기준입니다.`,
       bar: { ratio: weekTotal ? weekDone / weekTotal : 0 } })}</div>
     <div class="card">${statBlock({ label: "실패지점 비율",
       value: routine && stats.done ? `${Math.round(failureRatio * 100)}%` : "-",
@@ -880,7 +948,7 @@ function draw(el, monday) {
   if (!routine) {
     body = `<div class="card stack"><div class="workout-rest">
       <p class="workout-rest-title">오늘은 쉬는 날입니다.</p>
-      <p class="card-desc">${DOW[restDow]}요일은 휴식입니다. 위 요일을 눌러 다른 날 기록을 확인하거나 미리 볼 수 있습니다.</p>
+      <p class="card-desc">${restDaysLabel(plan)}은 휴식입니다. 위 요일을 눌러 다른 날 기록을 확인하거나 미리 볼 수 있습니다.</p>
     </div></div>`;
   } else {
     const dayLogs = logs.filter((l) => l.date === selectedDate);
@@ -1002,9 +1070,9 @@ function beginWorkoutTabLoading(el, btn) {
   if (desc) desc.textContent = id === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
     : id === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
     : id === "routine" ? "일주일 사이클 루틴을 관리합니다."
-    : plan.rest === false
+    : workoutRestDows(plan).length === 0
     ? "휴식 없이 DAY 1부터 DAY 6까지 순서대로 진행합니다."
-    : `${DOW[workoutRestDow(plan)]}요일은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`;
+    : `${restDaysLabel(plan)}은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`;
   const nav = el.querySelector(".workout-nav");
   if (nav) nav.style.display = id === "home" ? "" : "none";
   const head = el.querySelector(".page-head");
@@ -1189,21 +1257,29 @@ function bind(el, monday) {
     await renderWorkout();
   });
 
-  // 휴식일 수정·삭제
+  // 휴식일 추가·해제 (최대 4일). 바꿔도 DAY 순서는 끊기지 않는다.
   el.querySelectorAll("[data-workout-rest]").forEach((b) =>
     b.addEventListener("click", () => {
       const value = b.dataset.workoutRest;
+      const current = workoutRestDows(plan);
       if (value === "none") {
-        if (plan.rest === false) return;
-        savePlan(el, monday, { ...normalizeWorkoutPlan(plan), rest: false, restDow: null }, "휴식을 삭제했습니다.");
+        if (current.length === 0) return;
+        savePlan(el, monday,
+          workoutPlanWithRestDows(plan, [], selectedDate),
+          "휴식일을 모두 해제했습니다. DAY 순서는 그대로 이어집니다.");
         return;
       }
       const targetDow = Number(value);
-      if (workoutRestDow(plan) === targetDow) return;
-      // 휴식 요일만 바꾸고 운동 회전(offset)은 그대로 둔다
+      const on = current.includes(targetDow);
+      if (!on && current.length >= MAX_WORKOUT_REST_DAYS) {
+        setSaveState(el, "휴식일은 최대 4일까지 지정할 수 있습니다.");
+        return;
+      }
+      const next = on ? current.filter((d) => d !== targetDow) : [...current, targetDow];
       savePlan(el, monday,
-        { ...normalizeWorkoutPlan(plan), rest: true, restDow: targetDow },
-        `휴식일을 ${DOW[targetDow]}요일로 바꿨습니다.`);
+        workoutPlanWithRestDows(plan, next, selectedDate),
+        on ? `${DOW[targetDow]}요일 휴식을 해제했습니다. DAY 순서는 그대로 이어집니다.`
+          : `${DOW[targetDow]}요일을 휴식일로 추가했습니다. DAY 순서는 그대로 이어집니다.`);
     }));
 
   // 순서 밀기/당기기 (운동 순서는 유지, 할당만 하루 이동)

@@ -5686,9 +5686,9 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const row = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
-      let plan = { rest: true, restDow: 1, offset: 0, extra: {}, sets: {}, replace: {},
+      let plan = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {},
         name: "푸시풀하체", activeRoutineId: "routine-1",
-        routines: [{ id: "routine-1", name: "푸시풀하체", rest: true, restDow: 1,
+        routines: [{ id: "routine-1", name: "푸시풀하체", rest: true, restDow: 1, restDows: [1],
           offset: 0, extra: {}, sets: {}, replace: {} }] };
       if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
       return json({ plan });
@@ -5698,13 +5698,33 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       // 루틴 하나 = 일주일 사이클(휴식일·할당·DAY별 패턴). routines 목록 전체를
       // 검증해 저장하고, 최상위 필드는 현재 루틴 복사본으로 유지한다.
       const parseRoutine = (src) => {
-      const rest = src?.rest !== false;
-      // 휴식 요일은 고정값(restDow), offset은 운동 할당 회전만 뜻한다.
-      // 구버전 클라이언트(restDow 없음)는 offset이 휴식일까지 밀던 값이라 환산한다.
-      let restDow = src?.restDow == null ? null : Number(src.restDow);
-      if (rest && restDow != null
-        && (!Number.isInteger(restDow) || restDow < 0 || restDow > 6)) {
-        throw new HttpError(400, "휴식 요일 값이 올바르지 않습니다.");
+      // 휴식 요일은 최대 4개(restDows)가 정본이고 restDow는 첫 휴식 요일만
+      // 담은 구버전 호환 필드다. offset은 운동 할당 회전만 뜻한다.
+      // 구버전 클라이언트(restDows·restDow 없음)는 offset이 휴식일까지
+      // 밀던 값이라 휴식 요일로 환산하고 offset은 0으로 정규화한다.
+      let restDows = null;
+      if (src?.restDows != null) {
+        if (!Array.isArray(src.restDows) || src.restDows.length > 4) {
+          throw new HttpError(400, "휴식일은 최대 4일까지 지정할 수 있습니다.");
+        }
+        restDows = src.restDows.map((d) => Number(d));
+        if (restDows.some((d) => !Number.isInteger(d) || d < 0 || d > 6)
+          || new Set(restDows).size !== restDows.length) {
+          throw new HttpError(400, "휴식 요일 값이 올바르지 않습니다.");
+        }
+        if (src?.rest === false && restDows.length) {
+          throw new HttpError(400, "휴식 요일 값이 올바르지 않습니다.");
+        }
+        // 월~일 순서로 정렬해 저장한다
+        restDows.sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+      } else if (src?.rest === false) {
+        restDows = [];
+      } else if (src?.restDow != null) {
+        const restDow = Number(src.restDow);
+        if (!Number.isInteger(restDow) || restDow < 0 || restDow > 6) {
+          throw new HttpError(400, "휴식 요일 값이 올바르지 않습니다.");
+        }
+        restDows = [restDow];
       }
       const offset = Number(src?.offset);
       if (!Number.isInteger(offset) || offset < -366 || offset > 366) {
@@ -5810,9 +5830,10 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
             ...(muscles ? { muscles } : {}) };
         }
       }
-      if (!rest) restDow = null;
-      else if (restDow == null) restDow = ((1 + offset) % 7 + 7) % 7;
-      return { rest, restDow, offset: src?.restDow == null && rest ? 0 : offset, extra, sets, replace };
+      const legacy = restDows == null;
+      if (legacy) restDows = [((1 + offset) % 7 + 7) % 7];
+      return { rest: restDows.length > 0, restDow: restDows[0] ?? null, restDows,
+        offset: legacy ? 0 : offset, extra, sets, replace };
       };
       const routineName = (v) => {
         const name = String(v || "").trim();
