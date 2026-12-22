@@ -578,7 +578,16 @@ export function skeletonHtml(view, opts = {}) {
         catch { return "home"; }
       })();
       const whead = head(skelSeg(wtab === "home" ? 340 : 260));
-      if (wtab === "exercises" || wtab === "history") {
+      if (wtab === "exercises") {
+        // 신체도 카드(앞·뒤 2열) + 종목 DB 카드(큰 부위 라디오·검색·목록)
+        return `${whead}<div class="stack">${skeletonCard(`${skelHead("120px")}
+          <div class="workout-body-grid">
+            <div class="skel skel-chart" style="height:280px"></div>
+            <div class="skel skel-chart" style="height:280px"></div>
+          </div>${skelLine("80%", 12, "margin-top:12px")}`)}</div>
+          <div class="stack">${skelRowsCard(8)}</div>`;
+      }
+      if (wtab === "history") {
         return `${whead}<div class="stack">${skelRowsCard(8)}</div>`;
       }
       if (wtab === "routine") {

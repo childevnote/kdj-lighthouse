@@ -1,7 +1,7 @@
 // 운동 루틴 체크 — DAY 1~6 순서 유지, 휴식일 편집·삭제, 순서 밀기/당기기,
 // 종목 추가, 세트별 무게·횟수·실패지점 기록. 설정(plan)은 DB settings.workout_plan.
 import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage, navigateTo, colorOf } from "../core.js";
-import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState, skeletonHtml } from "../components.js";
+import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState, skeletonHtml, filterChips } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
 import { syncIndicatorNow } from "../motion.js";
 import { barChart, bindTips } from "../ui.js";
@@ -388,6 +388,36 @@ export const expandMuscleParts = (muscles) => (muscles || []).flatMap(([part, pc
     : COARSE_PART_SPLIT[part]
       ? COARSE_PART_SPLIT[part].map(([sub, share]) => [sub, pct * share / 100])
       : [[part, pct]]);
+// 종목 탭 큰 부위 선택(라디오): 세부 부위를 큰 부위로 묶는다.
+// 종목의 큰 부위 비중은 세부 부위 자극 비율을 합산한 값이며,
+// 비중이 15% 이상인 종목만 그 부위 목록에 넣는다 (보조 자극만 있는 종목 제외).
+export const WORKOUT_MUSCLE_GROUPS = [
+  { id: "all", label: "전체", parts: [] },
+  { id: "chest", label: "가슴", parts: ["대흉근 상부", "대흉근 중부", "대흉근 하부"] },
+  { id: "back", label: "등", parts: ["승모근 상부", "승모근 중부", "승모근 하부",
+    "광배근 상부", "광배근 하부", "능형근", "대원근", "소원근", "척추기립근"] },
+  { id: "shoulders", label: "어깨", parts: ["전면 삼각근", "측면 삼각근", "후면 삼각근"] },
+  { id: "arms", label: "팔", parts: ["이두근", "상완근",
+    "삼두근 장두", "삼두근 외측두", "삼두근 내측두"] },
+  { id: "legs", label: "하체", parts: ["대퇴직근", "외측광근", "내측광근", "박근",
+    "장내전근", "장요근", "대퇴근막장근", "대둔근", "중둔근",
+    "대퇴이두근", "반건양근", "반막양근"] },
+  { id: "abs", label: "복근", parts: ["상복근", "중복근", "하복근", "외복사근", "내복사근"] },
+  { id: "forearms", label: "전완", parts: ["전완 굴곡근", "전완 신전근"] },
+  { id: "calves", label: "종아리", parts: ["전경골근", "장지신근",
+    "비복근 내측두", "비복근 외측두", "가자미근"] },
+];
+export const WORKOUT_GROUP_MIN_SHARE = 15;
+export function exerciseGroupShare(muscles, groupId) {
+  const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.id === groupId);
+  if (!group || group.id === "all") return 100;
+  const parts = new Set(group.parts);
+  return expandMuscleParts(muscles)
+    .reduce((sum, [part, pct]) => sum + (parts.has(part) ? pct : 0), 0);
+}
+export const muscleGroupOfPart = (part) =>
+  WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part))?.id || null;
+
 // 자극 비율 정본은 D1 exercise_muscle_targets (API /api/workouts/targets).
 // targets: { 종목명: [[근육, %], ...] } (별칭은 서버가 종목명으로 함께 내려준다)
 // 기록은 종목명 문자열이 아니라 고정 ID로 연결한다: DB 종목은 db:<targets.id>,
@@ -581,7 +611,7 @@ let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {} };
 let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육, %], ...])
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
-let historyLogs = null; let catalogQuery = ""; let volumeMode = "month";
+let historyLogs = null; let catalogQuery = ""; let catalogGroup = "all"; let volumeMode = "month";
 let exerciseCols = 2; let exerciseColsLoaded = false; let muscleDetailOpen = false;
 let editingRoutineId = null; let editingDraft = null; let editingDay = 1; let savingRoutineEdit = false; // 루틴 탭 수정 폼 임시 상태 (수정완료 전 미저장)
 const cloneRoutine = (r) => JSON.parse(JSON.stringify(r));
@@ -819,7 +849,7 @@ function fatigueHtml() {
     || (SHAPE_GROUPS[part] || []).some((sub) => todayParts.has(sub));
   const bodyPaths = (shapes) => shapes.map(({ part, d }) => part === "base"
     ? `<path d="${d}" class="workout-body-base"/>`
-    : `<path d="${d}" ${fillOf(part)} data-body-part="${esc(part)}"${isTodayPart(part) ? ' data-body-today="1"' : ""}
+    : `<path d="${d}" ${fillOf(part)} data-body-part="${esc(part)}" data-body-group="${esc(muscleGroupOfPart((SHAPE_GROUPS[part] || [part])[0]) || "")}"${isTodayPart(part) ? ' data-body-today="1"' : ""}
         data-body-name="${esc(SHAPE_GROUPS[part] ? `${part} (${SHAPE_GROUPS[part].join("·")})` : part)}"
         data-body-fatigue="피로도 ${rowOf(part)?.fatigue ?? 0}% · 회복 ${100 - (rowOf(part)?.fatigue ?? 0)}%${isTodayPart(part) ? " · 오늘 루틴 부위" : ""}"></path>`).join("");
   const panel = (title, shapes, groups) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
@@ -1066,12 +1096,23 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
 }
 
 
-// ---------- 종목 탭: 종목 DB(타깃 비율) 목록 ----------
+// ---------- 종목 탭: 신체도(홈과 동일) + 큰 부위 라디오 + 종목 DB 목록 ----------
 function exercisesTabHtml() {
   const names = Object.keys(targetMuscles).filter((n) => !(n in targetAliases))
     .sort((a, b) => a.localeCompare(b, "ko"));
+  const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.id === catalogGroup)
+    || WORKOUT_MUSCLE_GROUPS[0];
+  const shareOf = (n) => exerciseGroupShare(targetMuscles[n] || [], group.id);
+  const counts = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id,
+    g.id === "all" ? names.length
+      : names.filter((n) => exerciseGroupShare(targetMuscles[n] || [], g.id)
+        >= WORKOUT_GROUP_MIN_SHARE).length]));
   const q = catalogQuery.trim().toLowerCase();
-  const hits = q ? names.filter((n) => n.toLowerCase().includes(q)) : names;
+  let hits = names.filter((n) => (!q || n.toLowerCase().includes(q))
+    && (group.id === "all" || shareOf(n) >= WORKOUT_GROUP_MIN_SHARE));
+  if (group.id !== "all") {
+    hits = [...hits].sort((a, b) => shareOf(b) - shareOf(a) || a.localeCompare(b, "ko"));
+  }
   const shown = hits.slice(0, 200);
   const rows = shown.map((n) => {
     const muscles = targetMuscles[n] || [];
@@ -1080,18 +1121,24 @@ function exercisesTabHtml() {
     return `<div class="workout-db-row">
       <span class="workout-db-name">${esc(n)}</span>
       <span class="workout-db-muscles">${muscles.length ? esc(top) : "자극 비율 없음"}</span>
-      <span class="workout-custom-badge">${targetStatus[n] === "excluded" ? "제외" : "비율 있음"}</span>
+      <span class="workout-custom-badge">${group.id !== "all"
+        ? `${esc(group.label)} ${Math.round(shareOf(n))}%`
+        : targetStatus[n] === "excluded" ? "제외" : "비율 있음"}</span>
     </div>`;
   }).join("");
-  return `<div class="card stack">
+  const groupChips = filterChips(
+    WORKOUT_MUSCLE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts.get(g.id) })),
+    group.id, { name: "workout-catalog-group", label: "큰 부위 선택" });
+  return `${fatigueHtml()}<div class="card stack workout-catalog-card">
     <div class="workout-ex-head"><div class="workout-ex-main">
       <h3 class="card-title">종목 DB</h3>
-      <p class="card-desc">종목별 타깃 근육 비율 ${targetCount || names.length}종입니다. 홈에서 종목을 추가·교체할 때 이 DB를 검색합니다.</p>
+      <p class="card-desc">종목별 타깃 근육 비율 ${targetCount || names.length}종입니다. 큰 부위를 고르거나 신체도 부위를 누르면 그 부위 비중이 ${WORKOUT_GROUP_MIN_SHARE}% 이상인 종목만 비중 높은 순으로 보여줍니다. 홈에서 종목을 추가·교체할 때 이 DB를 검색합니다.</p>
     </div></div>
+    <div class="workout-catalog-groups">${groupChips}</div>
     <label class="field"><span>종목 검색</span>
       <input type="search" data-workout-catalog-search placeholder="종목 이름을 검색해 주세요."
         value="${esc(catalogQuery)}"></label>
-    <p class="card-desc workout-db-count">${hits.length.toLocaleString("ko-KR")}종${hits.length > shown.length ? ` 중 ${shown.length}종 표시` : ""}</p>
+    <p class="card-desc workout-db-count">${group.id === "all" ? "" : `${esc(group.label)} · `}${hits.length.toLocaleString("ko-KR")}종${hits.length > shown.length ? ` 중 ${shown.length}종 표시` : ""}</p>
     <div class="workout-db-list">${rows || emptyState("검색 결과가 없습니다.")}</div>
   </div>`;
 }
@@ -1440,6 +1487,11 @@ function bind(el, monday) {
         endWorkoutTabLoading(el, seq);
       }
     }));
+  el.querySelectorAll('input[name="workout-catalog-group"]').forEach((radio) =>
+    radio.addEventListener("change", () => {
+      catalogGroup = radio.value;
+      draw(el, monday);
+    }));
   el.querySelector("[data-workout-catalog-search]")?.addEventListener("input", (e) => {
     catalogQuery = e.target.value;
     const pos = e.target.selectionStart;
@@ -1710,6 +1762,15 @@ function bind(el, monday) {
     };
     figure.addEventListener("pointermove", show);
     figure.addEventListener("pointerdown", show);
+    figure.addEventListener("click", (e) => {
+      if (workoutTab() !== "exercises") return;
+      const groupId = e.target.closest?.("[data-body-part]")?.dataset.bodyGroup;
+      if (!groupId) return;
+      catalogGroup = catalogGroup === groupId ? "all" : groupId;
+      draw(el, monday);
+      el.querySelector(".workout-catalog-card")
+        ?.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
     figure.addEventListener("pointerleave", clear);
     figure.addEventListener("pointercancel", clear);
   });

@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -459,6 +459,26 @@ const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", impo
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
+check("종목 탭 신체도 동일 기능 + 큰 부위 라디오 선택",
+  workoutTabSrc.includes("return `${fatigueHtml()}<div class=\"card stack workout-catalog-card\">")
+  && workoutTabSrc.includes('name: "workout-catalog-group", label: "큰 부위 선택"')
+  && workoutTabSrc.includes("filterChips(")
+  && workoutTabSrc.includes('data-body-group=')
+  && workoutTabSrc.includes('input[name="workout-catalog-group"]')
+  && skeletonHtml("workout", { workoutTab: "exercises" }).includes("workout-body-grid"));
+check("큰 부위 비중 합산·15% 기준", (() => {
+  const bench = [["대흉근 중부", 45], ["대흉근 상부", 15], ["대흉근 하부", 10],
+    ["삼두근 장두", 8], ["삼두근 외측두", 7], ["삼두근 내측두", 5], ["전면 삼각근", 10]];
+  return WORKOUT_MUSCLE_GROUPS.map((g) => g.label).join(",")
+      === "전체,가슴,등,어깨,팔,하체,복근,전완,종아리"
+    && WORKOUT_GROUP_MIN_SHARE === 15
+    && exerciseGroupShare(bench, "chest") === 70
+    && exerciseGroupShare(bench, "arms") === 20
+    && exerciseGroupShare(bench, "shoulders") === 10
+    && exerciseGroupShare([["가슴", 80], ["삼두", 20]], "chest") === 80
+    && muscleGroupOfPart("광배근 상부") === "back"
+    && muscleGroupOfPart("대둔근") === "legs";
+})());
 check("루틴 탭 2열(1:3)·수정/수정완료·임시 편집 안내", !workoutTabSrc.includes("data-workout-routine-add-copy")
   && !workoutTabSrc.includes("data-workout-routine-rename")
   && workoutTabSrc.includes(">복제</button>")

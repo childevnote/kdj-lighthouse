@@ -435,7 +435,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-status-ok .infra-status-dot { fill: var(--ok); animation: infra-dot-blink 3.2s ease-in-out infinite; }
 .infra-status-warn .infra-status-dot { fill: #b45309; }
 .infra-status-bad .infra-status-dot { fill: var(--up); }
-.infra-status-pulse { fill: none; stroke: var(--ok); stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; animation: infra-pulse 3.2s ease-out infinite; }
+.infra-status-pulse { fill: none; stroke: var(--ok); stroke-width: 2; opacity: 0; transform-origin: 0 0; animation: infra-pulse 3.2s ease-out infinite; }
 .infra-status-pulse-late { animation-delay: 1.6s; }
 @keyframes infra-pulse { 0% { transform: scale(.95); opacity: .4; } 100% { transform: scale(1.45); opacity: 0; } }
 @keyframes infra-dot-blink { 0%, 100% { opacity: 1; } 50% { opacity: .88; } }
@@ -457,7 +457,6 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-status-checking .infra-status-pulse-late { animation-delay: .45s; }
 .infra-dot-checking { background: var(--down); }
 @media (max-width: 560px) { .infra-refresh-btn { min-height: 40px; } .infra-check-status { white-space: normal; text-align: right; } }
-@media (prefers-reduced-motion: reduce) { .infra-status-pulse, .infra-status-ok .infra-status-dot, .infra-status-checking .infra-status-dot, .infra-refresh-btn.is-checking .infra-refresh-icon { animation: none; } }
 
 /* ---------- 차트 ---------- */
 .chart-wrap { position: relative; }
@@ -1911,9 +1910,10 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .search-pill { transition: border-color .15s ease, box-shadow .15s ease; }
 .weight-fill { width: 100%; transform-origin: left center; transition: transform .5s cubic-bezier(.25, .8, .35, 1); }
 
-/* 움직임 끄기: 전체 애니메이션·전환 차단 (JS 쪽은 motion.js가 따로 확인) */
+/* 움직임 끄기: 전체 애니메이션·전환 차단 (JS 쪽은 motion.js가 따로 확인).
+   인프라 상태 점·새로고침 아이콘 같은 소형 실시간 상태 표시는 Windows 시각 효과 끄기·원격 데스크톱 등에서도 유지한다 */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *:not(.infra-status-pulse):not(.infra-status-dot):not(.infra-refresh-icon), *::before, *::after {
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
@@ -2285,11 +2285,12 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 /* 홈 최상단 2열: 볼륨 그래프 + 연속 운동주 (좁은 너비는 grid-2 규칙대로 1열) */
 .workout-overview { align-items: stretch; }
 .workout-volume-card, .workout-streak-card { min-width: 0; }
-.workout-bw-field { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); font-size: 13px; font-weight: 600; color: var(--muted-foreground); min-width: 0; }
+.workout-bw-field { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); font-size: 13px; font-weight: 600; color: var(--muted-foreground); min-width: 0; }
 .workout-bw-field input { width: 180px; max-width: 100%; min-width: 0; min-height: 42px; padding: 0 12px;
   border: 1px solid var(--input); border-radius: 8px; background: var(--card); color: var(--foreground);
   font: inherit; font-size: 14.5px; }
 .workout-bw-field input:focus { outline: 0; border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
+.workout-bw-status { font-size: 12.5px; font-weight: 500; color: var(--muted-foreground); min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 768px) { .workout-bw-field input { font-size: 16px; } }
 .workout-volume-card .workout-ex-head, .workout-streak-card .workout-ex-head { margin-bottom: var(--sp-3); }
 .workout-volume-card .seg { flex: none; }
@@ -2498,8 +2499,9 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-fatigue-pct.high { color: var(--up); }
 .workout-fatigue-ago { font-size: 12px; color: var(--muted-foreground); }
 .workout-fatigue-basis { margin-top: var(--sp-4); }
-.workout-catalog-results { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); }
-.workout-catalog-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+.workout-catalog-results { position: relative; display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
+.workout-catalog-results:empty { margin-bottom: 0; }
+.workout-catalog-item { display: flex; flex: none; flex-direction: column; align-items: flex-start; gap: 2px;
   min-height: 44px; padding: var(--sp-2) var(--sp-3); text-align: left; font: inherit;
   background: var(--card); color: var(--foreground); border: 1px solid var(--border);
   border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
@@ -2555,6 +2557,9 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-body-label .workout-fatigue-ago { font-size: 11px; }
 }
 .workout-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); min-width: 0; }
+.workout-catalog-groups { margin-top: var(--sp-3); min-width: 0; }
+.workout-catalog-groups .filter-chips { margin-bottom: var(--sp-3); }
+@media (max-width: 768px) { .workout-catalog-groups .filter-chip { min-height: 40px; } }
 .workout-db-count { margin-top: var(--sp-3); }
 .workout-db-list { margin-top: var(--sp-2); }
 .workout-db-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 2fr) auto; align-items: center; gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--border); }
@@ -2565,12 +2570,13 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-history-ex { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--border); }
 .workout-history-name { font-size: 13.5px; font-weight: 750; min-width: 0; overflow-wrap: anywhere; }
 .workout-history-sets { font-size: 12.5px; color: var(--muted-foreground); min-width: 0; overflow-wrap: anywhere; }
-.workout-routine-list { display: flex; flex-direction: column; }
-.workout-routine-row { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) 0; border-top: 1px solid var(--border); }
-.workout-routine-row:first-child { border-top: 0; }
-.workout-routine-row .workout-ex-actions { flex-wrap: wrap; justify-content: flex-end; }
-.workout-routine-row .btn { min-height: 40px; }
-.workout-day-static { cursor: default; min-height: 76px; }
+.workout-routine-list { display: flex; flex-direction: column; gap: var(--sp-3); }
+.workout-routine-row { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.workout-routine-row.active { border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); }
+.workout-routine-row .btn { width: 100%; min-width: 0; min-height: 40px; padding: 0 var(--sp-2); justify-content: center; font-size: 13px; white-space: nowrap; }
+.workout-routine-actions { display: flex; flex-direction: column; gap: var(--sp-2); }
+.workout-routine-actions-main, .workout-routine-actions-sub { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.workout-routine-actions-main:not(.has-use) { grid-template-columns: minmax(0, 1fr); }
 .workout-routine-days { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); margin-top: var(--sp-4); }
 .workout-routine-day { min-width: 0; }
 .workout-routine-day-title { margin: 0 0 var(--sp-1); font-size: 13.5px; font-weight: 800; }
@@ -2578,18 +2584,28 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-db-row { grid-template-columns: minmax(0, 1fr) auto; }
   .workout-db-muscles { grid-column: 1 / -1; }
   .workout-history-ex { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
-  .workout-routine-row { flex-direction: column; }
-  .workout-routine-row .workout-ex-actions { margin-left: 0; justify-content: flex-start; }
   .workout-routine-days { grid-template-columns: minmax(0, 1fr); }
   .workout-head-actions { justify-content: flex-start; }
 }
 .workout-db-row .workout-custom-badge { justify-self: start; }
 
-/* 운동: 루틴 수정 폼 (홈 종목 카드 재사용) */
+/* 운동: 루틴 목록·수정 폼 2열(1:3, 좁은 화면은 1열) */
+.workout-routine-layout { grid-template-columns: minmax(250px, 1fr) minmax(0, 3fr); align-items: start; }
+.workout-routine-list-card, .workout-routine-edit { min-width: 0; }
+.workout-routine-edit { container-type: inline-size; }
+.workout-routine-list-card .workout-ex-head { flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.workout-routine-list-card .workout-routine-add-actions { display: flex; width: 100%; margin-left: 0; }
+.workout-routine-list-card .workout-routine-add-actions .btn { width: 100%; min-height: 40px; justify-content: center; }
+.workout-routine-edit .workout-exercises { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (max-width: 620px) {
+  .workout-routine-edit .workout-exercises { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1100px) {
+  .workout-routine-layout { grid-template-columns: minmax(0, 1fr); }
+}
 .workout-routine-add-actions { display: inline-flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; }
-.workout-routine-row.editing { background: var(--muted); border-radius: var(--radius); padding-left: var(--sp-3); padding-right: var(--sp-3); }
+.workout-routine-row.editing { background: var(--muted); border-color: var(--foreground); }
 .workout-routine-edit .workout-settings { margin-top: var(--sp-4); }
-.workout-routine-edit .workout-week { margin-top: var(--sp-4); }
 .workout-routine-day-seg { margin-top: var(--sp-4); overflow-x: auto; }
 .workout-set-head-routine, .workout-ex-card .workout-set-routine {
   grid-template-columns: 36px minmax(0, 1fr) 24px; }
