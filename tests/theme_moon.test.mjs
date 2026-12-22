@@ -17,7 +17,7 @@ check("테마 기본 system + OS 변경 실시간 반영",
   app.includes('kdj-theme-mode'));
 check("첫 페인트 테마: system이면 prefers-color-scheme",
   index.includes("kdj-theme-mode") && index.includes("prefers-color-scheme: dark"));
-check("설정 화면 테마 선택 seg", admin.includes('id="theme-mode"') && admin.includes("data-theme-mode"));
+check("관리 테마 카드 없음 + 사이드바 토글 순환 유지", !admin.includes('id="theme-mode"') && app.includes("toggleTheme") && app.includes("#theme-toggle"));
 check("워커 날씨 is_day·sunrise·sunset (Open-Meteo+wttr)",
   worker.includes("is_day") && worker.includes("sunrise,sunset") && worker.includes("wttrTime"));
 check("홈 날씨 밤 달 + 일몰 + 위상 이름 작게 표시",

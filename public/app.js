@@ -347,8 +347,6 @@ systemDarkMq.addEventListener?.("change", () => {
   if (themeMode() === "system") applyTheme("system");
 });
 applyTheme();
-// 설정 화면(관리)에서 같은 경로로 바꾸도록 공유
-window.__kdjTheme = { get: themeMode, set: setThemeMode, labels: THEME_LABELS };
 // 서버에 저장된 테마 모드가 있으면 적용 (복원·다른 기기 선택 반영).
 // 단, 이 기기에서 아직 고른 적 없으면 기본값인 시스템 추종을 유지한다.
 loadSettings().then((s) => {
