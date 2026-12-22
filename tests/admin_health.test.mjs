@@ -61,7 +61,7 @@ check("노드 안 우측 상단 헬스 상태 점(크게) + 정상 펄스",
 check("긴 노드 이름 두 개만 글자 크기 축소 (압축 변환 없음)",
   !admin.includes("textLength") && !admin.includes("fitAttr")
   && admin.includes('n.id === "gcal" || n.id === "github"')
-  && admin.includes('style="font-size:16px"'));
+  && admin.includes("font-size:${mobile ? 24 : 16}px"));
 check("정상 점 물결 파동 반복(링 2개) + 확인 불가 점 없음",
   admin.includes("infra-status-pulse-late") && admin.includes('state === "unknown" ? ""')
   && !admin.includes("infra-dot-unknown")
