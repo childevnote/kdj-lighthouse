@@ -48,7 +48,7 @@ check("사이드바 운동 메뉴+화면 섹션",
   index.includes('data-view="workout"') && index.includes('id="view-workout"'));
 check("모바일 일정 그룹 하위 운동", app.includes('"calendar", "workout", "worklog"'));
 check("운동 스켈레톤 배치", skeletonHtml("workout").includes("workout-week")
-  && skeletonHtml("workout").includes("grid-3"));
+  && skeletonHtml("workout").includes("grid-4"));
 
 const sqlite = createTestDb();
 const env = createEnv(sqlite);

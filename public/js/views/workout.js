@@ -117,12 +117,13 @@ const fmtDate = (dateIso) => {
 
 function dayStats(dateIso) {
   const routine = routineOf(dateIso);
-  if (!routine) return { done: 0, total: 0, volume: 0 };
+  if (!routine) return { done: 0, total: 0, volume: 0, failure: 0 };
   const rows = logs.filter((l) => l.date === dateIso && l.done);
   return {
     done: rows.length,
     total: totalSetsOf(routine),
     volume: rows.reduce((s, l) => s + (Number(l.weight) || 0) * (Number(l.reps) || 0), 0),
+    failure: rows.filter((l) => l.to_failure).length,
   };
 }
 
@@ -244,7 +245,8 @@ function draw(el, monday) {
       <button type="button" class="btn" data-workout-week="7" aria-label="다음 주">›</button>
     </div>`);
 
-  const summary = `<div class="grid grid-3 stack">
+  const failureRatio = stats.done ? stats.failure / stats.done : 0;
+  const summary = `<div class="grid grid-4 stack">
     <div class="card">${statBlock({ label: "선택일 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
       sub: routine ? `${fmtDate(selectedDate)} · DAY ${routine.day} ${routine.title}` : fmtDate(selectedDate),
       bar: routine ? { ratio: stats.total ? stats.done / stats.total : 0 } : null })}</div>
@@ -253,6 +255,10 @@ function draw(el, monday) {
     <div class="card">${statBlock({ label: "이번 주 진행", value: `${weekDone} / ${weekTotal}세트`,
       sub: plan.rest === false ? "휴식 없는 7일 기준입니다." : "휴식일을 제외한 6일 기준입니다.",
       bar: { ratio: weekTotal ? weekDone / weekTotal : 0 } })}</div>
+    <div class="card">${statBlock({ label: "실패지점 비율",
+      value: routine && stats.done ? `${Math.round(failureRatio * 100)}%` : "-",
+      sub: routine ? `완료 ${stats.done}세트 중 ${stats.failure}세트를 실패지점까지 했습니다.` : "휴식일입니다.",
+      bar: routine ? { ratio: failureRatio } : null })}</div>
   </div>`;
 
   let body;
