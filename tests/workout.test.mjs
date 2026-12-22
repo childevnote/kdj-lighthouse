@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -467,6 +467,17 @@ r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: nul
 check("서버 체중 범위 검증 400", r.status === 400);
 r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", bodyWeightKg: null });
 check("서버 체중 명시적 null 삭제", r.status === 200 && r.data.plan.bodyWeightKg === null);
+{
+  const histCount = () => sqlite.prepare(
+    "SELECT COUNT(*) AS c FROM history WHERE entity = 'settings'").get().c;
+  const beforeHist = histCount();
+  r = await call("PUT", "/api/workouts/plan",
+    { routines: [], activeRoutineId: null, name: "", bodyWeightKg: 71, skip_history: true });
+  check("종목 교체 저장(skip_history)은 변경 기록 없음",
+    r.status === 200 && histCount() === beforeHist);
+  r = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", bodyWeightKg: 70 });
+  check("일반 루틴 저장은 변경 기록 남김", r.status === 200 && histCount() === beforeHist + 1);
+}
 const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
@@ -625,10 +636,19 @@ check("맨몸 체중 비율", bodyweightLoadFactor("풀업") === 0.95
   && bodyweightLoadFactor("푸시업") === 0.64
   && bodyweightLoadFactor("행잉 레그 레이즈") === 0.32
   && bodyweightLoadFactor("바벨 벤치프레스") === null);
-check("맨몸 볼륨 체중 있을 때만 포함·추가 무게 합산",
+check("맨몸 볼륨 체중 있을 때만 포함·무게 무시, 어시스트는 보조만큼 차감",
   workoutSetVolume({ exercise: "풀업", weight: null, reps: 10 }, 70) === 665
   && workoutSetVolume({ exercise: "풀업", weight: null, reps: 10 }, null) === 0
-  && workoutSetVolume({ exercise: "풀업", weight: 10, reps: 10 }, 70) === 765
+  && workoutSetVolume({ exercise: "풀업", weight: 10, reps: 10 }, 70) === 665
+  && isBodyweightExercise("풀업") && !isBodyweightExercise("바벨 로우")
+  && isAssistedExercise("어시스트 풀업 머신") && isAssistedExercise("어시스트 딥스")
+  && workoutSetVolume({ exercise: "어시스트 풀업 머신", weight: 20, reps: 10 }, 70) === 465
+  && workoutSetVolume({ exercise: "어시스트 풀업 머신", weight: 20, reps: 10 }, null) === 0
+  && workoutSetVolume({ exercise: "어시스트 딥스", weight: 999, reps: 10 }, 70) === 0
+  && workoutSetLoadLabel({ exercise: "풀업", weight: 10 }) === "맨몸"
+  && workoutSetLoadLabel({ exercise: "어시스트 풀업 머신", weight: 20 }) === "보조 -20kg"
+  && workoutTabSrc.includes("workout-set-bodyweight")
+  && workoutTabSrc.includes("보조 무게(kg)")
   && workoutVolumeSeries(volumeLogs, "day", "2026-12-22", 70)[1].value === 665
   && normalizeWorkoutPlan({ bodyWeightKg: 70 }).bodyWeightKg === 70
   && normalizeWorkoutPlan({ bodyWeightKg: 999 }).bodyWeightKg === null

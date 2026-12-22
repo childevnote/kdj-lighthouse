@@ -2437,6 +2437,14 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; }
 .workout-ex-foot button + button { border-left: 1px solid var(--border); color: var(--foreground); }
 .workout-ex-foot button:disabled { opacity: .4; cursor: default; }
+/* 맨몸 종목은 무게 입력칸 없이 횟수만 기록한다 */
+.workout-ex-card .workout-set-head.workout-set-head-bodyweight, .workout-ex-card .workout-set.workout-set-bodyweight {
+  grid-template-columns: 36px minmax(0, 1fr) 44px 44px; }
+.workout-ex-card .workout-set-head-bodyweight span:nth-child(n+3) { text-align: center; }
+@media (max-width: 768px) {
+  .workout-ex-card .workout-set-head.workout-set-head-bodyweight, .workout-ex-card .workout-set.workout-set-bodyweight {
+    grid-template-columns: 32px minmax(0, 1fr) 40px 40px; }
+}
 @media (max-width: 1240px) { .workout-exercises.cols-4 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 900px) {
   .workout-exercises, .workout-exercises.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

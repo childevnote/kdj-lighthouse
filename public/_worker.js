@@ -5929,11 +5929,14 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         } catch { /* 기본값 null 유지 */ }
       }
       const plan = { ...fields, name, activeRoutineId, routines, bodyWeightKg };
+      // 종목 교체처럼 사용자가 화면에서 한 가벼운 변경은 변경 기록을 남기지 않는다.
+      // 기록 생략은 세션 사용자 요청에서만 허용한다 (API 토큰·스킬은 항상 기록).
+      const skipHistory = actor === "사용자" && b.skip_history === true;
       await atomicWrite(db, [{
         sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
          ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
         binds: [USER_ID, JSON.stringify(plan)],
-      }], [rowChangeDesc(actor, "settings", before,
+      }], skipHistory ? [] : [rowChangeDesc(actor, "settings", before,
         { key: "workout_plan", value: JSON.stringify(plan) })]);
       return json({ ok: true, plan });
     }

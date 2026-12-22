@@ -504,8 +504,9 @@ export function routineTargetParts(routine, planArg, targets) {
 
 // ---------- 운동 볼륨·연속 운동주 ----------
 // 볼륨 = 완료 세트의 부하(kg) × 횟수 합계.
-// 맨몸 부하 = 체중 × 체중 비율 + 추가 무게(입력값). 체중을 입력하지 않으면
-// 맨몸 부분은 볼륨에 넣지 않는다 (추가 무게만 기존대로 센다).
+// 맨몸 부하 = 체중 × 체중 비율. 맨몸 종목은 무게를 입력하지 않는다.
+// 어시스트 종목만 보조 무게를 입력하고, 그만큼 부하에서 뺀다(0 아래로는 안 감).
+// 체중을 입력하지 않으면 맨몸·어시스트 볼륨은 넣지 않는다.
 // 체중 비율 근거: 푸시업 계열은 Ebben et al. 2011(J Strength Cond Res)
 // 포스플레이트 실측(일반 0.64·무릎 0.49·손 올림 0.55·발 올림 0.70),
 // 그 외는 de Leva 1996(J Biomechanics) 신체 분절 질량에서 바닥·바에 고정된
@@ -530,13 +531,29 @@ export function bodyweightLoadFactor(name) {
   if (/인버티드로우|invertedrow/i.test(n)) return 0.55;
   return null;
 }
+export function isAssistedExercise(name) {
+  return /어시스트|어시스티드|보조|assisted/i.test(String(name || ""));
+}
+export function isBodyweightExercise(name) {
+  return bodyweightLoadFactor(name) != null;
+}
 export function workoutSetVolume(log, bodyWeightKg) {
   const reps = Number(log?.reps) || 0;
-  const added = Number(log?.weight) || 0;
+  const weight = Number(log?.weight) || 0;
   const factor = bodyweightLoadFactor(log?.exercise);
+  if (factor == null) return weight * reps;
   const bw = Number(bodyWeightKg);
-  const bodyLoad = factor != null && Number.isFinite(bw) && bw > 0 ? bw * factor : 0;
-  return (added + bodyLoad) * reps;
+  if (!Number.isFinite(bw) || bw <= 0) return 0;
+  const assist = isAssistedExercise(log?.exercise) ? weight : 0;
+  return Math.max(0, bw * factor - assist) * reps;
+}
+// 기록 표시: 맨몸은 무게 없이, 어시스트는 보조 무게를 -로 표시한다.
+export function workoutSetLoadLabel(log) {
+  if (isAssistedExercise(log?.exercise)) {
+    return log?.weight != null ? `보조 -${log.weight}kg` : "보조 없음";
+  }
+  if (isBodyweightExercise(log?.exercise)) return "맨몸";
+  return log?.weight != null ? `${log.weight}kg` : "맨몸";
 }
 // 기간 표기는 전 화면 공통(하루·한달·6개월·1년): 하루는 오늘 종목별,
 // 한달은 최근 30일 일별, 6개월·1년은 월별 막대다. 빈 구간도 0으로 포함한다.
@@ -740,7 +757,7 @@ function prevSummary(exercise, beforeDate) {
   const lastDate = rows.map((l) => l.date).sort().at(-1);
   const day = rows.filter((l) => l.date === lastDate).sort((a, b) => a.set_no - b.set_no);
   const sets = day.map((l) =>
-    `${l.weight != null ? `${l.weight}kg` : "맨몸"}×${l.reps ?? "-"}${l.to_failure ? "·실패" : ""}`).join(" / ");
+    `${workoutSetLoadLabel(l)}×${l.reps ?? "-"}${l.to_failure ? "·실패" : ""}`).join(" / ");
   return `지난 기록 ${lastDate.slice(5).replace("-", "/")} · ${sets}`;
 }
 
@@ -789,7 +806,7 @@ function setBodyWeightStatus(el, text) {
   if (s) s.textContent = text;
 }
 
-async function savePlan(el, monday, next, message, { onCommit, redraw = true, onUpdate = null, onRollback = null, showBwStatus = false } = {}) {
+async function savePlan(el, monday, next, message, { onCommit, redraw = true, onUpdate = null, onRollback = null, showBwStatus = false, skipHistory = false } = {}) {
   const seq = ++planSaveSeq;
   const before = plan;
   plan = normalizeWorkoutPlan(next);
@@ -803,7 +820,8 @@ async function savePlan(el, monday, next, message, { onCommit, redraw = true, on
   report("저장 중입니다.");
   try {
     const saved = await apiWrite("/api/workouts/plan", "PUT",
-      workoutPlanPayload(plan), { silent: true });
+      { ...workoutPlanPayload(plan), ...(skipHistory ? { skip_history: true } : {}) },
+      { silent: true });
     if (seq !== planSaveSeq) return true;
     if (saved?.plan) plan = normalizeWorkoutPlan(saved.plan);
     onCommit?.();
@@ -919,7 +937,7 @@ function volumeCardParts() {
   const streak = workoutStreakWeeks(logs, todayIso(), plan.bodyWeightKg);
   const fmtKg = (v) => `${Math.round(v).toLocaleString("ko-KR")}kg`;
   const desc = `${rangeLabel} 합계 ${fmtKg(total)} · 완료 세트의 부하 × 횟수입니다. ${plan.bodyWeightKg
-    ? `맨몸 운동은 체중 ${plan.bodyWeightKg}kg에 종목별 체중 비율을 곱해 포함합니다.`
+    ? `맨몸 운동은 체중 ${plan.bodyWeightKg}kg에 종목별 체중 비율을 곱해 포함하고, 어시스트는 보조 무게만큼 뺍니다.`
     : "체중을 입력하면 맨몸 운동도 체중 비율로 볼륨에 포함됩니다."}`;
   const chart = barChart(series, { height: 180, colorFn: () => "var(--ok)",
     tipFn: (d) => [d.tipLabel, `볼륨 ${fmtKg(d.value)}`, `완료 ${d.sets}세트 · ${d.days}일`] });
@@ -1064,6 +1082,8 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
     const doneCount = mode === "home" ? Array.from({ length: sets }, (_, i) =>
       getLog(eid, name, i + 1)?.done).filter(Boolean).length : 0;
     const prev = mode === "home" ? prevSummary(exercise, selectedDate) : "";
+    const assisted = isAssistedExercise(name);
+    const bodyweight = !assisted && isBodyweightExercise(name);
     const targetInput = (setNo) => `<label class="workout-field"><span class="sr-only">목표 횟수</span>
       <input type="text" inputmode="numeric" maxlength="20" placeholder="목표 횟수 없음"
         data-routine-target data-day="${day.day}" data-routine-id="${esc(routineId || "")}"
@@ -1078,11 +1098,11 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
       : Array.from({ length: sets }, (_, i) => {
         const setNo = i + 1;
         const l = getLog(eid, name, setNo) || {};
-        return `<div class="workout-set ${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}">
+        return `<div class="workout-set ${bodyweight ? "workout-set-bodyweight " : ""}${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}">
           <span class="workout-set-no">${setNo}</span>
-          <label class="workout-field"><span class="sr-only">무게(kg)</span>
-            <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="kg"
-              data-field="weight" value="${l.weight ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 무게(kg)"></label>
+          ${bodyweight ? "" : `<label class="workout-field"><span class="sr-only">${assisted ? "보조 무게(kg)" : "무게(kg)"}</span>
+            <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="${assisted ? "-kg" : "kg"}"
+              data-field="weight" value="${l.weight ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 ${assisted ? "보조 무게(kg)" : "무게(kg)"}"></label>`}
           <label class="workout-field"><span class="sr-only">횟수</span>
             <input type="number" inputmode="numeric" min="1" step="1" placeholder="회"
               data-field="reps" value="${l.reps ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 횟수"></label>
@@ -1111,7 +1131,9 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
       ${muscleBar(muscles)}
       ${mode === "routine"
         ? `<div class="workout-set-head workout-set-head-routine" aria-hidden="true"><span>세트</span><span>목표 횟수</span><span></span></div>`
-        : `<div class="workout-set-head" aria-hidden="true"><span>세트</span><span>무게(kg)</span><span>횟수</span><span>실패</span><span>완료</span></div>`}
+        : bodyweight
+          ? `<div class="workout-set-head workout-set-head-bodyweight" aria-hidden="true"><span>세트</span><span>횟수</span><span>실패</span><span>완료</span></div>`
+          : `<div class="workout-set-head" aria-hidden="true"><span>세트</span><span>${assisted ? "보조 무게(kg)" : "무게(kg)"}</span><span>횟수</span><span>실패</span><span>완료</span></div>`}
       <div class="workout-sets">${rows}</div>
       <div class="workout-ex-foot">
         <button type="button" data-workout-set-delta="-1" data-exercise="${esc(name)}" data-day="${day.day}"
@@ -1220,7 +1242,7 @@ function historyTabHtml() {
         ${exs.map(({ name, sets }) => `<div class="workout-history-ex">
           <span class="workout-history-name">${esc(name)}</span>
           <span class="workout-history-sets">${[...sets].sort((a, b) => a.set_no - b.set_no).map((l) =>
-            `${l.set_no}세트 ${l.weight != null ? `${l.weight}kg` : "맨몸"}×${l.reps ?? "-"}${l.to_failure ? "·실패지점" : ""}${l.done ? "·완료" : ""}`).join(" / ")}</span>
+            `${l.set_no}세트 ${workoutSetLoadLabel(l)}×${l.reps ?? "-"}${l.to_failure ? "·실패지점" : ""}${l.done ? "·완료" : ""}`).join(" / ")}</span>
         </div>`).join("")}
       </div>
     </div>`;
@@ -1569,7 +1591,7 @@ function bind(el, monday) {
   };
   const updateRoutine = (routineId, patch, message, opts) =>
     savePlan(el, monday, workoutPlanWithRoutine(plan, routineId, patch), message, opts);
-  const applyRoutinePatch = (ctx, patch, message) => {
+  const applyRoutinePatch = (ctx, patch, message, opts) => {
     if (ctx.isDraftEdit) {
       if (!editingDraft) return;
       editingDraft = { ...editingDraft, ...patch };
@@ -1577,7 +1599,7 @@ function bind(el, monday) {
       setSaveState(el, isEditingDirty() ? "변경 사항이 있습니다. 수정완료를 누르면 저장됩니다." : "");
       return;
     }
-    return updateRoutine(ctx.routineId, patch, message);
+    return updateRoutine(ctx.routineId, patch, message, opts);
   };
   const flushDraftInputs = () => {
     if (!editingDraft) return;
@@ -2131,7 +2153,7 @@ function bind(el, monday) {
           targets[day.day] = { ...(targets[day.day] || {}) };
           delete targets[day.day][key];
           await applyRoutinePatch(ctx, { replace, targets },
-            `“${current.replacedFrom}”(으)로 되돌렸습니다.`);
+            `“${current.replacedFrom}”(으)로 되돌렸습니다.`, { skipHistory: true });
           return;
         }
       }
@@ -2156,14 +2178,14 @@ function bind(el, monday) {
             extra[day.day] = (extra[day.day] || []).map((e) =>
               e.name === key ? { ...e, name, target: goal, id, muscles } : e);
             await applyRoutinePatch(ctx, { extra, targets },
-              `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`);
+              `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`, { skipHistory: true });
           } else {
             const replace = { ...(base.replace || {}) };
             replace[day.day] = { ...(replace[day.day] || {}) };
             if (name === key) delete replace[day.day][key];
             else replace[day.day][key] = { name, target: goal, id, muscles };
             await applyRoutinePatch(ctx, { replace, targets },
-              `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`);
+              `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`, { skipHistory: true });
           }
         },
       });
@@ -2194,7 +2216,9 @@ function bind(el, monday) {
     const setNo = Number(row.dataset.set);
     const collect = () => {
       const num = (f) => {
-        const v = row.querySelector(`[data-field="${f}"]`).value.trim();
+        const input = row.querySelector(`[data-field="${f}"]`);
+        if (!input) return null; // 맨몸 종목은 무게 입력칸이 없다
+        const v = input.value.trim();
         return v === "" ? null : Number(v);
       };
       return {
