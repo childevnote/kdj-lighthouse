@@ -128,26 +128,82 @@ const INFRA_LAYOUT = {
 const infraNodeById = Object.fromEntries(INFRA_NODES.map((n) => [n.id, n]));
 function infraSvgHtml(mobile) {
   const L = mobile ? INFRA_LAYOUT.mobile : INFRA_LAYOUT.desktop;
-  // 연결선은 직선이 아니라 노드 경계에서 나가고 들어오는 곡선(베지어)으로 그린다
+  // 연결선은 곡선이 아니라 90도로 꺾이는 둥근 직각(rounded orthogonal)으로 그린다.
+  // 노드 사이 빈 통로(구역 경계·열/행 사이)를 따라가는 명시적 경유점을 써서
+  // 선이 다른 노드 밑으로 지나가 엉뚱한 노드와 이어진 것처럼 보이지 않게 한다.
+  const ROUTES = {
+    desktop: {
+      "iphone>pages": [[245,104],[287,104],[287,114],[330,114]],
+      "shortcut>worker": [[245,209],[285,209],[285,180],[520,180],[520,132],[530,132]],
+      "pc>pages": [[245,314],[278,314],[278,96],[330,96]],
+      "pc>cdn": [[120,348],[120,465],[994,465],[994,285],[1005,285]],
+      "pages>worker": [[510,114],[530,114]],
+      "worker>d1": [[560,148],[560,188],[500,188],[500,210]],
+      "worker>weather": [[710,100],[755,100],[755,150],[997,150],[997,195],[1005,195]],
+      "newscron>newssrc": [[510,386],[748,386],[748,285],[795,285]],
+      "newscron>workersai": [[510,362],[530,362]],
+      "newscron>d1": [[450,340],[450,308],[485,308],[485,278]],
+      "skills>worker": [[200,560],[200,472],[725,472],[725,132],[710,132]],
+      "skills>gmail": [[100,560],[100,482],[1000,482],[1000,105],[1005,105]],
+      "skills>yahoo": [[170,560],[170,455],[782,455],[782,195],[795,195]],
+      "hook>worker": [[400,560],[400,445],[735,445],[735,84],[710,84]],
+      "hook>gcal": [[320,560],[320,438],[765,438],[765,105],[795,105]],
+      "groot>worker": [[690,560],[690,428],[715,428],[715,114],[710,114]],
+      "groot>github": [[705,594],[880,594]],
+      "github>pages": [[900,560],[900,492],[268,492],[268,82],[330,82]],
+    },
+    mobile: {
+      "iphone>pages": [[170,164],[170,410]],
+      "shortcut>worker": [[510,232],[545,232],[545,410]],
+      "pc>pages": [[560,164],[560,335],[230,335],[230,410]],
+      "pc>cdn": [[675,122],[694,122],[694,1056],[675,1056]],
+      "pages>worker": [[345,452],[375,452]],
+      "worker>d1": [[480,494],[480,515],[400,515],[400,530]],
+      "worker>weather": [[675,440],[686,440],[686,966],[675,966]],
+      "newscron>newssrc": [[45,682],[30,682],[30,1056],[45,1056]],
+      "newscron>workersai": [[345,682],[375,682]],
+      "newscron>d1": [[220,640],[220,614]],
+      "skills>worker": [[200,1200],[200,1115],[678,1115],[678,470],[675,470]],
+      "skills>gmail": [[90,1200],[90,1105],[702,1105],[702,876],[675,876]],
+      "skills>yahoo": [[45,1220],[22,1220],[22,966],[45,966]],
+      "hook>worker": [[360,1200],[360,630],[540,630],[540,494]],
+      "hook>gcal": [[360,1284],[360,1355],[38,1355],[38,876],[45,876]],
+      "groot>worker": [[575,1200],[575,1125],[352,1125],[352,622],[570,622],[570,494]],
+      "groot>github": [[575,1284],[575,1355],[545,1355],[545,1456],[510,1456]],
+      "github>pages": [[210,1470],[14,1470],[14,470],[45,470]],
+    },
+  };
+  const roundedPath = (pts) => {
+    const f = (n) => Math.round(n * 10) / 10;
+    let d = `M${f(pts[0][0])},${f(pts[0][1])}`;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
+      const r = Math.min(14,
+        Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) / 2,
+        Math.hypot(next[0] - cur[0], next[1] - cur[1]) / 2);
+      const inPt = [cur[0] - Math.sign(cur[0] - prev[0]) * r, cur[1] - Math.sign(cur[1] - prev[1]) * r];
+      const outPt = [cur[0] + Math.sign(next[0] - cur[0]) * r, cur[1] + Math.sign(next[1] - cur[1]) * r];
+      d += ` L${f(inPt[0])},${f(inPt[1])} Q${f(cur[0])},${f(cur[1])} ${f(outPt[0])},${f(outPt[1])}`;
+    }
+    const last = pts[pts.length - 1];
+    return d + ` L${f(last[0])},${f(last[1])}`;
+  };
   const edgePath = (a, b) => {
+    const route = ROUTES[mobile ? "mobile" : "desktop"][`${a}>${b}`];
+    if (route) return roundedPath(route);
+    // 경유점이 없는 새 연결은 중간 채널에서 한 번 꺾는 기본 직각으로 그린다
     const A = L.nodes[a], B = L.nodes[b];
     const ca = [A[0] + A[2] / 2, A[1] + A[3] / 2], cb = [B[0] + B[2] / 2, B[1] + B[3] / 2];
-    const dx = cb[0] - ca[0], dy = cb[1] - ca[1];
-    let p1, p2, d1, d2;
-    if (Math.abs(dx) >= Math.abs(dy)) {
-      const sgn = dx >= 0 ? 1 : -1;
-      p1 = [ca[0] + sgn * A[2] / 2, ca[1]]; p2 = [cb[0] - sgn * B[2] / 2, cb[1]];
-      d1 = [sgn, 0]; d2 = [-sgn, 0];
-    } else {
-      const sgn = dy >= 0 ? 1 : -1;
-      p1 = [ca[0], ca[1] + sgn * A[3] / 2]; p2 = [cb[0], cb[1] - sgn * B[3] / 2];
-      d1 = [0, sgn]; d2 = [0, -sgn];
+    if (Math.abs(cb[0] - ca[0]) >= Math.abs(cb[1] - ca[1])) {
+      const sgn = cb[0] >= ca[0] ? 1 : -1;
+      const p1 = [ca[0] + sgn * A[2] / 2, ca[1]], p2 = [cb[0] - sgn * B[2] / 2, cb[1]];
+      const midX = (p1[0] + p2[0]) / 2;
+      return roundedPath(Math.abs(p2[1] - p1[1]) < 2 ? [p1, p2] : [p1, [midX, p1[1]], [midX, p2[1]], p2]);
     }
-    const k = Math.max(48, Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) * 0.38);
-    const c1 = [p1[0] + d1[0] * k, p1[1] + d1[1] * k];
-    const c2 = [p2[0] + d2[0] * k, p2[1] + d2[1] * k];
-    const f = (n) => Math.round(n * 10) / 10;
-    return `M${f(p1[0])},${f(p1[1])} C${f(c1[0])},${f(c1[1])} ${f(c2[0])},${f(c2[1])} ${f(p2[0])},${f(p2[1])}`;
+    const sgn = cb[1] >= ca[1] ? 1 : -1;
+    const p1 = [ca[0], ca[1] + sgn * A[3] / 2], p2 = [cb[0], cb[1] - sgn * B[3] / 2];
+    const midY = (p1[1] + p2[1]) / 2;
+    return roundedPath(Math.abs(p2[0] - p1[0]) < 2 ? [p1, p2] : [p1, [p1[0], midY], [p2[0], midY], p2]);
   };
   const zones = INFRA_ZONES.map((z) => {
     const [x, y, w, h] = L.zones[z.id];

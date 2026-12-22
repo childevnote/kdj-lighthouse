@@ -39,6 +39,9 @@ check("구성도는 실제 노드·연결선 (이미지 아님)",
 check("구성도는 현황 탭 최상단",
   admin.indexOf('panel("status"') < admin.indexOf("${infraHtml}")
   && admin.indexOf("${infraHtml}") < admin.indexOf("요청 추이"));
+check("연결선은 둥근 직각 라우팅 (곡선 베지어 아님)",
+  admin.includes("rounded orthogonal") && admin.includes(" Q${f(cur[0])}")
+  && !admin.includes(" C${f(c1[0])}"));
 check("노드 클릭 하이라이트·토글 해제",
   admin.includes("is-connected") && admin.includes("is-dim")
   && admin.includes("selected === g.dataset.infraNode ? null"));
