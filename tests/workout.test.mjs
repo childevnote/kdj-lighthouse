@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -723,6 +723,44 @@ check("운동 탭 전환 즉시 스켈레톤",
     && styleCss.includes(".workout-catalog-item > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }")
     && styleCss.includes(".modal-actions { position: sticky; bottom: 0; z-index: 6;")
     && styleCss.includes("#gm-body { overflow-y: auto; min-height: 0;"));
+}
+
+
+// 세트 저장 경합: 같은 세트 저장은 순차 전송하고 대기 중 옛 값은 최신값으로 교체된다
+{
+  const sent = [];
+  const queue = createLatestWinsQueue(async (item) => {
+    sent.push(item.payload.weight);
+    await new Promise((r) => setTimeout(r, item.delay));
+    if (item.fail) throw new Error("boom");
+  });
+  const done = [];
+  queue.enqueue("k", { payload: { weight: 60 }, delay: 30,
+    onDone: (e, info) => done.push(["a", !!e, info.hasNewer]) });
+  queue.enqueue("k", { payload: { weight: 65 }, delay: 0,
+    onDone: (e, info) => done.push(["b", !!e, info.hasNewer]) });
+  queue.enqueue("k", { payload: { weight: 70 }, delay: 0,
+    onDone: (e, info) => done.push(["c", !!e, info.hasNewer]) });
+  check("저장 중 최신값만 대기", queue.hasPending("k") && queue.hasPending());
+  await new Promise((r) => setTimeout(r, 80));
+  check("옛 저장값이 최신값을 덮지 않음",
+    JSON.stringify(sent) === "[60,70]" && !queue.hasPending()
+    && JSON.stringify(done) === '[["a",false,true],["c",false,false]]');
+  // 실패해도 다음 저장이 이어진다
+  queue.enqueue("k", { payload: { weight: 75 }, delay: 0, fail: true,
+    onDone: (e, info) => done.push(["d", !!e, info.hasNewer]) });
+  queue.enqueue("k", { payload: { weight: 80 }, delay: 0,
+    onDone: (e, info) => done.push(["e", !!e, info.hasNewer]) });
+  await new Promise((r) => setTimeout(r, 30));
+  check("저장 실패 후에도 큐 계속", JSON.stringify(sent) === "[60,70,75,80]"
+    && JSON.stringify(done.slice(-2)) === '[["d",true,true],["e",false,false]]');
+  check("입력 스냅샷·재진입 최신값 유지·입력 중 재렌더 금지",
+    workoutTabSrc.includes("pendingSetPayloads.values()")
+    && workoutTabSrc.includes("draftSetPayloads.values()")
+    && workoutTabSrc.includes("commit(payload)")
+    && !workoutTabSrc.includes("setTimeout(save, 700)")
+    && workoutTabSrc.includes("saveTimers.size || setSaveQueue.hasPending() || typing")
+    && workoutTabSrc.includes("횟수를 입력해야 기록됩니다."));
 }
 
 finish();

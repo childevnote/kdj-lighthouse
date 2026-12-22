@@ -728,7 +728,45 @@ const workoutTab = () => {
   const t = new URLSearchParams(location.search).get("tab");
   return WORKOUT_TABS.some((x) => x.id === t) ? t : "home";
 };
-const saveTimers = new Map();
+// 세트 저장 경합 방지: 같은 세트 저장은 순차 전송하고, 전송 중 들어온
+// 새 값은 대기 중인 옛 값을 교체해 최신값만 보낸다 (옛 요청이 늦게
+// 도착해 최신 무게·횟수·완료·실패를 덮는 일이 없게).
+export function createLatestWinsQueue(send) {
+  const queues = new Map();
+  const run = async (key, q) => {
+    q.running = true;
+    let item = q.pending;
+    q.pending = null;
+    while (item) {
+      let error = null;
+      try { await send(item); } catch (e) { error = e; }
+      item.onDone?.(error, { hasNewer: !!q.pending });
+      item = q.pending;
+      q.pending = null;
+    }
+    q.running = false;
+    if (!q.pending) queues.delete(key);
+  };
+  return {
+    enqueue(key, item) {
+      let q = queues.get(key);
+      if (!q) { q = { running: false, pending: null }; queues.set(key, q); }
+      const replaced = q.pending;
+      q.pending = item;
+      if (replaced && replaced !== item) replaced.onSuperseded?.();
+      if (!q.running) run(key, q);
+    },
+    hasPending(key) {
+      return key ? queues.has(key) : queues.size > 0;
+    },
+  };
+}
+const saveTimers = new Map(); // key -> { timer, payload } (입력 시점 스냅샷)
+const pendingSetPayloads = new Map(); // key -> 전송 대기·전송 중 최신 확정값
+const draftSetPayloads = new Map(); // key -> 횟수 없어 DB에 못 넣는 화면 초안
+const confirmedSetPayloads = new Map(); // key -> 서버 확정값 (없으면 null)
+let deferredSummaryRefresh = null;
+let workoutRenderSeq = 0;
 let planSaveSeq = 0;
 let planSavePending = 0;
 let bodyWeightTimer = null;
@@ -790,6 +828,101 @@ const fmtDate = (dateIso) => {
   return `${d.getMonth() + 1}월 ${d.getDate()}일 ${DOW[d.getDay()]}요일`;
 };
 
+// 확정·초안 값을 로컬 기록에 반영한다. 횟수 없는 초안은 기록으로 세지
+// 않되(통계·피로도는 isWorkoutSetRecorded로 거른다) 화면 값은 유지한다.
+function applySetPayloadToLogs(payload, { committed = true } = {}) {
+  const key = logKey(payload.date, payload.exercise_id, payload.set_no);
+  const idx = logs.findIndex((l) => logKey(l.date, logExerciseId(l), l.set_no) === key);
+  if (committed && !isWorkoutSetRecorded(payload)) {
+    if (idx >= 0) logs.splice(idx, 1);
+  } else if (idx >= 0) {
+    logs[idx] = { ...logs[idx], ...payload };
+  } else {
+    logs.push({ ...payload });
+  }
+  historyLogs = logs;
+}
+function updateSetRowVisual(el, payload) {
+  const row = el?.querySelector?.(
+    `.workout-set[data-exercise-id="${CSS.escape(payload.exercise_id)}"][data-set="${payload.set_no}"]`);
+  if (!row) return;
+  row.classList.toggle("done", !!payload.done);
+  row.querySelector(".workout-done-check")?.classList.toggle("active", !!payload.done);
+  row.querySelector(".workout-failure-check")?.classList.toggle("active", !!payload.to_failure);
+  const doneInput = row.querySelector('[data-field="done"]');
+  const failureInput = row.querySelector('[data-field="to_failure"]');
+  if (doneInput) doneInput.checked = !!payload.done;
+  if (failureInput) failureInput.checked = !!payload.to_failure;
+}
+// 입력·저장 중에는 화면 전체를 다시 그리지 않는다 (입력 중인 칸이
+// 사라지거나 옛 행 타이머가 옛 값을 다시 쓰는 경합 차단). 요약 갱신은
+// 모든 저장이 끝난 뒤 한 번만 한다.
+function maybeRefreshSummary(el, monday, message) {
+  if (!el?.isConnected || el.classList.contains("hidden")
+      || el.classList.contains("workout-switching")
+      || !el.querySelector("[data-workout-tab]")) return;
+  const active = document.activeElement;
+  const typing = active && el.contains(active)
+    && active.closest?.(".workout-set") && active.type === "number";
+  if (saveTimers.size || setSaveQueue.hasPending() || typing) {
+    deferredSummaryRefresh = { el, monday, message };
+    return;
+  }
+  deferredSummaryRefresh = null;
+  refreshSummary(el, monday, message);
+}
+const setSaveQueue = createLatestWinsQueue(async (item) => {
+  await apiWrite("/api/workouts", "PUT", item.payload, { silent: true });
+});
+function enqueueSetSave(el, monday, rawPayload) {
+  if (rawPayload.date !== todayIso()) return; // 다른 요일은 보기만
+  const key = logKey(rawPayload.date, rawPayload.exercise_id, rawPayload.set_no);
+  const hadRecord = isWorkoutSetRecorded(confirmedSetPayloads.get(key))
+    || isWorkoutSetRecorded(pendingSetPayloads.get(key));
+  if (!isWorkoutSetRecorded(rawPayload) && !hadRecord) {
+    // 횟수가 없으면 DB에 기록하지 않되, 입력한 무게·체크는 초안으로
+    // 화면에 남긴다 (강제로 꺼지거나 사라지지 않게).
+    draftSetPayloads.set(key, rawPayload);
+    applySetPayloadToLogs(rawPayload, { committed: false });
+    updateSetRowVisual(el, rawPayload);
+    setSaveState(el, "횟수를 입력해야 기록됩니다.");
+    maybeRefreshSummary(el, monday, "횟수를 입력해야 기록됩니다.");
+    return;
+  }
+  const payload = isWorkoutSetRecorded(rawPayload) ? rawPayload
+    : { ...rawPayload, reps: null, done: 0, to_failure: 0 };
+  draftSetPayloads.delete(key);
+  pendingSetPayloads.set(key, payload);
+  applySetPayloadToLogs(payload);
+  updateSetRowVisual(el, payload);
+  setSaveState(el, "저장 중입니다.");
+  setSaveQueue.enqueue(key, {
+    payload,
+    onDone(error, { hasNewer }) {
+      if (hasNewer) return; // 최신값이 뒤이어 전송되므로 중간 결과는 버린다
+      pendingSetPayloads.delete(key);
+      if (!error) {
+        confirmedSetPayloads.set(key,
+          isWorkoutSetRecorded(payload) ? payload : null);
+        const message = isWorkoutSetRecorded(payload)
+          ? "저장했습니다." : "횟수가 없어 기록을 삭제했습니다.";
+        setSaveState(el, message);
+        maybeRefreshSummary(el, monday, message);
+        return;
+      }
+      // 실패 시 서버 확정값으로 되돌리되, 그사이 입력한 초안은 지킨다.
+      const draft = draftSetPayloads.get(key);
+      const confirmed = confirmedSetPayloads.get(key);
+      if (draft) applySetPayloadToLogs(draft, { committed: false });
+      else if (isWorkoutSetRecorded(confirmed)) applySetPayloadToLogs(confirmed);
+      else applySetPayloadToLogs({ ...payload, reps: null, done: 0, to_failure: 0 });
+      const message = friendlyErrorMessage(error, "저장하지 못했습니다. 다시 시도해 주세요.");
+      setSaveState(el, message);
+      maybeRefreshSummary(el, monday, message);
+    },
+  });
+}
+
 function dayStats(dateIso) {
   const routine = routineOf(dateIso);
   if (!routine) return { done: 0, total: 0, volume: 0, failure: 0 };
@@ -814,6 +947,7 @@ function prevSummary(exercise, beforeDate) {
 }
 
 export async function renderWorkout() {
+  const renderSeq = ++workoutRenderSeq;
   const el = $("#view-workout");
   // 새로고침·다른 탭·다른 메뉴 이동 후 진입 시 저장되지 않은 루틴 수정 내용은 버린다
   if (workoutTab() !== "routine" || !el.querySelector(".workout-routine-edit")) {
@@ -834,7 +968,8 @@ export async function renderWorkout() {
     if (targetData.count) targetCount = targetData.count;
     // 입력 중인 값이 있으면 화면을 갈아엎지 않는다 (다음 그리기부터 반영)
     const active = document.activeElement;
-    if (el.isConnected && el.querySelector("[data-workout-tab]")
+    if (renderSeq === workoutRenderSeq
+        && el.isConnected && el.querySelector("[data-workout-tab]")
         && !(active && el.contains(active) && /INPUT|TEXTAREA|SELECT/.test(active.tagName))) {
       draw(el, monday);
     }
@@ -844,7 +979,18 @@ export async function renderWorkout() {
     api(`/api/workouts?from=${from}&to=${to}`),
     api("/api/workouts/plan"),
   ]);
+  if (renderSeq !== workoutRenderSeq) return; // 옛 렌더가 최신 화면을 덮지 않게
   logs = (data.workouts || []).filter(isWorkoutSetRecorded);
+  confirmedSetPayloads.clear();
+  for (const l of logs) {
+    confirmedSetPayloads.set(logKey(l.date, logExerciseId(l), l.set_no), l);
+  }
+  // 저장 중·입력 중인 최신값은 서버 옛값 위에 덮어 유지한다. 탭·메뉴를
+  // 오가는 사이 저장이 끝나지 않았어도 값이 되돌아가지 않는다.
+  for (const payload of pendingSetPayloads.values()) applySetPayloadToLogs(payload);
+  for (const payload of draftSetPayloads.values()) {
+    applySetPayloadToLogs(payload, { committed: false });
+  }
   historyLogs = logs;
   if (planData?.plan && planSaveSeq === saveSeqBefore && planSavePending === 0) {
     plan = normalizeWorkoutPlan(planData.plan);
@@ -1131,8 +1277,10 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
     const { name, sets, target } = exercise;
     const eid = exerciseIdOf(exercise);
     const muscles = exerciseMuscles(name, planArg, targetMuscles, eid);
-    const doneCount = mode === "home" ? Array.from({ length: sets }, (_, i) =>
-      getLog(eid, name, i + 1)?.done).filter(Boolean).length : 0;
+    const doneCount = mode === "home" ? Array.from({ length: sets }, (_, i) => {
+      const l = getLog(eid, name, i + 1);
+      return l?.done && isWorkoutSetRecorded(l);
+    }).filter(Boolean).length : 0;
     const prev = mode === "home" ? prevSummary(exercise, selectedDate) : "";
     const assisted = isAssistedExercise(name);
     const bodyweight = !assisted && isBodyweightExercise(name);
@@ -1150,7 +1298,7 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
       : Array.from({ length: sets }, (_, i) => {
         const setNo = i + 1;
         const l = getLog(eid, name, setNo) || {};
-        return `<div class="workout-set ${bodyweight ? "workout-set-bodyweight " : ""}${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}">
+        return `<div class="workout-set ${bodyweight ? "workout-set-bodyweight " : ""}${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}" data-date="${esc(selectedDate)}">
           <span class="workout-set-no">${setNo}</span>
           ${bodyweight ? "" : `<label class="workout-field"><span class="sr-only">${assisted ? "보조 무게(kg)" : "무게(kg)"}</span>
             <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="${assisted ? "-kg" : "kg"}"
@@ -2289,6 +2437,8 @@ function bind(el, monday) {
     const exercise = row.dataset.exercise;
     const exerciseId = row.dataset.exerciseId;
     const setNo = Number(row.dataset.set);
+    const date = row.dataset.date || selectedDate;
+    const key = logKey(date, exerciseId, setNo);
     const collect = () => {
       const num = (f) => {
         const input = row.querySelector(`[data-field="${f}"]`);
@@ -2297,78 +2447,44 @@ function bind(el, monday) {
         return v === "" ? null : Number(v);
       };
       return {
-        date: selectedDate, exercise, exercise_id: exerciseId, set_no: setNo,
+        date, exercise, exercise_id: exerciseId, set_no: setNo,
         weight: num("weight"), reps: num("reps"),
         to_failure: row.querySelector('[data-field="to_failure"]').checked ? 1 : 0,
         done: row.querySelector('[data-field="done"]').checked ? 1 : 0,
       };
     };
-    const save = async () => {
-      if (selectedDate !== todayIso()) return; // 다른 요일은 보기만
-      const payload = collect();
-      if (!isWorkoutSetRecorded(payload)) {
-        // 횟수가 0이거나 비어 있으면 기록하지 않는다. 기존 기록이 있으면 지운다.
-        const key = logKey(payload.date, payload.exercise_id, payload.set_no);
-        const idx = logs.findIndex((l) => logKey(l.date, logExerciseId(l), l.set_no) === key);
-        row.querySelector('[data-field="done"]').checked = false;
-        row.querySelector('[data-field="to_failure"]').checked = false;
-        row.classList.remove("done");
-        row.querySelectorAll(".workout-check.active").forEach((c) => c.classList.remove("active"));
-        if (idx < 0) {
-          setSaveState(el, "횟수를 입력해야 기록됩니다.");
-          return;
-        }
-        const before = logs[idx];
-        logs.splice(idx, 1);
-        historyLogs = logs;
-        setSaveState(el, "저장 중입니다.");
-        try {
-          await apiWrite("/api/workouts", "PUT", { ...payload, reps: null, done: 0, to_failure: 0 }, { silent: true });
-          refreshSummary(el, monday);
-          setSaveState(el, "횟수가 없어 기록을 삭제했습니다.");
-        } catch (e) {
-          logs.splice(idx, 0, before);
-          historyLogs = logs;
-          setSaveState(el, friendlyErrorMessage(e, "저장하지 못했습니다. 다시 시도해 주세요."));
-          draw(el, monday);
-        }
-        return;
-      }
-      const key = logKey(payload.date, payload.exercise_id, payload.set_no);
-      const idx = logs.findIndex((l) => logKey(l.date, logExerciseId(l), l.set_no) === key);
-      const before = idx >= 0 ? logs[idx] : null;
-      if (idx >= 0) logs[idx] = { ...logs[idx], ...payload };
-      else logs.push({ ...payload });
-      row.classList.toggle("done", !!payload.done);
-      row.querySelector(".workout-done-check")?.classList.toggle("active", !!payload.done);
-      row.querySelector(".workout-check:not(.workout-done-check)")?.classList.toggle("active", !!payload.to_failure);
-      setSaveState(el, "저장 중입니다.");
-      try {
-        await apiWrite("/api/workouts", "PUT", payload, { silent: true });
-        historyLogs = logs;
-        setSaveState(el, "저장했습니다.");
-        refreshSummary(el, monday);
-      } catch (e) {
-        if (before) logs[idx] = before;
-        else logs = logs.filter((l) => logKey(l.date, logExerciseId(l), l.set_no) !== key);
-        setSaveState(el, friendlyErrorMessage(e, "저장하지 못했습니다. 다시 시도해 주세요."));
-        draw(el, monday);
-      }
+    // 확정 저장은 입력 시점 스냅샷으로만 한다. 화면이 다시 그려져 행이
+    // 떨어져 나가도 옛 행 값을 뒤늦게 수집해 덮지 않는다.
+    const commit = (payload) => {
+      const pending = saveTimers.get(key);
+      if (pending) { clearTimeout(pending.timer); saveTimers.delete(key); }
+      enqueueSetSave(el, monday, payload);
     };
     row.querySelectorAll("input").forEach((input) => {
-      input.addEventListener("change", save);
+      input.addEventListener("change", () => commit(collect()));
       if (input.type === "number") {
         input.addEventListener("input", () => {
-          const key = logKey(selectedDate, exerciseId, setNo);
-          clearTimeout(saveTimers.get(key));
-          saveTimers.set(key, setTimeout(save, 700));
+          const payload = collect();
+          draftSetPayloads.set(key, payload);
+          applySetPayloadToLogs(payload, { committed: false });
+          updateSetRowVisual(el, payload);
+          setSaveState(el, "저장 중입니다.");
+          const pending = saveTimers.get(key);
+          if (pending) clearTimeout(pending.timer);
+          saveTimers.set(key, {
+            payload,
+            timer: setTimeout(() => {
+              saveTimers.delete(key);
+              commit(payload);
+            }, 700),
+          });
         });
       }
     });
   });
 }
 
-function refreshSummary(el, monday) {
+function refreshSummary(el, monday, message = "저장했습니다.") {
   const active = document.activeElement;
   const activeKey = active?.closest?.(".workout-set")
     ? `${active.closest(".workout-set").dataset.exerciseId}|${active.closest(".workout-set").dataset.set}|${active.dataset.field}`
@@ -2382,5 +2498,5 @@ function refreshSummary(el, monday) {
       `.workout-set[data-exercise-id="${CSS.escape(exerciseId)}"][data-set="${setNo}"] [data-field="${field}"]`);
     input?.focus({ preventScroll: true });
   }
-  setSaveState(el, "저장했습니다.");
+  setSaveState(el, message);
 }
