@@ -66,10 +66,10 @@ export const WORKOUT_DAYS = [
 ];
 
 export const MAX_WORKOUT_REST_DAYS = 4;
-export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, blank: false };
+export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, order: {}, blank: false };
 // 빈 루틴: 기본 DAY 종목 없이 시작한다. 종목이 하나도 없어도 그대로 저장된다.
 export const emptyWorkoutRoutineFields = () => ({ rest: true, restDow: 1, restDows: [1],
-  offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, blank: true });
+  offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, order: {}, blank: true });
 // 기준일: 2026-12-21(월) 휴식, 다음 날부터 DAY 1~6
 const ANCHOR = "2026-12-21";
 const mod = (n, m) => ((n % m) + m) % m;
@@ -95,7 +95,7 @@ const routineFields = (src = {}) => {
   const base = { ...DEFAULT_WORKOUT_PLAN,
     offset: src?.offset,
     extra: src?.extra || {}, sets: src?.sets || {}, replace: src?.replace || {},
-    targets: src?.targets || {}, blank: !!src?.blank };
+    targets: src?.targets || {}, order: src?.order || {}, blank: !!src?.blank };
   let restDows;
   let offset = Number(base.offset) || 0;
   if (src?.rest === false) {
@@ -135,7 +135,7 @@ export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
   // 옛 항목보다 우선하고 현재 루틴 항목에도 그대로 동기화된다 (자동 저장).
   const top = {};
   if (Array.isArray(src.routines) && src.routines.length) {
-    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace", "targets", "blank"]) {
+    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace", "targets", "order", "blank"]) {
       if (k in src) top[k] = src[k];
     }
   }
@@ -651,7 +651,8 @@ const loadExerciseCols = () => {
   try { if (localStorage.getItem("workout-exercise-cols") === "4") exerciseCols = 4; } catch {}
 };
 export const WORKOUT_TABS = [
-  { id: "home", label: "홈" }, { id: "exercises", label: "종목" },
+  { id: "home", label: "홈" }, { id: "today", label: "운동" },
+  { id: "exercises", label: "종목" },
   { id: "history", label: "기록" }, { id: "routine", label: "루틴" },
 ];
 const workoutTab = () => {
@@ -680,7 +681,7 @@ export const exercisesOfPlan = (routine, planArg) => {
     const v = planArg?.targets?.[routine.day]?.[key];
     return v === undefined ? fallback : v; // 빈 문자열도 목표 없음으로 유지
   };
-  return [
+  const list = [
     ...(planArg?.blank ? [] : routine.exercises)
       .map((e) => {
         const rep = planArg?.replace?.[routine.day]?.[e.name];
@@ -695,6 +696,14 @@ export const exercisesOfPlan = (routine, planArg) => {
       ({ ...e, custom: true, key: e.name, id: e.id || null,
         target: targetOf(e.name, e.target ?? "") }))),
   ];
+  // 카드 사이 종목 추가 위치: order[DAY]의 종목 키 순서대로 정렬하고,
+  // order에 없는 종목은 기존 순서 그대로 뒤에 둔다.
+  const order = planArg?.order?.[routine.day];
+  if (!Array.isArray(order) || !order.length) return list;
+  const rank = new Map(order.map((k, i) => [k, i]));
+  return list.map((e, i) => [e, i]).sort((a, b) =>
+    (rank.get(a[0].key || a[0].name) ?? order.length + a[1])
+    - (rank.get(b[0].key || b[0].name) ?? order.length + b[1])).map(([e]) => e);
 };
 // 종목 고정 ID 확정: 저장된 ID > DB ID > (추가·교체 종목은 custom:<이름> 레거시,
 // 루틴 기본 종목은 routine:<이름>). 기록 조회·저장은 이 ID 기준이다.
@@ -1036,8 +1045,6 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
         ? `종목 ${exercises.length}개 · 총 ${totalSets}세트`
         : `완료 ${stats.done} / ${stats.total} 세트`}</span></div>
     <div class="workout-routine-controls">
-      <button type="button" class="btn" data-workout-muscle-detail aria-expanded="${muscleDetailOpen}">
-        자극 상세 ${muscleDetailOpen ? "접기" : "펼치기"}</button>
       ${mode === "routine" ? "" : `<span class="workout-cols-toggle">${segTabs([{ id: 4, label: "4열 보기" }, { id: 2, label: "2열 보기" }], exerciseCols,
         { dataAttr: "workout-cols", label: "종목 카드 열 수" })}</span>`}
     </div>
@@ -1050,7 +1057,7 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
       <p class="card-desc">종목이 없어도 루틴은 그대로 저장됩니다. 필요하면 아래에서 종목을 추가해 주세요.</p>
     </div></div>${addButton}`;
   }
-  const cards = exercises.map((exercise) => {
+  const cards = exercises.map((exercise, exerciseIndex) => {
     const { name, sets, target } = exercise;
     const eid = exerciseIdOf(exercise);
     const muscles = exerciseMuscles(name, planArg, targetMuscles, eid);
@@ -1113,7 +1120,11 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
         <button type="button" data-workout-set-delta="1" data-exercise="${esc(name)}" data-day="${day.day}"
           data-routine-id="${esc(routineId || "")}"
           aria-label="${esc(name)} 세트 추가" ${readOnly || sets >= 10 ? "disabled" : ""}>+ 세트 추가</button>
-      </div></div>`;
+      </div>${!readOnly && exerciseIndex < exercises.length - 1
+        ? `<button type="button" class="workout-insert-exercise"
+            data-workout-add-exercise data-insert-index="${exerciseIndex + 1}"
+            data-day="${day.day}" data-routine-id="${esc(routineId || "")}"
+            aria-label="${esc(name)} 다음 위치에 종목 추가">+ 여기에 종목 추가</button>` : ""}</div>`;
   }).join("");
   return `${routineHead}${readOnly ? `<p class="card-desc workout-readonly-note">다른 요일은 보기만 할 수 있습니다. 기록은 오늘만 저장됩니다.</p>` : ""}<div class="workout-exercises${mode === "routine" ? "" : ` cols-${exerciseCols}`}">${cards}</div>${addButton}`;
 }
@@ -1298,6 +1309,8 @@ function routineTabHtml() {
 }
 
 function draw(el, monday) {
+  const tab = workoutTab();
+  if (tab === "today") selectedDate = todayIso(); // 운동 탭은 오늘 기록만
   const isToday = selectedDate === todayIso();
   const readOnly = !isToday; // 다른 요일은 보기만, 기록은 오늘만 저장한다
   const routine = routineOf(selectedDate);
@@ -1324,9 +1337,9 @@ function draw(el, monday) {
     }).join("")}
   </div>`;
 
-  const tab = workoutTab();
   const hasRoutine = normalizeWorkoutPlan(plan).routines.length > 0;
-  const head = pageHead("운동", tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
+  const head = pageHead("운동", tab === "today" ? "오늘 운동만 기록합니다."
+    : tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
     : tab === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
     : tab === "routine" ? "일주일 사이클 루틴을 관리합니다."
     : !hasRoutine ? "루틴이 없습니다. 빈 루틴이나 기본 루틴으로 시작할 수 있습니다."
@@ -1374,11 +1387,10 @@ function draw(el, monday) {
   }
 
   el.innerHTML = tab === "home"
-    ? (hasRoutine
-      ? `${head}${overviewHtml()}${settingsHtml()}${weekStrip}${summary}${fatigueHtml()}
-        <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`
-      : `${head}${overviewHtml()}
-        <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`)
+    ? `${head}${overviewHtml()}${weekStrip}${summary}${fatigueHtml()}
+        <p class="workout-save-state" data-workout-state aria-live="polite"></p>`
+    : tab === "today"
+    ? `${head}<p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`
     : `${head}<p class="workout-save-state" data-workout-state aria-live="polite"></p>${
       tab === "exercises" ? exercisesTabHtml()
       : tab === "history" ? historyTabHtml() : routineTabHtml()}`;
@@ -1407,7 +1419,8 @@ function beginWorkoutTabLoading(el, btn) {
   // 제목 줄은 유지하되 설명은 대상 탭 기준으로 즉시 맞춘다
   const id = btn.dataset.workoutTab;
   const desc = el.querySelector(".page-desc");
-  if (desc) desc.textContent = id === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
+  if (desc) desc.textContent = id === "today" ? "오늘 운동만 기록합니다."
+    : id === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
     : id === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
     : id === "routine" ? "일주일 사이클 루틴을 관리합니다."
     : workoutRestDows(plan).length === 0
@@ -2071,6 +2084,8 @@ function bind(el, monday) {
       const ctx = routineContext(btn);
       const { target, day, exercises } = ctx;
       if (!target) return;
+      const insertIndex = btn.dataset.insertIndex == null
+        ? exercises.length : Number(btn.dataset.insertIndex);
       openExercisePicker({
         routine: day, title: `DAY ${day.day} 종목 추가`,
         note: `추가한 종목은 DAY ${day.day}이 돌아올 때마다 함께 표시됩니다. 세트 수와 목표 횟수는 비워도 루틴에 그대로 저장됩니다. 타깃 비율 DB에 있는 종목만 자극 비율이 저장되고, 없는 종목은 피로도 계산에서 제외됩니다.`,
@@ -2085,7 +2100,11 @@ function bind(el, monday) {
             { name, sets, target: goal, id, muscles }];
           const targets = { ...(base.targets || {}) };
           targets[day.day] = { ...(targets[day.day] || {}), [name]: goal };
-          await applyRoutinePatch(ctx, { extra, targets }, `“${name}” 종목을 추가했습니다.`);
+          const order = { ...(base.order || {}) };
+          const keys = exercises.map((e) => e.key || e.name);
+          keys.splice(Math.max(0, Math.min(insertIndex, keys.length)), 0, name);
+          order[day.day] = keys;
+          await applyRoutinePatch(ctx, { extra, targets, order }, `“${name}” 종목을 추가했습니다.`);
         },
       });
     }));

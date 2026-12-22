@@ -5850,10 +5850,23 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
           targets[dayKey][name] = goal;
         }
       }
+      // 종목 순서: order[DAY] = 종목 키 배열 (카드 사이 추가 위치)
+      const orderIn = src?.order && typeof src.order === "object" && !Array.isArray(src.order) ? src.order : {};
+      const order = {};
+      for (const [dayKey, list] of Object.entries(orderIn)) {
+        if (!/^[1-6]$/.test(dayKey) || !Array.isArray(list) || list.length > 40) {
+          throw new HttpError(400, "종목 순서 형식이 올바르지 않습니다.");
+        }
+        order[dayKey] = list.map((k) => String(k || "").trim());
+        if (order[dayKey].some((k) => !k || k.length > 80)
+          || new Set(order[dayKey]).size !== order[dayKey].length) {
+          throw new HttpError(400, "종목 순서 값이 올바르지 않습니다.");
+        }
+      }
       const legacy = restDows == null;
       if (legacy) restDows = [((1 + offset) % 7 + 7) % 7];
       return { rest: restDows.length > 0, restDow: restDows[0] ?? null, restDows,
-        offset: legacy ? 0 : offset, extra, sets, replace, targets,
+        offset: legacy ? 0 : offset, extra, sets, replace, targets, order,
         blank: !!src?.blank };
       };
       const routineName = (v) => {

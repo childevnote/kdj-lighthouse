@@ -572,12 +572,16 @@ export function skeletonHtml(view, opts = {}) {
         ${skelSection()}${skelRowsCard(8, false)}
         ${skelSection()}${skelTableCard(8)}`;
     case "workout": {
-      // 탭별 배치: 홈=볼륨·연속주 2열·설정·요일·요약·피로도·종목, 종목/기록=목록 카드, 루틴=목록+현재 루틴
+      // 탭별 배치: 홈=볼륨·연속주 2열·요일·요약·피로도, 운동=오늘 종목 카드, 종목/기록=목록 카드, 루틴=목록+현재 루틴
       const wtab = opts.workoutTab || (() => {
         try { return new URLSearchParams(location.search).get("tab") || "home"; }
         catch { return "home"; }
       })();
-      const whead = head(skelSeg(wtab === "home" ? 340 : 260));
+      const whead = head(skelSeg(340));
+      if (wtab === "today") {
+        return `${whead}<div class="stack">${skelLine("45%", 18)}</div>
+          <div class="workout-exercises cols-${(() => { try { return localStorage.getItem("workout-exercise-cols") === "4" ? 4 : 2; } catch { return 2; } })()}">${skelRowsCard(3).repeat(7)}</div>`;
+      }
       if (wtab === "exercises") {
         // 신체도 카드(앞·뒤 2열) + 종목 DB 카드(큰 부위 라디오·검색·목록)
         return `${whead}<div class="stack">${skeletonCard(`${skelHead("120px")}
@@ -607,15 +611,13 @@ export function skeletonHtml(view, opts = {}) {
           ${skeletonCard(`${skelHead("120px")}<div class="skel skel-chart" style="height:180px"></div>`)}
           ${skeletonCard(`${skelHead("120px")}${skelLine("45%", 40)}${skelLine("80%", 12, "margin-top:12px")}${skelLine("65%", 12, "margin-top:16px")}`)}
         </div>
-        <div class="stack">${skelRowsCard(1)}</div>
         <div class="workout-week stack">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
         <div style="margin-top:16px">${skeletonStats(4, "grid-4")}</div>
         <div class="stack">${skeletonCard(`${skelHead("120px")}
           <div class="workout-body-grid">
             <div class="skel skel-chart" style="height:280px"></div>
             <div class="skel skel-chart" style="height:280px"></div>
-          </div>${skelLine("80%", 12, "margin-top:12px")}`)}</div>
-        <div class="workout-exercises cols-${(() => { try { return localStorage.getItem("workout-exercise-cols") === "4" ? 4 : 2; } catch { return 2; } })()}">${skelRowsCard(3).repeat(7)}</div>`;
+          </div>${skelLine("80%", 12, "margin-top:12px")}`)}</div>`;
     }
     case "calendar":
       // 달력: pageHead+seg → 검색 → grid-main → 통계 → 도넛 / 칸반: 보드 열 배치
@@ -787,7 +789,8 @@ const SHELL_ADMIN_TABS = [
   { id: "skill", label: "스킬" },
 ];
 const SHELL_WORKOUT_TABS = [
-  { id: "home", label: "홈" }, { id: "exercises", label: "종목" },
+  { id: "home", label: "홈" }, { id: "today", label: "운동" },
+  { id: "exercises", label: "종목" },
   { id: "history", label: "기록" }, { id: "routine", label: "루틴" },
 ];
 const shellQueryTab = (fallback) => {
@@ -820,7 +823,8 @@ export function viewShellHtml(view, opts = {}) {
   } else if (view === "workout") {
     const t = shellQueryTab("home");
     const tab = SHELL_WORKOUT_TABS.some((x) => x.id === t) ? t : "home";
-    headDesc = tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
+    headDesc = tab === "today" ? "오늘 운동만 기록합니다."
+      : tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
       : tab === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
       : tab === "routine" ? "일주일 사이클 루틴을 관리합니다." : desc;
     right = segTabs(SHELL_WORKOUT_TABS, tab,

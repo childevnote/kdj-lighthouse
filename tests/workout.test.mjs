@@ -183,7 +183,8 @@ check("DB 없는 종목 자극 비움·피로도 제외", (() => {
 })());
 check("종목 카드 2열/4열 보기·자극 막대·아이콘 토글",
   workoutSrc.includes("오늘의 루틴") && workoutSrc.includes('label: "4열 보기"')
-  && workoutSrc.includes('label: "2열 보기"') && workoutSrc.includes("자극 상세")
+  && workoutSrc.includes('label: "2열 보기"') && workoutSrc.includes("workout-muscle-more")
+  && !workoutSrc.includes("자극 상세 ${")
   && workoutSrc.includes("workout-muscle-bar") && workoutSrc.includes("workout-failure-check")
   && workoutSrc.includes("− 세트 삭제") && workoutSrc.includes("+ 세트 추가")
   && styleCss.includes(".workout-exercises.cols-4")
@@ -404,7 +405,18 @@ check("운동 변경 기록 연동", hist.length >= 2 && hist.every((h) => h.men
 const legacy = normalizeWorkoutPlan({ rest: true, restDow: 1, offset: -1, extra: {} });
 check("레거시 루틴 정규화", legacy.name === "푸시풀하체" && legacy.routines.length === 1
   && legacy.activeRoutineId === "routine-1" && legacy.offset === -1);
-check("운동 탭 구성", WORKOUT_TABS.map((t) => t.label).join("/") === "홈/종목/기록/루틴");
+check("운동 탭 구성", WORKOUT_TABS.map((t) => t.label).join("/") === "홈/운동/종목/기록/루틴");
+check("카드 사이 종목 추가 순서(order)", (() => {
+  const planArg = { extra: { "2": [{ name: "인서트종목", sets: 3, target: "10", id: "custom:x-1", muscles: [] }] },
+    order: { "2": ["풀업", "인서트종목", "바벨 로우"] } };
+  const names = exercisesOfPlan(WORKOUT_DAYS[1], planArg).map((e) => e.name);
+  return names[0] === "풀업" && names[1] === "인서트종목" && names[2] === "바벨 로우"
+    && workoutSrc.includes("data-insert-index") && workoutSrc.includes("workout-insert-exercise");
+})());
+check("홈 루틴 설정 제거·오늘 루틴 운동 탭 분리",
+  !workoutSrc.includes("${settingsHtml()}${weekStrip}")
+  && workoutSrc.includes('tab === "today"')
+  && workoutSrc.includes("오늘 운동만 기록합니다."));
 const routinePayload = workoutPlanPayload({ ...legacy, offset: 0 });
 check("루틴 자동 저장 페이로드 동기화", routinePayload.routines[0].offset === 0
   && routinePayload.name === "푸시풀하체");

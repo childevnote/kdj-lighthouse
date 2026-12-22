@@ -2374,7 +2374,13 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-exercises { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-4); margin-top: var(--sp-4); align-items: start; }
 .workout-exercises.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.workout-ex-card { min-width: 0; }
+.workout-ex-card { position: relative; min-width: 0; }
+.workout-insert-exercise { position: absolute; left: 50%; bottom: -14px; z-index: 2;
+  transform: translateX(-50%); min-height: 28px; padding: 0 var(--sp-3);
+  border: 1px dashed var(--border); border-radius: 999px; background: var(--card);
+  color: var(--muted-foreground); font: inherit; font-size: 12px; font-weight: 750;
+  white-space: nowrap; cursor: pointer; }
+.workout-insert-exercise:hover { color: var(--foreground); border-color: var(--foreground); }
 .workout-ex-card .workout-ex-head { margin-bottom: var(--sp-3); }
 .workout-ex-card .card-title { font-size: 16.5px; line-height: 1.35; overflow-wrap: anywhere; }
 .workout-ex-target { margin: var(--sp-1) 0 0; color: var(--muted-foreground);
