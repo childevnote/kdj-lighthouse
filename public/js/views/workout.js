@@ -1075,18 +1075,19 @@ function fatigueHtml() {
     || (SHAPE_GROUPS[part] || []).some((sub) => todayParts.has(sub));
   const fillOf = (part) => {
     const row = rowOf(part);
+    // 진하기는 피로도 %에 비례한다: 0%면 옅게, 100%면 가장 진하게.
+    const opacityOf = (fatigue) => (0.25 + 0.75 * Math.min(100, Math.max(0, fatigue || 0)) / 100).toFixed(2);
     // 오늘 루틴 부위는 테두리 없이 채우기 색만으로 구분한다:
-    // 오늘 이미 운동한 부위는 진홍, 아직 안 한 부위는 연두.
+    // 오늘 이미 운동한 부위는 피로도만큼 진해지는 진홍, 아직 안 한 부위는 연두.
     if (isTodayPart(part)) {
       return row?.daysAgo === 0
-        ? 'fill="#991b1b" fill-opacity="1" data-body-done="1"'
+        ? `fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}" data-body-done="1"`
         : 'fill="#a3e635" fill-opacity=".9"';
     }
     const level = levelOf(row);
     if (level === "none") return 'fill="#d6d3d1" fill-opacity=".55"';
     const color = level === "high" ? "#991b1b" : level === "mid" ? "#9a3412" : "#166534";
-    const opacity = (0.35 + 0.65 * Math.max(row.fatigue, 20) / 100).toFixed(2);
-    return `fill="${color}" fill-opacity="${opacity}"`;
+    return `fill="${color}" fill-opacity="${opacityOf(row.fatigue)}"`;
   };
   const agoOf = (row) => row.daysAgo == null ? "기록 없음"
     : row.daysAgo === 0 ? "오늘 자극" : `${row.daysAgo}일 전`;
@@ -1120,7 +1121,7 @@ function fatigueHtml() {
     <div class="workout-ex-head"><div class="workout-ex-main">
       <h3 class="card-title">부위별 피로도</h3>
       <p class="card-desc">완료한 세트의 세부 부위 자극 비율·실패지점 여부·횟수를 유효세트로 환산하고, 경과일에 따라 회복을 반영한 추정값입니다. 의학적 진단이 아닙니다.</p>
-      ${routine ? `<p class="card-desc workout-today-legend">오늘 루틴(DAY ${routine.day} ${esc(routine.title)}) 주요 부위: <span class="workout-today-swatch is-pending" aria-hidden="true"></span>연두 = 아직 안 함, <span class="workout-today-swatch is-done" aria-hidden="true"></span>진홍 = 오늘 운동함</p>` : ""}
+      ${routine ? `<p class="card-desc workout-today-legend">오늘 루틴(DAY ${routine.day} ${esc(routine.title)}) 주요 부위: <span class="workout-today-swatch is-pending" aria-hidden="true"></span>연두 = 아직 안 함, <span class="workout-today-swatch is-done" aria-hidden="true"></span>진홍 = 오늘 운동함 (진할수록 피로도 높음)</p>` : ""}
     </div>
     <button type="button" class="btn workout-fatigue-toggle" data-workout-fatigue-toggle
       aria-expanded="${fatigueListOpen}">${fatigueListOpen ? "부위 목록 접기" : "부위 목록 펼치기"}</button></div>
