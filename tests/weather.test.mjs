@@ -222,7 +222,7 @@ globalThis.fetch = realFetch;
   check("홈: 달력·일정·추이 유지",
     home.includes("home-cal") && home.includes("다가오는 일정") && home.includes("총평가금 추이"));
   check("주식: 요약 카드 6개(환율·나스닥·S&P 500) + 환율 토글 이동",
-    stocks.includes("summaryCards") && stocks.includes("fx-toggle") &&
+    stocks.includes("summaryMainCards") && stocks.includes("fx-toggle") &&
     stocks.includes("총수익금") && stocks.includes("fx_card_mode") &&
     stocks.includes("나스닥") && stocks.includes("S&P 500") && stocks.includes("/api/indices"));
   check("주식: 기존 환율 두 카드 제거",

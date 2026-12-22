@@ -20,14 +20,14 @@ check("한글 안내 유지",
 check("영문 서버 메시지 차단",
   !friendlyErrorMessage(new Error("unauthorized")).includes("unauthorized"));
 
-// 2) 스켈레톤 타이머가 이미 그려진 화면을 덮지 않는다 (일정 페이지 깨짐 원인)
+// 2) 진입 즉시 고정 셸 + 값 스켈레톤 (지연 타이머 없음)
 const app = read("public/app.js");
-check("스켈레톤은 빈 화면에만", app.includes("!el.firstElementChild"));
+check("고정 셸 즉시 표시", app.includes("viewShellHtml(view, { detail })") && !app.includes("skelTimer"));
 check("옛 렌더 실패가 현재 화면을 덮지 않음", app.includes("if (seq !== showSeq) return;"));
 check("에러 카드에 다시 시도 버튼", app.includes("data-view-retry"));
 check("에러 카드 원문 비노출", !app.includes("불러오기 실패: ${"));
 const cal = read("public/js/views/calendar.js");
-check("cal-upcoming null 가드", cal.includes('const u = $("#cal-upcoming", el);\n    if (u) u.innerHTML = upcoming;'));
+check("cal-upcoming null 가드", cal.includes('if (u?.isConnected) u.innerHTML = upcoming;'));
 
 // 3) 화면 표시 지점에 e.message 원문 잔재 없음
 for (const p of ["public/js/ui.js", "public/js/editor.js", "public/js/views/admin.js",

@@ -625,7 +625,7 @@ export function createCalendar(el, { onSelect } = {}) {
     rerender: () => { render(); onSelect?.(state.selected, eventsOn(state.selected)); },
   };
   calendarInstances.add(inst);
-  return { load, state, eventsOn };
+  return { load, render, state, eventsOn };
 }
 
 export function dayListHtml(dayIso, evs) {
@@ -797,11 +797,19 @@ export async function renderCalendar() {
     <div class="grid grid-main ${calViewMode === "kanban" ? "hidden" : ""}" id="cal-grid-wrap">
       <div class="card"><div id="cal-main"></div></div>
       <div style="display:flex;flex-direction:column;gap:16px">
-        <div class="card" id="cal-day"></div>
+        <div class="card" id="cal-day">${skeletonRows(3)}</div>
         ${card("다가오는 일정", "앞으로 2주", '<div id="cal-upcoming">' + skeletonRows(3) + '</div>')}
       </div>
     </div>
-    <div id="cal-stats"></div>
+    <div id="cal-stats"><h2 class="section-title">일정 통계</h2>
+      <div class="grid grid-4">${["올해 일정", "이번 달 일정", "올해 분류 수", "이번 달 분류 수"].map((label) =>
+        `<div class="card stat-card"><div class="stat-label">${label}</div>
+          <div class="skel skel-line" style="width:55%;height:26px;margin-top:8px"></div>
+          <div class="skel skel-line" style="width:70%;height:12px;margin-top:8px"></div></div>`).join("")}</div>
+      <div class="grid grid-2 stack">
+        ${card("올해 분류별 일정", "", '<div class="skel skel-chart" style="height:220px"></div>')}
+        ${card("이번 달 분류별 일정", "", '<div class="skel skel-chart" style="height:220px"></div>')}
+      </div></div>
     `;
 
   const dayEl = $("#cal-day", el);
@@ -809,6 +817,7 @@ export async function renderCalendar() {
   const cal = createCalendar($("#cal-main", el), {
     onSelect: (day, evs) => { dayEl.innerHTML = dayListHtml(day, evs); },
   });
+  cal.render(); // 날짜 격자(고정 데이터)는 즉시, 일정 칩은 도착하는 대로 채운다
   const ensureCalLoaded = async () => {
     await cal.load();
     calLoaded = true;
@@ -846,20 +855,21 @@ export async function renderCalendar() {
     paintKanban($("#kb-board", el));
   }));
 
-  // 초기 데이터 병렬 로딩 (칸반 모드에서는 불필요한 달력 선요청 생략)
-  const [, upcoming, stats] = await Promise.all([
-    calViewMode === "kanban" ? loadKanban() : ensureCalLoaded(),
-    calViewMode === "kanban" ? Promise.resolve(null) : upcomingHtml(),
-    calendarStatsHtml(),
-  ]);
-  if (upcoming !== null) {
-    const u = $("#cal-upcoming", el);
-    if (u) u.innerHTML = upcoming;
-  } else if (!calLoaded) {
-    upcomingHtml().then((h) => { const u = $("#cal-upcoming", el); if (u) u.innerHTML = h; });
+  // 초기 데이터는 도착하는 대로 자리별로 채운다 (서로를 기다리지 않는다)
+  const mainDone = calViewMode === "kanban" ? loadKanban() : ensureCalLoaded();
+  const upcomingDone = calViewMode === "kanban" ? Promise.resolve() :
+    upcomingHtml().then((upcoming) => {
+      const u = $("#cal-upcoming", el);
+      if (u?.isConnected) u.innerHTML = upcoming;
+    }).catch(() => {});
+  const statsDone = calendarStatsHtml().then((stats) => {
+    const statsEl = $("#cal-stats", el);
+    if (statsEl?.isConnected) statsEl.innerHTML = stats;
+  }).catch(() => {});
+  await Promise.all([mainDone, upcomingDone, statsDone]);
+  if (calViewMode === "kanban" && !calLoaded) {
+    upcomingHtml().then((h) => { const u = $("#cal-upcoming", el); if (u) u.innerHTML = h; }).catch(() => {});
   }
-  const statsEl = $("#cal-stats", el);
-  if (statsEl) statsEl.innerHTML = stats;
   bindTips(el);
 
   let calSeq = 0;

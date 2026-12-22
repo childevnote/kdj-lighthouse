@@ -458,6 +458,25 @@ export function bindStockTabs(el, onSelect) {
   }));
 }
 
+// 페이지 제목 머리: 좌측 상단 제목 + 한 줄 설명, 우측 슬롯(seg 탭 등)과 같은 줄
+export function pageHead(title, desc = "", rightHtml = "") {
+  return `<div class="page-head">
+    <div class="page-head-main">
+      <h1 class="page-heading">${esc(title)}</h1>
+      ${desc ? `<p class="page-desc">${esc(desc)}</p>` : ""}
+    </div>
+    ${rightHtml ? `<div class="page-head-right">${rightHtml}</div>` : ""}
+  </div>`;
+}
+
+// 탭(seg) — tabs: [{ id, label }], activeId, dataAttr: 버튼에 붙일 data-* 이름
+export function segTabs(tabs, activeId, { dataAttr = "tab", id = "", label = "", mini = true, cls = "" } = {}) {
+  return `<div class="seg${mini ? " seg-mini" : ""}${cls ? " " + cls : ""}" ${id ? `id="${id}"` : ""} role="tablist" ${label ? `aria-label="${esc(label)}"` : ""}>
+    ${tabs.map((t) =>
+      `<button type="button" role="tab" aria-selected="${t.id === activeId}" data-${dataAttr}="${esc(t.id)}" class="${t.id === activeId ? "active" : ""}">${esc(t.label)}</button>`).join("")}
+  </div>`;
+}
+
 export const skeletonRows = (n = 5) =>
   `<div class="skel-card">${Array.from({ length: n }, () => '<div class="skel skel-row"></div>').join("")}</div>`;
 // 스켈레톤은 실제 화면 카드 배치(카드 개수·열 구조·높이 비율)와 똑같이 맞춘다 (UI_RULES).
@@ -512,10 +531,13 @@ export function skeletonHtml(view, opts = {}) {
   const calMode = opts.calMode || (() => {
     try { return localStorage.getItem("kdj-cal-view") || "calendar"; } catch { return "calendar"; }
   })();
+  // 고정 제목·탭은 실제 요소로 즉시 표시하고, 스켈레톤은 불러오는 값만 담당한다.
+  // head:false면 제목 자리 없이 본문 스켈레톤만 반환한다 (viewShellHtml·탭 전환용).
+  const head = (right = "") => opts.head === false ? "" : skelPageHead(right);
   switch (view) {
     case "home":
       // pageHead → 날씨 1:3 → grid-main(뉴스|남은 돈) → grid-main(달력|오늘+다가오는) → grid-2 추이
-      return `${skelPageHead()}
+      return `${head()}
         <div class="grid weather-grid">
           <div class="skel-card skel-weather">
             <div class="fx-head">${skelLine("70px", 12)}${skelSeg(110)}</div>
@@ -542,7 +564,7 @@ export function skeletonHtml(view, opts = {}) {
         <div class="grid grid-2 stack">${skelChartCard()}${skelChartCard()}</div>`;
     case "stocks":
       // pageHead+탭 → 요약 6카드 → 환율 노트 → USD/KRW 차트 → grid-2 → grid-3 도넛 → 비중 → 보유 표
-      return `${skelPageHead(stockTabsHtml("stocks"))}${skeletonStats(6, "grid-summary")}
+      return `${head(stockTabsHtml("stocks"))}${skeletonStats(6, "grid-summary")}
         ${skelLine("72%", 12, "margin-top:8px")}
         ${skelSection()}${skelChartCard(200)}
         <div class="grid grid-2 stack">${skelChartCard()}${skelChartCard()}</div>
@@ -550,19 +572,24 @@ export function skeletonHtml(view, opts = {}) {
         ${skelSection()}${skelRowsCard(8, false)}
         ${skelSection()}${skelTableCard(8)}`;
     case "workout": {
-      // 탭별 배치: 홈=설정·요일·요약·피로도·종목, 종목/기록=목록 카드, 루틴=목록+현재 루틴
+      // 탭별 배치: 홈=볼륨·연속주 2열·설정·요일·요약·피로도·종목, 종목/기록=목록 카드, 루틴=목록+현재 루틴
       const wtab = opts.workoutTab || (() => {
         try { return new URLSearchParams(location.search).get("tab") || "home"; }
         catch { return "home"; }
       })();
+      const whead = head(skelSeg(wtab === "home" ? 340 : 260));
       if (wtab === "exercises" || wtab === "history") {
-        return `${skelPageHead(skelSeg(260))}<div class="stack">${skelRowsCard(8)}</div>`;
+        return `${whead}<div class="stack">${skelRowsCard(8)}</div>`;
       }
       if (wtab === "routine") {
-        return `${skelPageHead(skelSeg(260))}<div class="stack">${skelRowsCard(2)}</div>
+        return `${whead}<div class="stack">${skelRowsCard(2)}</div>
           <div class="stack">${skelRowsCard(6)}</div>`;
       }
-      return `${skelPageHead(skelSeg(340))}
+      return `${whead}
+        <div class="grid grid-2 workout-overview">
+          ${skeletonCard(`${skelHead("120px")}<div class="skel skel-chart" style="height:180px"></div>`)}
+          ${skeletonCard(`${skelHead("120px")}${skelLine("45%", 40)}${skelLine("80%", 12, "margin-top:12px")}${skelLine("65%", 12, "margin-top:16px")}`)}
+        </div>
         <div class="stack">${skelRowsCard(1)}</div>
         <div class="workout-week stack">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
         <div style="margin-top:16px">${skeletonStats(4, "grid-4")}</div>
@@ -576,14 +603,14 @@ export function skeletonHtml(view, opts = {}) {
     case "calendar":
       // 달력: pageHead+seg → 검색 → grid-main → 통계 → 도넛 / 칸반: 보드 열 배치
       if (calMode === "kanban") {
-        return `${skelPageHead(skelSeg(150))}
+        return `${head(skelSeg(150))}
           ${skelFilters(skelSearch(), "cal-filters")}
           <div class="kb-board skel-kb-board">${Array.from({ length: 4 }, () =>
             `<div class="skel-card">${skelLine("60%", 14)}${skelLine("90%", 12, "margin-top:12px")}${skelLine("80%", 12, "margin-top:8px")}${skelLine("85%", 12, "margin-top:8px")}</div>`).join("")}</div>
           ${skelSection()}${skeletonStats(4, "grid-4")}
           <div class="grid grid-2 stack">${skelDonutCard()}${skelDonutCard()}</div>`;
       }
-      return `${skelPageHead(skelSeg(150))}
+      return `${head(skelSeg(150))}
         ${skelFilters(skelSearch(), "cal-filters")}
         <div class="grid grid-main">
           ${skelCalCard()}
@@ -593,7 +620,7 @@ export function skeletonHtml(view, opts = {}) {
         <div class="grid grid-2 stack">${skelDonutCard()}${skelDonutCard()}</div>`;
     case "assets":
       // pageHead → 순자산 추이 카드 → grid-3 → grid-2(도넛|목표) → 시뮬레이션 → grid-4 → grid-2(배분|계좌) → 처방 표 → 체크리스트
-      return `${skelPageHead()}
+      return `${head()}
         ${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">
             ${skelLine("150px", 16)}${skelLine("240px", 28, "margin-top:8px")}
             ${skelLine("200px", 12, "margin-top:8px")}${skelLine("220px", 12, "margin-top:8px")}
@@ -619,8 +646,8 @@ export function skeletonHtml(view, opts = {}) {
         <div class="stack">${skelRowsCard(5)}</div>`;
     case "expenses":
       // pageHead → 필터(월·추가) → 남은 돈 카드 → grid-4 → grid-2 도넛 → grid-2 차트 → 검색 → 내역 표
-      return `${skelPageHead()}
-        ${skelFilters(`${skelBtn(120)}${skelBtn(116)}`)}
+      return `${head()}
+        ${opts.filters === false ? "" : skelFilters(`${skelBtn(120)}${skelBtn(116)}`)}
         ${skeletonCard(`<div class="budget-head"><div style="min-width:0">
             ${skelLine("180px", 12)}${skelLine("160px", 28, "margin-top:8px")}
             ${skelLine("260px", 12, "margin-top:8px")}
@@ -634,24 +661,24 @@ export function skeletonHtml(view, opts = {}) {
       // 탭별 실제 배치: 현황(구성도→3:1→grid-4→성능→grid-2) /
       // 데이터(용량→grid-2) / 보안(보안→단축어→grid-2 에러) /
       // 변경(기록 카드) / 스킬(실행 상태→레지스트리)
-      const head = skelPageHead(skelSeg(340));
+      const adminHead = head(skelSeg(340));
       if (adminTab === "data") {
-        return `${head}${skelRowsCard(6)}
+        return `${adminHead}${skelRowsCard(6)}
           <div class="grid grid-2 stack">${skelRowsCard(8)}${skelRowsCard(8)}</div>`;
       }
       if (adminTab === "security") {
-        return `${head}${skelRowsCard(6)}
+        return `${adminHead}${skelRowsCard(6)}
           <div class="stack">${skelRowsCard(3)}</div>
           <div class="grid grid-2 stack">${skelRowsCard(6)}${skelRowsCard(6)}</div>`;
       }
       if (adminTab === "history") {
-        return `${head}${skeletonCard(`${skelHead("160px")}${skelFilters(skelSearch())}${skelRowsCardInner(8)}`)}`;
+        return `${adminHead}${skeletonCard(`${skelHead("160px")}${skelFilters(skelSearch())}${skelRowsCardInner(8)}`)}`;
       }
       if (adminTab === "skill") {
-        return `${head}${skelRowsCard(6)}
+        return `${adminHead}${skelRowsCard(6)}
           <div class="stack">${skelRowsCard(8)}</div>`;
       }
-      return `${head}
+      return `${adminHead}
         <div style="margin-bottom:20px">${skelChartCard(320)}</div>
         <div class="grid grid-3-1">${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">${skelLine("90px", 16)}${skelLine("160px", 12, "margin-top:6px")}</div>${skelSeg(200)}</div>
           <div class="skel skel-chart" style="height:200px"></div>`)}${skelRowsCard(6)}</div>
@@ -662,7 +689,7 @@ export function skeletonHtml(view, opts = {}) {
     }
     case "tx":
       // pageHead+탭 → 거래 추이 차트 카드 → 필터 → 표
-      return `${skelPageHead(stockTabsHtml("tx"))}
+      return `${head(stockTabsHtml("tx"))}
         ${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">${skelLine("90px", 16)}${skelLine("180px", 12, "margin-top:6px")}</div>
             <div class="tx-chart-toggles">${skelSeg(120)}${skelSeg(120)}</div></div>
           <div class="skel skel-chart" style="height:240px"></div>
@@ -671,7 +698,7 @@ export function skeletonHtml(view, opts = {}) {
         ${skelTableCard(9)}`;
     case "reports":
       // pageHead+탭 → grid-2 차트 → 목록 섹션 → 검색 필터 → 표
-      return `${skelPageHead(stockTabsHtml("reports"))}
+      return `${head(stockTabsHtml("reports"))}
         <div class="grid grid-2">${skelChartCard()}${skelChartCard()}</div>
         ${skelSection()}
         ${skelFilters(skelSearch())}
@@ -686,7 +713,7 @@ export function skeletonHtml(view, opts = {}) {
       // 노트 목록 공통: pageHead(+종류 seg) → 검색+추가 필터 → (종류 칩) → 목록 카드/표
       const withSeg = ["qt", "sermon", "resume", "project"].includes(view);
       const withChips = ["sermon", "project", "worklog"].includes(view);
-      return `${skelPageHead(withSeg ? skelSeg(190) : "")}
+      return `${head(withSeg ? skelSeg(190) : "")}
         ${skelFilters(`${skelSearch()}${skelBtn(110)}`)}
         ${withChips ? skelChips(view === "worklog" ? 8 : 6) : ""}
         ${view === "worklog" ? "" : skelLine("90px", 13, "margin-bottom:10px")}
@@ -695,7 +722,7 @@ export function skeletonHtml(view, opts = {}) {
               Array.from({ length: 10 }, () => '<div class="skel skel-note-row"></div>').join("")}`, "note-list-card")}`;
     }
     default:
-      return `${skelPageHead()}
+      return `${head()}
         ${skelFilters(`${skelSearch()}${skelBtn(110)}`)}
         ${skelRowsCard(8, false)}`;
   }
@@ -707,6 +734,95 @@ const skelTableCardInner = (n = 7) =>
 
 export const skeletonNoteDoc = () =>
   skeletonCard(`<div class="skel skel-line" style="width:55%;height:26px;margin-bottom:18px"></div>${skelLines(14)}`);
+
+// ---------- 전 페이지 고정 셸 ----------
+// 규칙: 제목·설명·탭·필터 라벨처럼 불러올 필요 없는 고정 데이터는 진입 즉시
+// 실제 요소로 표시하고, 서버에서 불러오는 값만 실제 배치·규격 그대로의
+// 스켈레톤으로 둔다. 데이터는 도착하는 대로 해당 자리만 채운다.
+// 셸 탭은 data-shell-*로 구분해 app.js가 로딩 중에도 전환을 받는다.
+const SHELL_HEADS = {
+  home: ["홈", "오늘 일정·날씨·뉴스와 자산 요약"],
+  stocks: ["주식", "보유 종목·비중과 수익률"],
+  tx: ["거래내역", "매수·매도 거래 기록"],
+  reports: ["리포트", "일별 포트폴리오 리포트"],
+  assets: ["자산", "순자산 추이와 월 배분 계획"],
+  calendar: ["일정", "달력과 칸반으로 보는 일정"],
+  expenses: ["지출", "월 예산·카드 실적과 혜택 관리"],
+  qt: ["묵상", "매일 묵상과 설교노트"],
+  sermon: ["묵상", "매일 묵상과 설교노트"],
+  resume: ["CV", "이력서와 프로젝트 기록"],
+  project: ["CV", "이력서와 프로젝트 기록"],
+  worklog: ["업무", "업무 기록과 일일 업무일지"],
+  briefing: ["보고", "아침 브리핑 기록"],
+  mail: ["메일", "메일 정리 기록"],
+  admin: ["관리", "사이트 상태·데이터와 보안 관리"],
+  workout: ["운동", "DAY 1부터 DAY 6까지 순서대로 진행합니다."],
+};
+const SHELL_NOTE_SWITCH = {
+  qt: [["qt", "매일묵상"], ["sermon", "설교노트"]],
+  sermon: [["qt", "매일묵상"], ["sermon", "설교노트"]],
+  resume: [["resume", "이력서"], ["project", "프로젝트"]],
+  project: [["resume", "이력서"], ["project", "프로젝트"]],
+};
+const SHELL_ADMIN_TABS = [
+  { id: "status", label: "현황" }, { id: "data", label: "데이터" },
+  { id: "security", label: "보안" }, { id: "history", label: "변경" },
+  { id: "skill", label: "스킬" },
+];
+const SHELL_WORKOUT_TABS = [
+  { id: "home", label: "홈" }, { id: "exercises", label: "종목" },
+  { id: "history", label: "기록" }, { id: "routine", label: "루틴" },
+];
+const shellQueryTab = (fallback) => {
+  try { return new URLSearchParams(location.search).get("tab") || fallback; }
+  catch { return fallback; }
+};
+export function viewShellHtml(view, opts = {}) {
+  if (opts.detail) {
+    // 상세: 목록 버튼·탭 같은 고정 요소는 즉시, 제목·본문만 스켈레톤
+    const tabs = view === "reports"
+      ? stockTabsHtml("reports").replaceAll("data-stock-tab", "data-shell-stock") : "";
+    return `${tabs}<div class="note-head">
+      <button type="button" class="btn" data-shell-back>← 목록</button>
+    </div>${skeletonNoteDoc()}`;
+  }
+  const [title, desc] = SHELL_HEADS[view] || [view, ""];
+  let right = "";
+  let headDesc = desc;
+  if (["stocks", "tx", "reports"].includes(view)) {
+    right = stockTabsHtml(view).replaceAll("data-stock-tab", "data-shell-stock");
+  } else if (SHELL_NOTE_SWITCH[view]) {
+    right = segTabs(SHELL_NOTE_SWITCH[view].map(([id, label]) => ({ id, label })),
+      view, { dataAttr: "shell-note-kind", label: "종류 전환" });
+  } else if (view === "admin") {
+    const t = shellQueryTab("status");
+    const tab = SHELL_ADMIN_TABS.some((x) => x.id === t) ? t
+      : t === "registry" ? "skill" : "status";
+    right = `<div class="admin-tabs-wrap">${segTabs(SHELL_ADMIN_TABS, tab,
+      { dataAttr: "shell-admin-tab", label: "관리 섹션", mini: false, cls: "admin-tabs" })}</div>`;
+  } else if (view === "workout") {
+    const t = shellQueryTab("home");
+    const tab = SHELL_WORKOUT_TABS.some((x) => x.id === t) ? t : "home";
+    headDesc = tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
+      : tab === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
+      : tab === "routine" ? "일주일 사이클 루틴을 관리합니다." : desc;
+    right = segTabs(SHELL_WORKOUT_TABS, tab,
+      { dataAttr: "shell-workout-tab", label: "운동 탭" });
+  } else if (view === "calendar") {
+    let mode = "calendar";
+    try { mode = localStorage.getItem("kdj-cal-view") || "calendar"; } catch {}
+    right = `<div class="seg" role="tablist" aria-label="일정 보기">
+      <button type="button" role="tab" data-shell-cal-mode="calendar"
+        aria-selected="${mode === "calendar"}" class="${mode === "calendar" ? "active" : ""}">달력</button>
+      <button type="button" role="tab" data-shell-cal-mode="kanban"
+        aria-selected="${mode === "kanban"}" class="${mode === "kanban" ? "active" : ""}">칸반</button>
+    </div>`;
+  }
+  const headHtml = pageHead(title, headDesc, right);
+  if (opts.body === false) return headHtml;
+  return `${headHtml}<div class="view-shell-body" role="status"
+    aria-label="불러오는 중입니다.">${skeletonHtml(view, { ...opts, head: false })}</div>`;
+}
 
 // ---------- 오버레이 배경 스크롤 잠금 ----------
 // 모달/시트/다이얼로그/셀렉트·날짜 피커/편집기 메뉴/검색 결과 등 오버레이가

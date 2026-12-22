@@ -7,7 +7,7 @@ import {
   friendlyErrorMessage,
 } from "../core.js";
 import {
-  card, statCard, lineChart, mountLineCharts, donutChart, bindTips, openGenericModal, showAlert,
+  card, statCard, lineChart, mountLineCharts, donutChart, bindTips, openGenericModal, showAlert, viewShellHtml,
 } from "../ui.js";
 import { pageHead } from "../components.js";
 
@@ -124,6 +124,7 @@ function simInput(data, stockReturn) {
 
 export async function renderAssets() {
   const el = $("#view-assets");
+  el.innerHTML = viewShellHtml("assets");
   const data = await api("/api/assets");
   const s = data.settings;
   let stockReturn = s.asset_sim_stock_return ?? 0.07;

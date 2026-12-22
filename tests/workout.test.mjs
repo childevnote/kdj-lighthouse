@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -347,6 +347,50 @@ check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽�
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
 check("루틴 탭 추가·자동 저장 안내", workoutTabSrc.includes("data-workout-routine-add")
   && workoutTabSrc.includes("현재 루틴에 즉시 자동 저장됩니다"));
+// 볼륨 그래프: 날짜 14일·월 12개월·분기 8분기, 완료 세트 무게×횟수만 합산
+const volumeLogs = [
+  { date: "2026-12-22", exercise: "바벨 벤치프레스", set_no: 1, weight: 60, reps: 8, done: 1 },
+  { date: "2026-12-22", exercise: "풀업", set_no: 1, weight: null, reps: 10, done: 1 },
+  { date: "2026-12-21", exercise: "바벨 스쿼트", set_no: 1, weight: 80, reps: 5, done: 1 },
+  { date: "2026-11-30", exercise: "데드리프트", set_no: 1, weight: 100, reps: 5, done: 1 },
+  { date: "2026-12-22", exercise: "미완료", set_no: 1, weight: 999, reps: 99, done: 0 },
+];
+const volDay = workoutVolumeSeries(volumeLogs, "day", "2026-12-22");
+const volMonth = workoutVolumeSeries(volumeLogs, "month", "2026-12-22");
+const volQuarter = workoutVolumeSeries(volumeLogs, "quarter", "2026-12-22");
+check("볼륨 날짜별 14일·맨몸 0·미완료 제외", volDay.length === 14
+  && volDay.at(-1).value === 480 && volDay.at(-1).sets === 2 && volDay.at(-2).value === 400
+  && volDay[0].value === 0);
+check("볼륨 월별 12개월·분기별 8분기", volMonth.length === 12 && volQuarter.length === 8
+  && volMonth.at(-1).value === 880 && volMonth.at(-2).value === 500
+  && volQuarter.at(-1).value === 1380
+  && WORKOUT_VOLUME_MODES.map((m) => m.label).join("/") === "날짜별/월별/분기별");
+// 연속 운동주: 월~일 기준, 이번 주 미기록이면 지난주까지 유지
+const streakLogs = ["2026-11-30", "2026-12-07", "2026-12-14", "2026-12-15"]
+  .map((date) => ({ date, exercise: "x", set_no: 1, weight: 10, reps: 10, done: 1 }));
+const streakNow = workoutStreakWeeks(
+  [...streakLogs, { date: "2026-12-22", exercise: "x", set_no: 1, weight: 10, reps: 10, done: 1 }],
+  "2026-12-22");
+const streakPending = workoutStreakWeeks(streakLogs, "2026-12-22");
+const streakBroken = workoutStreakWeeks(streakLogs, "2027-01-05");
+check("연속 운동주 현재·최장·이번 주 요일", streakNow.current === 4 && streakNow.longest === 4
+  && streakNow.thisWeekDone && streakNow.weekDayDone[1] === true && streakNow.weekDayDone[0] === false);
+check("연속 운동주 이번 주 미기록 유지·끊김", streakPending.current === 3
+  && !streakPending.thisWeekDone && streakPending.nextWeekStreak === 4
+  && streakBroken.current === 0 && streakBroken.longest === 3
+  && workoutStreakWeeks([], "2026-12-22").current === 0);
+check("홈 최상단 볼륨·연속주 2열 카드", workoutTabSrc.includes("workout-overview")
+  && workoutTabSrc.includes("grid grid-2 workout-overview")
+  && workoutTabSrc.includes("workout-volume-mode")
+  && skeletonHtml("workout", { workoutTab: "home" }).includes("workout-overview"));
 check("운동 스켈레톤 탭별", skeletonHtml("workout", { workoutTab: "routine" }) !== skeletonHtml("workout", { workoutTab: "home" }));
+// 탭 전환은 스피너 없이 클릭 즉시 대상 탭 스켈레톤으로 교체한다
+check("운동 탭 전환 즉시 스켈레톤",
+  workoutTabSrc.includes("workout-tab-skeleton")
+  && workoutTabSrc.includes('skeletonHtml("workout"')
+  && !workoutTabSrc.includes("workout-spinner")
+  && !workoutTabSrc.includes("WORKOUT_TAB_LOADING_DELAY")
+  && skeletonHtml("workout", { workoutTab: "exercises", head: false }).includes("skel-card")
+  && !skeletonHtml("workout", { workoutTab: "exercises", head: false }).includes("page-head"));
 
 finish();

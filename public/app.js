@@ -3,7 +3,7 @@ import {
   $, $$, esc, TITLES, ROUTES, PATH_TO_VIEW, NOTE_VIEW_KIND, setRouter,
   apiWrite, loadSettings, checkLeaveGuard, reportClientError,
 } from "./js/core.js";
-import { hideTip, skeletonHtml, initCustomSelects, closeTopModal } from "./js/ui.js";
+import { hideTip, viewShellHtml, initCustomSelects, closeTopModal } from "./js/ui.js";
 import { renderHome } from "./js/views/home.js";
 import { renderStocks } from "./js/views/stocks.js";
 import { renderAssets } from "./js/views/assets.js";
@@ -241,6 +241,35 @@ function syncMobileNav(view) {
   renderMobileNav(group, sub);
 }
 
+// 로딩 셸의 고정 탭도 전환을 받는다 (렌더가 끝나면 실제 탭으로 교체됨)
+function bindShellTabs(el, view) {
+  el.querySelectorAll("[data-shell-stock]").forEach((b) =>
+    b.addEventListener("click", () => goToView(b.dataset.shellStock)));
+  el.querySelectorAll("[data-shell-note-kind]").forEach((b) =>
+    b.addEventListener("click", () => goToView(b.dataset.shellNoteKind)));
+  el.querySelectorAll("[data-shell-admin-tab]").forEach((b) =>
+    b.addEventListener("click", () => {
+      navigate(`/admin?tab=${b.dataset.shellAdminTab}`);
+      el.innerHTML = viewShellHtml("admin");
+      bindShellTabs(el, "admin");
+    }));
+  el.querySelectorAll("[data-shell-workout-tab]").forEach((b) =>
+    b.addEventListener("click", () => {
+      navigate(`/workout?tab=${b.dataset.shellWorkoutTab}`);
+      el.innerHTML = viewShellHtml("workout");
+      bindShellTabs(el, "workout");
+      renderWorkout();
+    }));
+  el.querySelectorAll("[data-shell-cal-mode]").forEach((b) =>
+    b.addEventListener("click", () => {
+      try { localStorage.setItem("kdj-cal-view", b.dataset.shellCalMode); } catch {}
+      el.innerHTML = viewShellHtml("calendar");
+      bindShellTabs(el, "calendar");
+      renderCalendar();
+    }));
+  el.querySelector("[data-shell-back]")?.addEventListener("click", () => goToView(view));
+}
+
 async function show(view, opts = {}) {
   // 순번을 가드 대기 전에 잡는다: 빠른 연속 탭·뒤로가기에서 옛 이동이
   // 뒤늦게 화면과 히스토리를 덮어쓰지 않게 (스택 순서 꼬임 방지)
@@ -269,18 +298,15 @@ async function show(view, opts = {}) {
   document.title = (isStockSub ? "주식 · " : "") + TITLES[view] + " · KDJ Lighthouse";
   if (!NOTE_VIEW_KIND[view] && view !== "reports") navigate(ROUTES[view]);
   hideTip();
-  // 스켈레톤은 140ms 안에 렌더가 끝나면 아예 보여주지 않는다 (번쩍임 방지).
-  // 렌더러가 이미 화면을 그려둔 경우(데이터만 기다리는 중)에는 절대 덮지 않는다 —
-  // 덮으면 비동기 렌더가 사라진 엘리먼트를 건드려 화면이 깨진다.
-  let skelTimer = 0;
-  if (!rendered.has(view)) {
-    skelTimer = setTimeout(() => {
-      if (seq === showSeq && currentView === view && !rendered.has(view)
-          && !el.firstElementChild) {
-        el.innerHTML = skeletonHtml(view);
-      }
-    }, 140);
-  }
+  // 전 페이지 공통: 제목·설명·탭 같은 고정 데이터는 진입 즉시 실제 요소로
+  // 표시하고, 불러오는 값만 실제 배치·규격의 스켈레톤으로 둔다 (지연 없음).
+  // 렌더러는 데이터가 도착하는 대로 해당 자리를 채운다.
+  const noteKind = NOTE_VIEW_KIND[view];
+  const detail = (noteKind && ["read", "edit"].includes(noteState(noteKind).mode))
+    || (view === "reports" && reportState.mode === "read");
+  el.setAttribute("aria-busy", "true");
+  el.innerHTML = viewShellHtml(view, { detail });
+  bindShellTabs(el, view);
   try {
     await renderers[view]();
     if (seq === showSeq) rendered.add(view);
@@ -290,11 +316,13 @@ async function show(view, opts = {}) {
     rendered.delete(view);
     delete el.dataset.init;
     reportClientError(e, `view:${view}`);
-    el.innerHTML = `<div class="card"><p class="empty">불러오지 못했습니다. 잠시 후 다시 시도해 주세요.</p>
+    el.innerHTML = `${viewShellHtml(view, { detail, body: false })}
+      <div class="card"><p class="empty">불러오지 못했습니다. 잠시 후 다시 시도해 주세요.</p>
       <p style="text-align:center"><button class="btn" data-view-retry>다시 시도</button></p></div>`;
+    bindShellTabs(el, view);
     el.querySelector("[data-view-retry]")?.addEventListener("click", () => show(view));
   } finally {
-    clearTimeout(skelTimer);
+    if (seq === showSeq) el.removeAttribute("aria-busy");
   }
   if (pendingScrollRestore != null) {
     window.scrollTo({ top: pendingScrollRestore });

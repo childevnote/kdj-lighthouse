@@ -348,7 +348,16 @@ async function renderNoteDetail(kind, el, st, token) {
     } else if (st.current?.id === st.selectedId && st.detailRenderedId === st.selectedId) {
       n = st.current;
     } else {
-      if (st.current?.id !== st.selectedId) el.innerHTML = skeletonNoteDoc();
+      if (st.current?.id !== st.selectedId) {
+        el.innerHTML = `<div class="note-head">
+          <button class="btn" data-role="note-back">← 목록</button></div>${skeletonNoteDoc()}`;
+        $('[data-role="note-back"]', el).addEventListener("click", () => {
+          st.mode = "list"; st.selectedId = null; st.detailRenderedId = null;
+          st.enteredViaPush = false;
+          navigateTo(ROUTES[cfg.view], { replace: true });
+          renderNotes(kind);
+        });
+      }
       n = await api(`/api/notes/${st.selectedId}`);
       // 기다리는 사이 다른 화면/목록으로 이동했으면 옛 상세가 화면·가드를
       // 덮지 않게 버린다 (URL과 화면이 어긋나던 근본 원인 중 하나)
@@ -646,6 +655,59 @@ export async function renderNotes(kind) {
   setLeaveGuard(null);
   if (activeNoteSaver && !activeNoteSaver.isDirty()) activeNoteSaver = null;
   if (st.page == null) st.page = pageFromUrl();
+  // 고정 제목·종류 탭·검색·추가 버튼은 즉시, 건수 칩·목록만 스켈레톤으로 둔다
+  const KIND_SWITCH = {
+    qt: [["qt", "매일묵상"], ["sermon", "설교노트"]],
+    sermon: [["qt", "매일묵상"], ["sermon", "설교노트"]],
+    resume: [["resume", "이력서"], ["project", "프로젝트"]],
+    project: [["resume", "이력서"], ["project", "프로젝트"]],
+  };
+  const switchTabs = KIND_SWITCH[kind]
+    ? segTabs(KIND_SWITCH[kind].map(([id, label]) => ({ id, label })), kind,
+        { dataAttr: "kind-switch", label: "종류 전환" }) : "";
+  const PAGE_HEAD = {
+    qt: ["묵상", "매일 묵상과 설교노트"],
+    sermon: ["묵상", "매일 묵상과 설교노트"],
+    resume: ["CV", "이력서와 프로젝트 기록"],
+    project: ["CV", "이력서와 프로젝트 기록"],
+    worklog: ["업무", "업무 기록과 일일 업무일지"],
+    briefing: ["보고", "아침 브리핑 기록"],
+    mail: ["메일", "메일 정리 기록"],
+  };
+  const withChips = ["sermon", "project", "worklog"].includes(kind);
+  el.innerHTML = `
+    ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
+    <div class="filters">
+      <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input" style="flex:1;max-width:420px">
+      <button class="btn btn-primary" data-role="note-add">${cfg.addLabel}</button>
+      <span class="muted" data-role="note-search-status"></span>
+    </div>
+    <div data-role="note-chips">${withChips
+      ? `<div class="skel-chips" aria-hidden="true">${Array.from({ length: 6 }, (_, i) =>
+          `<div class="skel skel-chip" style="width:${[64, 92, 78, 104, 72, 88][i]}px"></div>`).join("")}</div>` : ""}</div>
+    <div data-role="note-list">
+      ${kind === "worklog" ? "" : '<div class="skel skel-line" style="width:90px;height:13px;margin-bottom:10px"></div>'}
+      <div class="card note-list-card">${Array.from({ length: 10 }, () =>
+        '<div class="skel skel-note-row"></div>').join("")}</div>
+    </div>`;
+  $$("[data-kind-switch]", el).forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.kindSwitch !== kind) goToTabView(NOTE_CONFIG[b.dataset.kindSwitch].view);
+  }));
+  $('[data-role="note-add"]', el).addEventListener("click", () => {
+    st.mode = "edit";
+    st.selectedId = null;
+    st.current = null;
+    st.detailRenderedId = null;
+    renderNotes(kind);
+  });
+  bindSearchInput($('[data-role="note-q"]', el), (q) => {
+    if (q === st.query) return;
+    st.query = q;
+    st.selected.clear();
+    st.page = 1;
+    setPageUrl(1);
+    renderNotes(kind);
+  });
   if (st.listFresh && st.list) st.listFresh = false;
   else await fetchNotePage(kind, st);
   if (token !== st.renderSeq) return; // stale 목록 렌더 버림
@@ -690,45 +752,8 @@ export async function renderNotes(kind) {
       })),
       st.tag, { name: "worklog-tag", label: "업무 종류" });
   }
-  const KIND_SWITCH = {
-    qt: [["qt", "매일묵상"], ["sermon", "설교노트"]],
-    sermon: [["qt", "매일묵상"], ["sermon", "설교노트"]],
-    resume: [["resume", "이력서"], ["project", "프로젝트"]],
-    project: [["resume", "이력서"], ["project", "프로젝트"]],
-  };
-  const switchTabs = KIND_SWITCH[kind]
-    ? segTabs(KIND_SWITCH[kind].map(([id, label]) => ({ id, label })), kind,
-        { dataAttr: "kind-switch", label: "종류 전환" }) : "";
-  const PAGE_HEAD = {
-    qt: ["묵상", "매일 묵상과 설교노트"],
-    sermon: ["묵상", "매일 묵상과 설교노트"],
-    resume: ["CV", "이력서와 프로젝트 기록"],
-    project: ["CV", "이력서와 프로젝트 기록"],
-    worklog: ["업무", "업무 기록과 일일 업무일지"],
-    briefing: ["보고", "아침 브리핑 기록"],
-    mail: ["메일", "메일 정리 기록"],
-  };
-  el.innerHTML = `
-    ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
-    <div class="filters">
-      <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input" style="flex:1;max-width:420px">
-      <button class="btn btn-primary" data-role="note-add">${cfg.addLabel}</button>
-      <span class="muted" data-role="note-search-status"></span>
-    </div>
-    ${tabs}
-    <div data-role="note-list"></div>
-    `;
-  $$("[data-kind-switch]", el).forEach((b) => b.addEventListener("click", () => {
-    // 종류 탭 전환은 항상 그 탭 목록부터 (이전 상세 복원 금지)
-    if (b.dataset.kindSwitch !== kind) goToTabView(NOTE_CONFIG[b.dataset.kindSwitch].view);
-  }));
-  $('[data-role="note-add"]', el).addEventListener("click", () => {
-    st.mode = "edit";
-    st.selectedId = null;
-    st.current = null;
-    st.detailRenderedId = null;
-    renderNotes(kind);
-  });
+  const chipsBox = $('[data-role="note-chips"]', el);
+  if (chipsBox) chipsBox.innerHTML = tabs;
   $$('input[name="project-group"]', el).forEach((r) => r.addEventListener("change", () => {
     st.group = r.value;
     st.selected.clear();
@@ -750,14 +775,6 @@ export async function renderNotes(kind) {
     setPageUrl(1);
     renderNotes(kind);
   }));
-  bindSearchInput($('[data-role="note-q"]', el), (q) => {
-    if (q === st.query) return;
-    st.query = q;
-    st.selected.clear();
-    st.page = 1;
-    setPageUrl(1);
-    renderNotes(kind);
-  });
   paintNoteList(kind, el, st);
 }
 

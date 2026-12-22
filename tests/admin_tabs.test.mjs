@@ -66,7 +66,7 @@ check("모바일 탭 터치 타깃 40px",
   css.includes(".admin-tabs button { min-height: 40px;"));
 
 // segTabs mini 옵션 (기존 호출은 기본 mini 유지)
-check("segTabs mini 옵션", components.includes("mini = true"));
+check("segTabs mini 옵션", components.includes("segTabs") && readFileSync(new URL("../public/js/ui.js", import.meta.url), "utf8").includes("mini = true"));
 
 // 스켈레톤이 새 배치(현황 탭)와 동일
 const skel = skeletonHtml("admin");

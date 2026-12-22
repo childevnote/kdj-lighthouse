@@ -9,7 +9,7 @@ import {
 } from "../core.js";
 import {
   card, statCard, lineChart, mountLineCharts, donutChart, barChart,
-  bindTips, openGenericModal, openInfoModal, closeInfoModal, showAlert,
+  bindTips, openGenericModal, openInfoModal, closeInfoModal, showAlert, viewShellHtml, skeletonHtml,
 } from "../ui.js";
 import { detailRow, detailList, pageHead } from "../components.js";
 
@@ -51,6 +51,16 @@ export async function openExpenseById(id) {
 
 export async function renderExpenses() {
   const el = $("#view-expenses");
+  // 고정 제목·필터는 유지하고 값 영역만 스켈레톤으로 되돌린다 (검색 포커스 보존)
+  const filters = el.querySelector(":scope > .filters");
+  if (filters && el.querySelector(":scope > .page-head")) {
+    let node = filters.nextElementSibling;
+    while (node) { const next = node.nextElementSibling; node.remove(); node = next; }
+    filters.insertAdjacentHTML("afterend",
+      `<div class="view-shell-body" role="status" aria-label="불러오는 중입니다.">${skeletonHtml("expenses", { head: false, filters: false })}</div>`);
+  } else {
+    el.innerHTML = viewShellHtml("expenses");
+  }
   const [all, settings] = await Promise.all([loadExpenses(), loadSettings()]);
   // 월 예산 정본은 D1 settings.month_budget (지출 화면에서 수정, 변경 기록에 남음)
   const budgetSetting = Number(settings.month_budget);

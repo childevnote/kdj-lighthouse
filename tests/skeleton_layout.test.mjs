@@ -2,7 +2,7 @@
 // 실행: node tests/skeleton_layout.test.mjs
 import { readFileSync } from "node:fs";
 import { createChecker } from "./helpers/test_env.mjs";
-import { skeletonHtml } from "../public/js/ui.js";
+import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
 const count = (html, needle) => html.split(needle).length - 1;
@@ -66,11 +66,58 @@ check("전 메뉴 pageHead 자리 포함",
   views.every((v) => skeletonHtml(v).includes("page-head")));
 
 const rules = readFileSync(new URL("../UI_RULES.md", import.meta.url), "utf8");
-check("UI_RULES: 스켈레톤 실제 배치 동일 규칙",
-  rules.includes("스켈레톤은 실제 카드 배치와 동일하게") && rules.includes("140ms"));
+check("UI_RULES: 전 페이지 고정 데이터 즉시·값만 스켈레톤·도착대로 채우기·규격 유지",
+  rules.includes("전 페이지 로딩 규칙: 고정 데이터는 즉시, 불러오는 값만 스켈레톤, 도착하는 대로 채우기, 규격 유지") &&
+  rules.includes("지연 없이 무조건 즉시 표시") && rules.includes("스피너 금지"));
+check("UI_RULES: 인프라 변경 시 구성도·스킬 함께 현행화",
+  rules.includes("인프라가 바뀌면") && rules.includes("인프라 구성도") && rules.includes("관련 스킬 문서"));
 
 const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-check("140ms 지연·빈 화면에만 표시 유지",
-  app.includes("140") && app.includes("skeletonHtml(view)"));
+check("앱 진입 즉시 고정 셸 표시 (지연 타이머 없음)",
+  app.includes("viewShellHtml(view, { detail })") &&
+  !app.includes("skelTimer") && !app.includes("}, 140)"));
+
+// 전 페이지 셸: 실제 제목·탭은 즉시, 본문은 스켈레톤, 제목 자리는 중복 없음
+const SHELL_TITLES = {
+  home: "홈", stocks: "주식", tx: "거래내역", reports: "리포트", assets: "자산",
+  calendar: "일정", expenses: "지출", qt: "묵상", sermon: "묵상", resume: "CV",
+  project: "CV", worklog: "업무", briefing: "보고", mail: "메일",
+  admin: "관리", workout: "운동",
+};
+for (const [view, title] of Object.entries(SHELL_TITLES)) {
+  const shell = viewShellHtml(view);
+  check(`셸 ${view}: 실제 제목(${title}) 즉시 + 본문 스켈레톤`,
+    shell.includes(`<h1 class="page-heading">${title}</h1>`) &&
+    shell.includes("view-shell-body") && shell.includes("skel"));
+  check(`셸 ${view}: 본문 스켈레톤에 제목 자리 없음 (head:false)`,
+    !skeletonHtml(view, { head: false }).includes("page-head"));
+}
+check("셸 탭: 주식·노트·관리·운동·일정 고정 탭 즉시 표시",
+  viewShellHtml("stocks").includes("data-shell-stock") &&
+  viewShellHtml("qt").includes("data-shell-note-kind") &&
+  viewShellHtml("admin").includes("data-shell-admin-tab") &&
+  viewShellHtml("workout").includes("data-shell-workout-tab") &&
+  viewShellHtml("calendar").includes("data-shell-cal-mode"));
+check("상세 셸: 목록 버튼 즉시 + 본문 스켈레톤",
+  viewShellHtml("qt", { detail: true }).includes("← 목록") &&
+  viewShellHtml("reports", { detail: true }).includes("data-shell-stock"));
+
+// 도착하는 대로 채우기: 다중 API 화면은 자리별 슬롯으로 나눠 채운다
+const homeJs = readFileSync(new URL("../public/js/views/home.js", import.meta.url), "utf8");
+const stocksJs = readFileSync(new URL("../public/js/views/stocks.js", import.meta.url), "utf8");
+const reportsJs = readFileSync(new URL("../public/js/views/records.js", import.meta.url), "utf8");
+const workoutJs = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
+check("홈: 날씨·차트·달력·다가오는 일정 자리별 채우기",
+  homeJs.includes("home-weather") && homeJs.includes("home-chart-eval") &&
+  homeJs.includes("weatherDone") && homeJs.includes("reportsDone") &&
+  !homeJs.includes("await Promise.all([\n      loadReports()"));
+check("주식: 요약·환율·지수·차트·보유 자리별 채우기",
+  stocksJs.includes("stock-card-fx") && stocksJs.includes("chartsDone") &&
+  stocksJs.includes("holdingsDone") && stocksJs.includes("indicesDone"));
+check("리포트: 차트와 목록 따로 채우기",
+  reportsJs.includes("report-chart-rate") && reportsJs.includes("chartsDone") &&
+  reportsJs.includes("tableDone"));
+check("운동: 계획·기록 먼저, 타깃 비율 도착 시 다시 채우기",
+  workoutJs.includes("targetsDone") && workoutJs.includes("도착하는 대로"));
 
 finish();

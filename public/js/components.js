@@ -5,21 +5,10 @@ import { esc } from "./core.js";
 
 // 기존 ui.js 컴포넌트도 여기서 한 번에 가져다 쓸 수 있게 재노출
 export {
-  card, statCard, skeletonRows, skeletonHtml,
+  card, statCard, skeletonRows, skeletonHtml, viewShellHtml, pageHead, segTabs,
   openGenericModal, closeGenericModal, openInfoModal, closeInfoModal,
   showAlert, showConfirm, showPrompt,
 } from "./ui.js";
-
-// 페이지 제목 머리: 좌측 상단 제목 + 한 줄 설명, 우측 슬롯(seg 탭 등)과 같은 줄
-export function pageHead(title, desc = "", rightHtml = "") {
-  return `<div class="page-head">
-    <div class="page-head-main">
-      <h1 class="page-heading">${esc(title)}</h1>
-      ${desc ? `<p class="page-desc">${esc(desc)}</p>` : ""}
-    </div>
-    ${rightHtml ? `<div class="page-head-right">${rightHtml}</div>` : ""}
-  </div>`;
-}
 
 // 진행 바 (예산·실적·목표 게이지 공용)
 export function progressBar(ratio, { fillCls = "", trackCls = "" } = {}) {
@@ -34,14 +23,6 @@ export function statBlock({ label, value, sub = "", valueCls = "", bar = null })
     <div class="stat-value ${valueCls}">${value}</div>
     ${sub ? `<div class="stat-sub">${sub}</div>` : ""}
     ${bar == null ? "" : progressBar(bar.ratio, bar)}
-  </div>`;
-}
-
-// 탭(seg) — tabs: [{ id, label }], activeId, dataAttr: 버튼에 붙일 data-* 이름
-export function segTabs(tabs, activeId, { dataAttr = "tab", id = "", label = "", mini = true, cls = "" } = {}) {
-  return `<div class="seg${mini ? " seg-mini" : ""}${cls ? " " + cls : ""}" ${id ? `id="${id}"` : ""} role="tablist" ${label ? `aria-label="${esc(label)}"` : ""}>
-    ${tabs.map((t) =>
-      `<button type="button" role="tab" aria-selected="${t.id === activeId}" data-${dataAttr}="${esc(t.id)}" class="${t.id === activeId ? "active" : ""}">${esc(t.label)}</button>`).join("")}
   </div>`;
 }
 

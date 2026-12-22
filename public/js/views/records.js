@@ -202,27 +202,37 @@ export async function renderReports() {
     return renderReportDetail(el, reportState.selectedId, token);
 
   if (reportPage == null) reportPage = pageFromUrl();
-  const [reports, mergedRes] = await Promise.all([
-    loadReports(), loadMergedReports(reportPage, reportQuery),
-  ]);
-  if (token !== reportRenderSeq) return; // stale 목록 렌더 버림
-  const merged = mergedRes.reports;
-  const mergedTotal = mergedRes.total ?? merged.length;
+  // 고정 제목·탭·카드 제목·검색·표 머리는 즉시, 값만 스켈레톤으로 둔다.
+  // 차트와 목록은 도착하는 대로 따로 채운다.
   el.innerHTML = `
     ${pageHead("리포트", "일별 포트폴리오 리포트", stockTabsHtml("reports"))}
     <div class="grid grid-2">
-      ${card("총수익률 추이", "환율 고려", lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#1e40af", zeroLine: true }))}
-      ${card("총평가금 추이", "총수익률 리포트 기준", lineChart(reportSeries(reports, "total_eval_krw"), { fmt: (v) => wonShort(v) + "원" }))}
+      ${card("총수익률 추이", "환율 고려", '<div id="report-chart-rate"><div class="skel skel-chart" style="height:220px"></div></div>')}
+      ${card("총평가금 추이", "총수익률 리포트 기준", '<div id="report-chart-eval"><div class="skel skel-chart" style="height:220px"></div></div>')}
     </div>
     <h2 class="section-title">리포트 목록</h2>
     <div class="filters">
       <input type="search" id="report-q" placeholder="날짜·본문 검색" value="${esc(reportQuery)}" class="search-input" style="flex:1;max-width:420px">
     </div>
-    <div id="report-table"></div>`;
+    <div id="report-table">
+      <div class="table-wrap resp-table"><table>
+        <thead><tr><th>날짜</th><th>총평가금</th><th>원금</th><th>수익률</th><th>전일대비</th><th>기준환율</th><th>환차손익</th><th aria-label="본문"></th></tr></thead>
+        <tbody>${Array.from({ length: 8 }, () =>
+          '<tr><td colspan="8"><div class="skel skel-line" style="width:100%;height:18px"></div></td></tr>').join("")}</tbody>
+      </table></div>
+    </div>`;
   bindStockTabs(el);
-  mountLineCharts(el);
+  bindSearchInput($("#report-q", el), (q) => {
+    if (q === reportQuery) return;
+    reportQuery = q;
+    reportPage = 1;
+    setPageUrl(1);
+    renderReports();
+  });
 
-  const pnlDiffs = pnlDiffByDate(reports);
+  let pnlDiffs = new Map();
+  let mergedRows = null;
+  let mergedTotal = 0;
   const paintReports = (rows, total = mergedTotal) => {
     const tableBox = $("#report-table", el);
     tableBox.innerHTML = `
@@ -256,18 +266,44 @@ export async function renderReports() {
       }));
   };
 
-  paintReports(merged);
-  bindSearchInput($("#report-q", el), (q) => {
-    if (q === reportQuery) return;
-    reportQuery = q;
-    reportPage = 1;
-    setPageUrl(1);
-    renderReports();
+  const chartsDone = loadReports().then((reports) => {
+    if (token !== reportRenderSeq) return;
+    pnlDiffs = pnlDiffByDate(reports);
+    const rateBox = $("#report-chart-rate", el);
+    if (rateBox) rateBox.innerHTML = lineChart(reportSeries(reports, "return_rate"),
+      { fmt: (v) => pct(v, 1), color: "#1e40af", zeroLine: true });
+    const evalBox = $("#report-chart-eval", el);
+    if (evalBox) evalBox.innerHTML = lineChart(reportSeries(reports, "total_eval_krw"),
+      { fmt: (v) => wonShort(v) + "원" });
+    mountLineCharts(el);
+    if (mergedRows) paintReports(mergedRows, mergedTotal); // 전일대비 채우기
+  }).catch(() => {
+    if (token !== reportRenderSeq) return;
+    for (const id of ["#report-chart-rate", "#report-chart-eval"]) {
+      const box = $(id, el);
+      if (box) box.innerHTML = `<div class="stat-sub">데이터를 불러오지 못했습니다</div>`;
+    }
   });
+  const tableDone = loadMergedReports(reportPage, reportQuery).then((mergedRes) => {
+    if (token !== reportRenderSeq) return;
+    mergedRows = mergedRes.reports;
+    mergedTotal = mergedRes.total ?? mergedRows.length;
+    paintReports(mergedRows, mergedTotal);
+  }).catch(() => {
+    if (token !== reportRenderSeq) return;
+    const box = $("#report-table", el);
+    if (box) box.innerHTML = `<div class="card"><p class="empty">불러오지 못했습니다. 잠시 후 다시 시도해 주세요.</p></div>`;
+  });
+  await Promise.all([chartsDone, tableDone]);
 }
 
 async function renderReportDetail(el, id, token) {
-  el.innerHTML = skeletonNoteDoc();
+  el.innerHTML = `
+    ${stockTabsHtml("reports")}
+    <div class="note-head"><button class="btn" id="report-back">← 목록</button></div>
+    ${skeletonNoteDoc()}`;
+  bindReportTabs(el);
+  bindReportBack(el);
   let r;
   try {
     r = await api("/api/reports/" + id);

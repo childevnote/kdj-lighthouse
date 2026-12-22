@@ -1,6 +1,6 @@
 // 관리 (사이트 상태 · 헬스체크 · 요청 통계 · 데이터 현황 대시보드)
 import { $, $$, api, apiWrite, esc, num, colorOf, bindSearchInput, pagerHtml, bindPager, clampPage, listCountHtml, friendlyErrorMessage, navigateTo } from "../core.js";
-import { card, statCard, barChart, bindTips, skeletonHtml, openGenericModal, mountLineCharts, showAlert, showConfirm } from "../ui.js";
+import { card, statCard, barChart, bindTips, viewShellHtml, skeletonRows, openGenericModal, mountLineCharts, showAlert, showConfirm } from "../ui.js";
 import { pageHead, fileName, segTabs } from "../components.js";
 
 function parseDbTime(v) {
@@ -513,7 +513,7 @@ function historyCardHtml() {
       <span class="muted">~</span>
       <input type="date" id="hist-to" title="종료일">
     </div>
-    <div id="hist-list"><p class="empty">불러오는 중…</p></div>
+    <div id="hist-list">${skeletonRows(5)}</div>
     <div id="hist-pager"></div>`
   );
 }
@@ -657,7 +657,7 @@ function registryCardHtml() {
        <span class="muted" id="reg-pending"></span>
        <button class="btn btn-primary" id="reg-add">+ 스킬 추가</button>
      </div>
-     <div id="reg-list"><p class="empty">불러오는 중…</p></div>`
+     <div id="reg-list">${skeletonRows(5)}</div>`
   );
 }
 
@@ -773,7 +773,7 @@ function securityCardHtml() {
       <button class="btn" id="logout-all" type="button">전 기기 로그아웃</button>
     </div>
     <p class="muted" style="margin-top:12px">전 기기 로그아웃을 실행하면 이 기기를 포함해 모든 로그인 세션이 즉시 무효화됩니다. 패스키는 그대로라 다시 로그인하면 됩니다.</p>
-    <div id="passkey-body" style="margin-top:12px"><p class="empty">패스키 불러오는 중…</p></div>`
+    <div id="passkey-body" style="margin-top:12px">${skeletonRows(2)}</div>`
   );
 }
 
@@ -887,7 +887,7 @@ function shortcutCardHtml() {
   return card(
     "단축어 토큰",
     "아이폰 단축어가 승인 문자와 혜택 화면 OCR 텍스트를 사이트로 직접 보낼 때 쓰는 전용 토큰 · 지출 추가와 혜택 반영만 가능하고 다른 데이터는 열 수 없음",
-    `<div id="shortcut-body"><p class="empty">불러오는 중…</p></div>`
+    `<div id="shortcut-body">${skeletonRows(2)}</div>`
   );
 }
 
@@ -976,7 +976,7 @@ function storageCardHtml() {
   return card(
     "DB 용량 관리",
     "데이터 자동 삭제는 하지 않습니다. 변경 기록 1년 보관 정리와 큰 파일 개별 삭제만 제공합니다",
-    `<div id="storage-body"><p class="empty">불러오는 중…</p></div>`
+    `<div id="storage-body">${skeletonRows(4)}</div>`
   );
 }
 
@@ -1114,7 +1114,7 @@ function bindStorage() {
 
 export async function renderAdmin() {
   const el = $("#view-admin");
-  if (!el.querySelector(".stat-card")) el.innerHTML = skeletonHtml("admin");
+  if (!el.querySelector("[data-admin-panel]")) el.innerHTML = viewShellHtml("admin");
   const t0 = performance.now();
   const [d, ping] = await Promise.all([
     api("/api/admin/stats"),

@@ -291,18 +291,27 @@ async function mountBudget(el) {
   }
 }
 
+let homeRenderSeq = 0;
 export async function renderHome() {
   const el = $("#view-home");
-  const [reports, weather, upcomingPromise] = [
-    ...(await Promise.all([
-      loadReports(),
-      api("/api/weather").catch(() => null),
-    ])),
-    upcomingHtml(14, { foldable: true }),
-  ];
+  const seq = ++homeRenderSeq;
+  const alive = () => seq === homeRenderSeq && el.isConnected;
+  // 고정 제목·카드 제목·탭은 즉시, 불러오는 값만 자리별 스켈레톤으로 둔다.
+  // 각 데이터는 도착하는 대로 자기 자리만 채운다 (다른 자리를 기다리지 않는다).
   el.innerHTML = `
     ${pageHead("홈", "오늘 일정·날씨·뉴스와 자산 요약")}
-    ${weatherHtml(weather)}
+    <div id="home-weather"><div class="grid weather-grid">
+      <div class="card stat-card weather-card">
+        <div class="stat-label">현재 날씨</div>
+        <div class="skel skel-line" style="width:45%;height:40px;margin-top:16px"></div>
+        <div class="skel skel-line" style="width:80%;height:12px;margin-top:14px"></div>
+        <div class="skel skel-line" style="width:65%;height:12px;margin-top:8px"></div>
+      </div>
+      <div class="card weather-card">
+        <div class="stat-label">주간 날씨</div>
+        <div class="skel skel-chart" style="height:120px;margin-top:12px"></div>
+      </div>
+    </div></div>
     <div class="grid grid-main stack">
       <div class="card">
         <div class="fx-head home-news-head">
@@ -316,18 +325,16 @@ export async function renderHome() {
       </div>
     </div>
     <div class="grid grid-main stack">
-      <div class="card"><div id="home-cal"></div></div>
+      <div class="card"><div id="home-cal">${skeletonRows(6)}</div></div>
       <div style="display:flex;flex-direction:column;gap:16px">
-        <div class="card" id="home-day"></div>
+        <div class="card" id="home-day">${skeletonRows(3)}</div>
         ${card("다가오는 일정", "앞으로 2주", '<div id="home-upcoming">' + skeletonRows(4) + '</div>')}
       </div>
     </div>
     <div class="grid grid-2 stack">
-      ${card("총평가금 추이", "총수익률 리포트 기준", lineChart(reportSeries(reports, "total_eval_krw"), { fmt: (v) => wonShort(v) + "원" }))}
-      ${card("총수익률 추이", "환율 고려", lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#1e40af", zeroLine: true }))}
+      ${card("총평가금 추이", "총수익률 리포트 기준", '<div id="home-chart-eval"><div class="skel skel-chart" style="height:220px"></div></div>')}
+      ${card("총수익률 추이", "환율 고려", '<div id="home-chart-rate"><div class="skel skel-chart" style="height:220px"></div></div>')}
     </div>`;
-  mountLineCharts(el);
-  // 뉴스·예산 카드는 홈 로딩을 막지 않게 비동기로 채운다
   mountNews(el);
   mountBudget(el);
   const budgetCard = $("#home-budget-card", el);
@@ -335,27 +342,62 @@ export async function renderHome() {
   budgetCard?.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showView("expenses"); }
   });
-  // 지역 토글: 현재·주간 동시 전환 (데이터는 이미 받아둔 두 지역분)
-  if (weather?.locations?.length) {
-    $$("#weather-toggle button", el).forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const loc = weather.locations.find((l) => l.id === btn.dataset.weatherLoc);
-        if (!loc || btn.classList.contains("active")) return;
-        $$("#weather-toggle button", el).forEach((b) => b.classList.toggle("active", b === btn));
-        $("#weather-now", el).innerHTML = weatherCurrentHtml(loc);
-        $("#weather-week", el).innerHTML = weatherWeeklyHtml(loc);
-        $("#weather-week-loc", el).textContent = loc.name;
+  const weatherDone = api("/api/weather").catch(() => null).then((weather) => {
+    if (!alive()) return;
+    const box = $("#home-weather", el);
+    if (!box) return;
+    box.innerHTML = weatherHtml(weather);
+    if (weather?.locations?.length) {
+      $$("#weather-toggle button", el).forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const loc = weather.locations.find((l) => l.id === btn.dataset.weatherLoc);
+          if (!loc || btn.classList.contains("active")) return;
+          $$("#weather-toggle button", el).forEach((b) => b.classList.toggle("active", b === btn));
+          $("#weather-now", el).innerHTML = weatherCurrentHtml(loc);
+          $("#weather-week", el).innerHTML = weatherWeeklyHtml(loc);
+          $("#weather-week-loc", el).textContent = loc.name;
+        });
       });
-    });
-  }
+    }
+  });
+  const reportsDone = loadReports().then((reports) => {
+    if (!alive()) return;
+    const evalBox = $("#home-chart-eval", el);
+    const rateBox = $("#home-chart-rate", el);
+    if (evalBox) evalBox.innerHTML =
+      lineChart(reportSeries(reports, "total_eval_krw"), { fmt: (v) => wonShort(v) + "원" });
+    if (rateBox) rateBox.innerHTML =
+      lineChart(reportSeries(reports, "return_rate"), { fmt: (v) => pct(v, 1), color: "#1e40af", zeroLine: true });
+    mountLineCharts(el);
+  }).catch(() => {
+    if (!alive()) return;
+    for (const id of ["#home-chart-eval", "#home-chart-rate"]) {
+      const box = $(id, el);
+      if (box) box.innerHTML = `<div class="stat-sub">리포트 데이터를 불러오지 못했습니다</div>`;
+    }
+  });
   const dayEl = $("#home-day", el);
   const cal = createCalendar($("#home-cal", el), {
     onSelect: (day, evs) => { dayEl.innerHTML = dayListHtml(day, evs); },
   });
-  const [, upcoming] = await Promise.all([cal.load(), upcomingPromise]);
-  if (dayEl?.isConnected) {
-    dayEl.innerHTML = dayListHtml(cal.state.selected, cal.eventsOn(cal.state.selected));
-  }
-  const upEl = $("#home-upcoming", el);
-  if (upEl) upEl.innerHTML = upcoming;
+  cal.render(); // 날짜 격자(고정 데이터)는 즉시, 일정 칩은 도착하는 대로 채운다
+  const calDone = cal.load().then(() => {
+    if (alive() && dayEl?.isConnected) {
+      dayEl.innerHTML = dayListHtml(cal.state.selected, cal.eventsOn(cal.state.selected));
+    }
+  }).catch(() => {
+    if (alive() && dayEl?.isConnected) {
+      dayEl.innerHTML = `<div class="stat-sub">일정을 불러오지 못했습니다</div>`;
+    }
+  });
+  const upcomingDone = upcomingHtml(14, { foldable: true }).then((upcoming) => {
+    if (!alive()) return;
+    const upEl = $("#home-upcoming", el);
+    if (upEl) upEl.innerHTML = upcoming;
+  }).catch(() => {
+    if (!alive()) return;
+    const upEl = $("#home-upcoming", el);
+    if (upEl) upEl.innerHTML = `<div class="stat-sub">일정을 불러오지 못했습니다</div>`;
+  });
+  await Promise.all([weatherDone, reportsDone, calDone, upcomingDone]);
 }

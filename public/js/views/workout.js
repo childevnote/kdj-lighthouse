@@ -1,8 +1,10 @@
 // 운동 루틴 체크 — DAY 1~6 순서 유지, 휴식일 편집·삭제, 순서 밀기/당기기,
 // 종목 추가, 세트별 무게·횟수·실패지점 기록. 설정(plan)은 DB settings.workout_plan.
 import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage, navigateTo } from "../core.js";
-import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState } from "../components.js";
+import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState, skeletonHtml } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
+import { syncIndicatorNow } from "../motion.js";
+import { barChart, bindTips } from "../ui.js";
 
 // 부위 자극 비율: 세부 근육 기준, 합계 100% 분석값 (주동근·협응근 비중)
 const ex = (name, sets, target, muscles) => ({ name, sets, target, muscles });
@@ -321,6 +323,97 @@ export function routineTargetParts(routine, planArg, targets) {
   return new Set([...acc].filter(([, v]) => v / total >= 0.02).map(([part]) => part));
 }
 
+// ---------- 운동 볼륨·연속 운동주 ----------
+// 볼륨 = 완료 세트의 무게(kg) × 횟수 합계. 맨몸(무게 없음)은 0으로 센다.
+// 날짜별은 최근 14일, 월별은 최근 12개월, 분기별은 최근 8분기를 0인 구간까지
+// 포함해 보여준다 (빈 구간을 빼면 추이가 왜곡된다).
+const utcDate = (dateIso) => new Date(dateIso + "T00:00:00Z");
+const isoUtc = (d) => d.toISOString().slice(0, 10);
+const mondayKeyOf = (dateIso) => {
+  const d = utcDate(dateIso);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return isoUtc(d);
+};
+export const WORKOUT_VOLUME_MODES = [
+  { id: "day", label: "날짜별" }, { id: "month", label: "월별" },
+  { id: "quarter", label: "분기별" },
+];
+export function workoutVolumeSeries(logRows, mode = "day", asOfDate = todayIso()) {
+  const done = (logRows || []).filter((l) => l.done && l.date <= asOfDate);
+  const buckets = [];
+  const byKey = new Map();
+  const addBucket = (key, label, tipLabel) => {
+    const b = { key, label, tipLabel, value: 0, sets: 0, days: new Set() };
+    buckets.push(b); byKey.set(key, b);
+  };
+  const asOf = utcDate(asOfDate);
+  if (mode === "month") {
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth() - i, 1));
+      const key = isoUtc(d).slice(0, 7);
+      addBucket(key, `${String(d.getUTCFullYear()).slice(2)}.${d.getUTCMonth() + 1}`,
+        `${d.getUTCFullYear()}년 ${d.getUTCMonth() + 1}월`);
+    }
+  } else if (mode === "quarter") {
+    const startQ = Math.floor(asOf.getUTCMonth() / 3);
+    for (let i = 7; i >= 0; i--) {
+      const d = new Date(Date.UTC(asOf.getUTCFullYear(), (startQ - i) * 3, 1));
+      const q = Math.floor(d.getUTCMonth() / 3) + 1;
+      addBucket(`${d.getUTCFullYear()}-Q${q}`,
+        `${String(d.getUTCFullYear()).slice(2)}Q${q}`, `${d.getUTCFullYear()}년 ${q}분기`);
+    }
+  } else {
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(asOf); d.setUTCDate(d.getUTCDate() - i);
+      const key = isoUtc(d);
+      addBucket(key, `${d.getUTCMonth() + 1}/${d.getUTCDate()}`,
+        `${d.getUTCFullYear()}년 ${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일`);
+    }
+  }
+  const keyOf = (date) => mode === "month" ? date.slice(0, 7)
+    : mode === "quarter"
+      ? `${date.slice(0, 4)}-Q${Math.floor((Number(date.slice(5, 7)) - 1) / 3) + 1}`
+      : date;
+  for (const l of done) {
+    const b = byKey.get(keyOf(l.date));
+    if (!b) continue;
+    b.value += (Number(l.weight) || 0) * (Number(l.reps) || 0);
+    b.sets += 1; b.days.add(l.date);
+  }
+  return buckets.map(({ days, ...b }) => ({ ...b, value: Math.round(b.value), days: days.size }));
+}
+// 연속 운동주: 월~일 한 주에 완료 세트가 1개라도 있으면 운동한 주로 센다.
+// 이번 주에 아직 기록이 없으면 지난주까지의 연속을 유지해 표시하고(주가 끝나기
+// 전에는 끊긴 게 아니다), 이번 주 운동 시 몇 주차가 되는지 함께 알려준다.
+export function workoutStreakWeeks(logRows, asOfDate = todayIso()) {
+  const done = (logRows || []).filter((l) => l.done && l.date <= asOfDate);
+  const weekKeys = [...new Set(done.map((l) => mondayKeyOf(l.date)))].sort();
+  const weekSet = new Set(weekKeys);
+  const thisMonday = mondayKeyOf(asOfDate);
+  const prevMonday = addDaysIso(thisMonday, -7);
+  const thisWeekDone = weekSet.has(thisMonday);
+  let current = 0;
+  for (let m = thisWeekDone ? thisMonday : prevMonday; weekSet.has(m); m = addDaysIso(m, -7)) current += 1;
+  let longest = 0; let run = 0; let prev = null;
+  for (const m of weekKeys) {
+    run = prev && addDaysIso(prev, 7) === m ? run + 1 : 1;
+    longest = Math.max(longest, run); prev = m;
+  }
+  const thisWeekRows = done.filter((l) => mondayKeyOf(l.date) === thisMonday);
+  return {
+    current, longest, thisWeekDone,
+    nextWeekStreak: thisWeekDone ? current : current + 1,
+    activeWeeks: weekKeys.length,
+    thisWeekDays: new Set(thisWeekRows.map((l) => l.date)).size,
+    thisWeekSets: thisWeekRows.length,
+    thisWeekVolume: Math.round(thisWeekRows.reduce(
+      (sum, l) => sum + (Number(l.weight) || 0) * (Number(l.reps) || 0), 0)),
+    weekDayDone: Array.from({ length: 7 }, (_, i) =>
+      done.some((l) => l.date === addDaysIso(thisMonday, i))),
+    lastDate: done.length ? done.map((l) => l.date).sort().at(-1) : null,
+  };
+}
+
 let selectedDate = todayIso();
 let fatigueListOpen = false;
 let logs = [];
@@ -328,7 +421,7 @@ let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {} };
 let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육, %], ...])
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
-let historyLogs = null; let catalogQuery = "";
+let historyLogs = null; let catalogQuery = ""; let volumeMode = "day";
 export const WORKOUT_TABS = [
   { id: "home", label: "홈" }, { id: "exercises", label: "종목" },
   { id: "history", label: "기록" }, { id: "routine", label: "루틴" },
@@ -406,25 +499,34 @@ function prevSummary(exercise, beforeDate) {
 export async function renderWorkout() {
   const el = $("#view-workout");
   const monday = mondayOf(selectedDate);
-  const from = addDaysIso(monday, -56);
-  const to = addDaysIso(monday, 6);
-  const [data, planData, targetData] = await Promise.all([
+  // 볼륨 그래프·연속 운동주·기록 탭은 전체 기록이 필요해 한 번에 받는다
+  const from = "2000-01-01";
+  const weekEnd = addDaysIso(monday, 6);
+  const to = weekEnd > todayIso() ? weekEnd : todayIso();
+  // 계획·기록이 도착하면 먼저 그리고, 타깃 비율은 도착하는 대로 다시 채운다
+  const targetsDone = api("/api/workouts/targets").catch(() => null).then((targetData) => {
+    if (!targetData) return;
+    if (targetData.targets) targetMuscles = targetData.targets;
+    if (targetData.ids) targetIds = targetData.ids;
+    if (targetData.aliases) targetAliases = targetData.aliases;
+    if (targetData.status) targetStatus = targetData.status;
+    if (targetData.count) targetCount = targetData.count;
+    // 입력 중인 값이 있으면 화면을 갈아엎지 않는다 (다음 그리기부터 반영)
+    const active = document.activeElement;
+    if (el.isConnected && el.querySelector("[data-workout-tab]")
+        && !(active && el.contains(active) && /INPUT|TEXTAREA|SELECT/.test(active.tagName))) {
+      draw(el, monday);
+    }
+  });
+  const [data, planData] = await Promise.all([
     api(`/api/workouts?from=${from}&to=${to}`),
     api("/api/workouts/plan"),
-    api("/api/workouts/targets").catch(() => null),
   ]);
-  if (targetData?.targets) targetMuscles = targetData.targets;
-  if (targetData?.ids) targetIds = targetData.ids;
-  if (targetData?.aliases) targetAliases = targetData.aliases;
-  if (targetData?.status) targetStatus = targetData.status;
-  if (targetData?.count) targetCount = targetData.count;
   logs = data.workouts || [];
+  historyLogs = logs;
   if (planData?.plan) plan = normalizeWorkoutPlan(planData.plan);
-  if (workoutTab() === "history" && historyLogs == null) {
-    const h = await api(`/api/workouts?from=2000-01-01&to=${todayIso()}`).catch(() => null);
-    historyLogs = h?.workouts || [];
-  }
   draw(el, monday);
+  await targetsDone;
 }
 
 async function savePlan(el, monday, next, message) {
@@ -524,6 +626,48 @@ function fatigueHtml() {
       ${panel("뒷면", BODY_BACK, FATIGUE_BACK_GROUPS)}
     </div>
     <p class="card-desc workout-fatigue-basis">산정 근거: IUSCA 근비대 포지션 스탠드(Schoenfeld et al., 2021)의 볼륨·실패지점 근접도, RP(Israetel) SFR·볼륨 랜드마크(MV·MEV·MAV·MRV), Schoenfeld 『Science and Development of Muscle Hypertrophy』의 자극 대 피로 균형, ACSM·NSCA 가이드라인의 회복 주기를 참고했습니다. 실패지점 세트는 1.25배, 회복은 약 48~72시간에 걸쳐 지수 감소로 반영합니다.</p>
+  </div>`;
+}
+
+// 홈 최상단 2열: 운동 볼륨 그래프(날짜·월·분기) + 연속 운동주
+function overviewHtml() {
+  const series = workoutVolumeSeries(logs, volumeMode, todayIso());
+  const total = series.reduce((sum, d) => sum + d.value, 0);
+  const rangeLabel = volumeMode === "month" ? "최근 12개월"
+    : volumeMode === "quarter" ? "최근 8분기" : "최근 14일";
+  const streak = workoutStreakWeeks(logs, todayIso());
+  const fmtKg = (v) => `${Math.round(v).toLocaleString("ko-KR")}kg`;
+  const streakSub = !streak.lastDate
+    ? "완료한 세트를 기록하면 연속 운동주가 시작됩니다."
+    : streak.thisWeekDone
+      ? `이번 주 ${streak.thisWeekDays}일 · 완료 ${streak.thisWeekSets}세트 · 볼륨 ${fmtKg(streak.thisWeekVolume)}입니다.`
+      : `이번 주 기록이 아직 없습니다. 이번 주 운동하면 ${streak.nextWeekStreak}주차가 됩니다.`;
+  const weekDots = streak.weekDayDone.map((done, i) =>
+    `<span class="workout-streak-day ${done ? "done" : ""}" title="${DOW[(i + 1) % 7]}요일${done ? " 운동 완료" : ""}">${DOW[(i + 1) % 7]}</span>`).join("");
+  return `<div class="grid grid-2 workout-overview">
+    <div class="card workout-volume-card">
+      <div class="workout-ex-head"><div class="workout-ex-main">
+        <h3 class="card-title">운동 볼륨</h3>
+        <p class="card-desc">${rangeLabel} 합계 ${fmtKg(total)} · 완료 세트의 무게 × 횟수입니다. 맨몸 운동은 볼륨에 포함되지 않습니다.</p>
+      </div>
+      ${segTabs(WORKOUT_VOLUME_MODES, volumeMode, { dataAttr: "workout-volume-mode", label: "볼륨 기간" })}</div>
+      ${barChart(series, { height: 180, colorFn: () => "var(--ok)",
+        tipFn: (d) => [d.tipLabel, `볼륨 ${fmtKg(d.value)}`, `완료 ${d.sets}세트 · ${d.days}일`] })}
+    </div>
+    <div class="card workout-streak-card">
+      <div class="workout-ex-head"><div class="workout-ex-main">
+        <h3 class="card-title">연속 운동주</h3>
+        <p class="card-desc">월요일부터 일요일까지 한 주에 완료 세트가 있으면 운동한 주로 셉니다.</p>
+      </div></div>
+      <p class="workout-streak-value">${streak.current}<span>주차 연속</span></p>
+      <p class="card-desc workout-streak-sub">${esc(streakSub)}</p>
+      <div class="workout-streak-week" aria-label="이번 주 요일별 운동 여부">${weekDots}</div>
+      <div class="workout-streak-meta">
+        <span>최장 연속 <strong>${streak.longest}주</strong></span>
+        <span>운동한 주 <strong>${streak.activeWeeks}주</strong></span>
+        <span>마지막 운동 <strong>${streak.lastDate ? esc(fmtDate(streak.lastDate)) : "없음"}</strong></span>
+      </div>
+    </div>
   </div>`;
 }
 
@@ -788,7 +932,7 @@ function draw(el, monday) {
   }
 
   el.innerHTML = tab === "home"
-    ? `${head}${settingsHtml()}${weekStrip}${summary}${fatigueHtml()}
+    ? `${head}${overviewHtml()}${settingsHtml()}${weekStrip}${summary}${fatigueHtml()}
       <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`
     : `${head}<p class="workout-save-state" data-workout-state aria-live="polite"></p>${
       tab === "exercises" ? exercisesTabHtml()
@@ -801,14 +945,79 @@ function setSaveState(el, text) {
   if (s) s.textContent = text;
 }
 
+// 탭 전환 로딩 표시: 스피너가 아니라 스켈레톤이다. 클릭 즉시 활성 탭을
+// 옮기고 본문을 대상 탭 배치의 스켈레톤으로 교체한다 (지연 없이 무조건).
+// 제목·탭 줄은 실제 요소를 유지해 전환 중에도 다른 탭을 누를 수 있다.
+let workoutTabLoadSeq = 0;
+function beginWorkoutTabLoading(el, btn) {
+  const seq = ++workoutTabLoadSeq;
+  el.setAttribute("aria-busy", "true");
+  el.classList.add("workout-switching");
+  el.querySelectorAll("[data-workout-tab]").forEach((b) => {
+    const on = b === btn;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  syncIndicatorNow(btn.closest(".seg"));
+  // 제목 줄은 유지하되 설명·주 이동 버튼은 대상 탭 기준으로 즉시 맞춘다
+  const id = btn.dataset.workoutTab;
+  const desc = el.querySelector(".page-desc");
+  if (desc) desc.textContent = id === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
+    : id === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
+    : id === "routine" ? "일주일 사이클 루틴을 관리합니다."
+    : plan.rest === false
+    ? "휴식 없이 DAY 1부터 DAY 6까지 순서대로 진행합니다."
+    : `${DOW[workoutRestDow(plan)]}요일은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`;
+  const nav = el.querySelector(".workout-nav");
+  if (nav) nav.style.display = id === "home" ? "" : "none";
+  const head = el.querySelector(".page-head");
+  const skeleton = document.createElement("div");
+  skeleton.className = "workout-tab-skeleton";
+  skeleton.setAttribute("role", "status");
+  skeleton.setAttribute("aria-label", "불러오는 중입니다.");
+  skeleton.innerHTML = skeletonHtml("workout",
+    { workoutTab: btn.dataset.workoutTab, head: false });
+  if (head) {
+    // 제목 줄 뒤 본문만 스켈레톤으로 교체 (이전 탭 화면 잔상 제거)
+    while (head.nextSibling) head.nextSibling.remove();
+    head.after(skeleton);
+  } else {
+    el.replaceChildren(skeleton);
+  }
+  return seq;
+}
+function endWorkoutTabLoading(el, seq) {
+  if (seq !== workoutTabLoadSeq) return;
+  el.classList.remove("workout-switching");
+  el.removeAttribute("aria-busy");
+}
+
 function bind(el, monday) {
+  bindTips(el);
+  el.querySelectorAll("[data-workout-volume-mode]").forEach((b) =>
+    b.addEventListener("click", () => {
+      if (b.dataset.workoutVolumeMode === volumeMode) return;
+      volumeMode = b.dataset.workoutVolumeMode;
+      draw(el, monday);
+    }));
   el.querySelectorAll("[data-workout-tab]").forEach((b) =>
     b.addEventListener("click", async () => {
       const id = b.dataset.workoutTab;
-      if (id === workoutTab()) return;
-      navigateTo(`/workout?tab=${id}`);
-      window.scrollTo({ top: 0 });
-      await renderWorkout();
+      if (id === workoutTab() && !el.classList.contains("workout-switching")) return;
+      const seq = beginWorkoutTabLoading(el, b);
+      try {
+        navigateTo(`/workout?tab=${id}`);
+        window.scrollTo({ top: 0 });
+        await renderWorkout();
+      } catch {
+        // 스켈레톤에 갇히지 않게 메모리의 기존 데이터로 화면을 복원한다
+        if (seq === workoutTabLoadSeq) {
+          draw(el, monday);
+          setSaveState(el, "불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        }
+      } finally {
+        endWorkoutTabLoading(el, seq);
+      }
     }));
   el.querySelector("[data-workout-catalog-search]")?.addEventListener("input", (e) => {
     catalogQuery = e.target.value;
@@ -1201,7 +1410,7 @@ function bind(el, monday) {
       setSaveState(el, "저장 중입니다.");
       try {
         await apiWrite("/api/workouts", "PUT", payload, { silent: true });
-        historyLogs = null;
+        historyLogs = logs;
         setSaveState(el, "저장했습니다.");
         refreshSummary(el, monday);
       } catch (e) {

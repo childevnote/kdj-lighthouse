@@ -47,7 +47,7 @@ check("새 노트 저장 후 이동은 현재 화면일 때만",
 
 // 삭제·딥링크 상세에서 목록 복귀는 replace (뒤로가기가 옛 상세로 안 감)
 check("노트 삭제/목록 복귀 replace",
-  (notes.match(/navigateTo\(ROUTES\[cfg\.view\], \{ replace: true \}\)/g) || []).length === 2
+  (notes.match(/navigateTo\(ROUTES\[cfg\.view\], \{ replace: true \}\)/g) || []).length >= 2
   && !notes.includes("history.back()"));
 check("리포트 목록 복귀 replace", records.includes('navigateTo("/reports", { replace: true })'));
 check("navigateTo opts 전달", core.includes("routerBridge.navigate(path, opts)"));
