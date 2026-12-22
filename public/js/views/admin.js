@@ -764,9 +764,11 @@ function bindRegistry() {
 function securityCardHtml() {
   return card(
     "백업 · 세션 보안",
-    "전체 데이터 JSON 내보내기(패스키·인증 기록 제외)와 전 기기 로그아웃",
+    "전체 데이터 JSON 내보내기·가져오기 복원(패스키·인증 기록 제외)과 전 기기 로그아웃",
     `<div class="filters" style="gap:10px">
       <button class="btn" id="backup-download" type="button">백업 다운로드 (JSON)</button>
+      <button class="btn" id="backup-import" type="button">백업 가져오기</button>
+      <input type="file" id="backup-import-file" accept="application/json,.json" hidden>
       <button class="btn" id="logout-this" type="button">이 기기 로그아웃</button>
       <button class="btn" id="logout-all" type="button">전 기기 로그아웃</button>
     </div>
@@ -826,6 +828,31 @@ function bindSecurity() {
       showAlert(friendlyErrorMessage(err));
     } finally {
       btn.disabled = false;
+    }
+  });
+  $("#backup-import")?.addEventListener("click", () => {
+    $("#backup-import-file")?.click();
+  });
+  $("#backup-import-file")?.addEventListener("change", async (e) => {
+    const file = e.currentTarget.files?.[0];
+    e.currentTarget.value = "";
+    if (!file) return;
+    if (!await showConfirm(
+      "백업 파일 내용으로 현재 데이터를 통째로 교체합니다. 패스키와 단축어 토큰은 그대로 유지됩니다. 계속하시겠습니까?",
+      { title: "백업 가져오기", okLabel: "복원 실행", danger: true })) return;
+    try {
+      const text = await file.text();
+      const r = await fetch("/api/admin/backup/import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: text,
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "복원 실패 (" + r.status + ")");
+      showAlert("백업을 복원했습니다. 화면을 새로고침합니다.");
+      setTimeout(() => location.reload(), 600);
+    } catch (err) {
+      showAlert(friendlyErrorMessage(err));
     }
   });
   $("#logout-this")?.addEventListener("click", async (e) => {

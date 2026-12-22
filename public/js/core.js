@@ -194,21 +194,41 @@ function writeIndicator(on) {
 
 // opts.silent: 토글·테마·배치처럼 화면이 먼저 바뀌는 백그라운드 저장은
 // 진행 바·버튼 비활성화 없이 조용히 보낸다 (전환 지연 체감 제거).
+// 생성 POST 중복 방지: 같은 요청이 진행 중이면 새 요청을 보내지 않고
+// 진행 중인 응답을 공유한다 (더블클릭·재시도 중복 행 방지).
+// 서버에도 멱등 키를 보내 같은 키 재전송이 중복 행을 만들지 않게 한다.
+const inFlightCreates = new Map();
+const CREATE_PATHS = new Set(["/api/events", "/api/expenses", "/api/notes",
+  "/api/assets", "/api/registry", "/api/files"]);
 export async function apiWrite(path, method, body, opts = {}) {
-  const silent = !!opts.silent;
-  if (!silent) { writeCount++; writeIndicator(true); }
-  try {
-    const r = await fetchOrFriendly(path, {
-      method,
-      headers: { "content-type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-      keepalive: !!opts.keepalive,
-    });
-    if (!r.ok) await throwFriendly(r);
-    return r.json().catch(() => ({}));
-  } finally {
-    if (!silent && --writeCount <= 0) { writeCount = 0; writeIndicator(false); }
+  const isCreate = method === "POST" && CREATE_PATHS.has(path);
+  const flightKey = isCreate ? path + "\n" + JSON.stringify(body || {}) : null;
+  if (flightKey && inFlightCreates.has(flightKey)) return inFlightCreates.get(flightKey);
+  const run = (async () => {
+    const silent = !!opts.silent;
+    if (!silent) { writeCount++; writeIndicator(true); }
+    try {
+      const headers = { "content-type": "application/json" };
+      if (isCreate && globalThis.crypto?.randomUUID) {
+        headers["idempotency-key"] = crypto.randomUUID();
+      }
+      const r = await fetchOrFriendly(path, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        keepalive: !!opts.keepalive,
+      });
+      if (!r.ok) await throwFriendly(r);
+      return r.json().catch(() => ({}));
+    } finally {
+      if (!silent && --writeCount <= 0) { writeCount = 0; writeIndicator(false); }
+    }
+  })();
+  if (flightKey) {
+    inFlightCreates.set(flightKey, run);
+    run.finally(() => inFlightCreates.delete(flightKey)).catch(() => {});
   }
+  return run;
 }
 
 // ---------- 데이터 캐시 (중복 요청 방지) ----------

@@ -89,6 +89,24 @@ const UPLOAD_FILE_MIMES = new Set([
 
 const EVENT_DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// 자릿수만이 아니라 실제 달력 날짜인지 검증한다 (2026-13-40, 2026-02-30 차단).
+function isValidDateStr(v) {
+  if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
+  const [y, m, d] = v.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+function isValidDateTimeStr(v) {
+  if (typeof v !== "string" || !EVENT_DATE_RE.test(v)) return false;
+  if (!isValidDateStr(v.slice(0, 10))) return false;
+  if (v.length > 10) {
+    const hh = Number(v.slice(11, 13)), mm = Number(v.slice(14, 16));
+    const ss = v.length > 16 ? Number(v.slice(17, 19)) : 0;
+    if (hh > 23 || mm > 59 || ss > 59) return false;
+  }
+  return true;
+}
 const EVENT_PRIORITIES = new Set(["중요도1", "중요도2", "기록"]);
 const EVENT_FOCUSES = new Set(["집중", "여유"]);
 const NOTE_KINDS = new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail"]);
@@ -804,15 +822,15 @@ function validatePriorityFocus(b) {
 
 function validateEvent(b) {
   if (!b || !b.title || !String(b.title).trim()) return "제목을 입력해주세요.";
-  if (!EVENT_DATE_RE.test(b.date || "")) return "시작 날짜 형식이 올바르지 않습니다.";
-  if (b.end_date && !EVENT_DATE_RE.test(b.end_date)) return "종료 날짜 형식이 올바르지 않습니다.";
+  if (!isValidDateTimeStr(b.date || "")) return "시작 날짜 형식이 올바르지 않습니다.";
+  if (b.end_date && !isValidDateTimeStr(b.end_date)) return "종료 날짜 형식이 올바르지 않습니다.";
   if (b.end_date && b.end_date.slice(0, 10) < b.date.slice(0, 10)) return "종료일이 시작일보다 빠릅니다.";
   return null;
 }
 
 function validateExpense(b) {
   if (!b || !b.name || !String(b.name).trim()) return "이름을 입력해주세요.";
-  if (b.paid_at && !EVENT_DATE_RE.test(String(b.paid_at).slice(0, 16))) {
+  if (b.paid_at && !isValidDateTimeStr(String(b.paid_at).slice(0, 16))) {
     return "결제일시 형식이 올바르지 않습니다.";
   }
   for (const f of ["amount", "actual", "card_discount", "prime"]) {
@@ -823,13 +841,20 @@ function validateExpense(b) {
       return `${f} 값은 0 이상이어야 합니다.`;
     }
   }
+  // 실지출 산식 보장: 할인+적립은 결제 금액(또는 혜택 차감 전 기준액)을
+  // 넘을 수 없다. 택시처럼 기준액(actual)이 0인 건은 amount 기준으로 본다.
+  const benefit = (Number(b.card_discount) || 0) + (Number(b.prime) || 0);
+  const base = Math.max(Number(b.amount) || 0, Number(b.actual) || 0);
+  if (benefit > 0 && base > 0 && benefit > base) {
+    return "할인+적립 합계가 결제 금액을 넘을 수 없습니다.";
+  }
   return null;
 }
 
 function validateNote(b, isUpdate = false) {
   if (!b || !b.title || !String(b.title).trim()) return "제목을 입력해주세요.";
   if (!isUpdate && !NOTE_KINDS.has(b.kind)) return "문서 종류(kind)가 올바르지 않습니다.";
-  if (b.date && !ISO_DATE_RE.test(b.date)) return "날짜 형식이 올바르지 않습니다.";
+  if (b.date && !isValidDateStr(b.date)) return "날짜 형식이 올바르지 않습니다.";
   if (b.body !== undefined && b.body !== null && typeof b.body !== "string") {
     return "본문은 문자열이어야 합니다.";
   }
@@ -961,11 +986,15 @@ function changedFields(before, after) {
   return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
 }
 
-function historyInsertDesc({ actor, entity, entityId, menu, title, action, summary, before, after, batchId, restoredFrom }) {
+function historyInsertDesc({ actor, entity, entityId, menu, title, action, summary, before, after, batchId, restoredFrom, guardChanges = false }) {
+  const cols = `user_id, created_at, actor, entity, entity_id, menu, title,
+            action, summary, before_json, after_json, batch_id, restored_from`;
   return {
-    sql: `INSERT INTO history (user_id, created_at, actor, entity, entity_id, menu, title,
-            action, summary, before_json, after_json, batch_id, restored_from)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    // guardChanges: 직전 쓰기가 실제로 행을 바꿨을 때만 기록한다.
+    // version 가드에 걸려 UPDATE가 0행이면 history도 남지 않는다.
+    sql: guardChanges
+      ? `INSERT INTO history (${cols}) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0`
+      : `INSERT INTO history (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     binds: [
       USER_ID, new Date().toISOString(), actor, entity,
       entityId == null ? null : String(entityId), menu, title || null, action, summary || null,
@@ -1004,18 +1033,18 @@ async function maybePruneHistory(db) {
   } catch { /* 정리 실패는 본 쓰기에 영향 주지 않음 */ }
 }
 
-// 행 단위 변경 기록. 실질 변경이 없으면( updated_at만) 기록하지 않는다.
-async function recordRowChange(db, actor, entity, before, after, actionOverride = null) {
-  if (!before && !after) return;
+// 행 단위 변경 기록 문장 생성. 실질 변경이 없으면( updated_at만) null.
+function rowChangeDesc(actor, entity, before, after, actionOverride = null, guardChanges = false) {
+  if (!before && !after) return null;
   const fields = changedFields(before, after);
-  if (before && after && !fields.length) return;
+  if (before && after && !fields.length) return null;
   const meta = ENTITY_META[entity];
   const ref = after || before;
   const action = actionOverride || (!before ? "생성" : !after ? "삭제" : "수정");
   const fieldText = fields.length
     ? " · " + fields.map((f) => HISTORY_FIELD_LABELS[f] || f).join(", ") + " 변경"
     : "";
-  await recordHistory(db, {
+  return historyInsertDesc({
     actor, entity,
     entityId: entity === "settings" ? ref.key : ref.id,
     menu: meta.menu(ref), title: meta.title(ref),
@@ -1023,8 +1052,78 @@ async function recordRowChange(db, actor, entity, before, after, actionOverride 
     summary: action.startsWith("배치")
       ? `카드 ${action}`
       : `${meta.title(ref) || entity} ${action}${fieldText}`,
-    before, after,
+    before, after, guardChanges,
   });
+}
+
+async function recordRowChange(db, actor, entity, before, after, actionOverride = null) {
+  const desc = rowChangeDesc(actor, entity, before, after, actionOverride);
+  if (!desc) return;
+  await ensureHistory(db);
+  await db.prepare(desc.sql).bind(...desc.binds).run();
+  await maybePruneHistory(db);
+}
+
+// 본문 쓰기와 history 기록을 한 batch(트랜잭션)로 묶는다.
+// history 기록이 실패하면 본문 쓰기도 함께 롤백된다 (반쪽 커밋 방지).
+// descs: 쓰기 문장 배열, historyDescs: rowChangeDesc 등 기록 문장 배열.
+async function atomicWrite(db, descs, historyDescs = []) {
+  await ensureHistory(db);
+  const all = [...descs.filter(Boolean), ...historyDescs.filter(Boolean)];
+  const results = await execBatch(db, all);
+  await maybePruneHistory(db);
+  return results;
+}
+
+// 생성 API 멱등 키: 같은 키 재전송은 새 행을 만들지 않고 기존 행 id를 돌려준다.
+// 키는 본문 쓰기와 같은 batch에 기록돼 원자적으로 확정된다.
+const IDEMPOTENCY_DDL = `CREATE TABLE IF NOT EXISTS idempotency_keys (
+  user_id INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, key)
+)`;
+const idempotencyReadyByDb = new WeakMap();
+function ensureIdempotency(db) {
+  const cacheKey = db.__historyKey || db;
+  let ready = idempotencyReadyByDb.get(cacheKey);
+  if (!ready) {
+    ready = db.prepare(IDEMPOTENCY_DDL).run()
+      .catch((e) => { idempotencyReadyByDb.delete(cacheKey); throw e; });
+    idempotencyReadyByDb.set(cacheKey, ready);
+  }
+  return ready;
+}
+function idempotencyKeyOf(request, b) {
+  const raw = request.headers.get("idempotency-key")
+    || (b && typeof b.idempotency_key === "string" ? b.idempotency_key : "");
+  const key = String(raw || "").trim();
+  return key && key.length <= 128 ? key : null;
+}
+async function findIdempotent(db, key) {
+  if (!key) return null;
+  await ensureIdempotency(db);
+  return db.prepare(
+    "SELECT entity, entity_id FROM idempotency_keys WHERE user_id = ? AND key = ?"
+  ).bind(USER_ID, key).first();
+}
+function idempotencyDesc(key, entity, entityId) {
+  if (!key) return null;
+  return {
+    sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
+          VALUES (?, ?, ?, ?, ?)`,
+    binds: [USER_ID, key, entity, entityId == null ? null : String(entityId),
+      new Date().toISOString()],
+  };
+}
+// 명시적 id 할당 (생성+history를 한 batch로 묶으려면 id를 미리 알아야 한다).
+// 동시 생성 경합 시 PK 충돌로 한쪽이 실패한다 (중복 행보다 안전).
+async function nextRowId(db, table) {
+  const row = await db.prepare(
+    `SELECT COALESCE(MAX(id), 0) + 1 AS id FROM ${table}`).first();
+  return Number(row?.id) || 1;
 }
 
 async function fetchRowById(db, table, id) {
@@ -1068,19 +1167,22 @@ const versionGuardSql = (b) =>
 // 복원 등 다중 문장을 원자적으로 실행. D1 batch(트랜잭션) 우선,
 // batch 없는 환경(테스트 에뮬레이터)은 BEGIN/COMMIT으로 대체.
 async function execBatch(db, descs) {
-  if (!descs.length) return;
+  if (!descs.length) return [];
   if (typeof db.batch === "function") {
-    await db.batch(descs);
-    return;
+    // D1 batch는 {sql, binds}를 prepared statement로 바꿔 넘긴다.
+    // trackedDb 래퍼가 batch를 제공하면 그쪽이 변환한다.
+    return db.batch(descs);
   }
   await db.prepare("BEGIN").run();
+  const results = [];
   try {
-    for (const d of descs) await db.prepare(d.sql).bind(...d.binds).run();
+    for (const d of descs) results.push(await db.prepare(d.sql).bind(...d.binds).run());
     await db.prepare("COMMIT").run();
   } catch (e) {
     try { await db.prepare("ROLLBACK").run(); } catch { /* 무시 */ }
     throw e;
   }
+  return results;
 }
 
 // history 행 1건의 역적용 문장 + 복원 기록 문장 생성
@@ -2409,45 +2511,49 @@ async function handleHoldings(request, env, db, segs, actor) {
     const before = await db.prepare(
       "SELECT * FROM holdings WHERE user_id = ? AND account = ? AND name = ?")
       .bind(USER_ID, String(b.account).trim(), String(b.name).trim()).first();
-    const res = await db.prepare(
-      `INSERT INTO holdings (user_id, name, ticker, market, account, qty, avg_price,
+    const vals = {
+      name: String(b.name).trim(),
+      ticker: "ticker" in b ? (b.ticker || null) : (before?.ticker ?? null),
+      market: "market" in b ? (b.market || null) : (before?.market ?? null),
+      account: String(b.account).trim(),
+      qty: "qty" in b ? (numOrNull(b.qty) ?? 0) : (before?.qty ?? 0),
+      avg_price: "avg_price" in b ? numOrNull(b.avg_price) : (before?.avg_price ?? null),
+      currency: "currency" in b ? (b.currency || "KRW") : (before?.currency || "KRW"),
+      purchase_fx: "purchase_fx" in b ? numOrNull(b.purchase_fx) : (before?.purchase_fx ?? null),
+      target_weight: "target_weight" in b ? numOrNull(b.target_weight) : (before?.target_weight ?? null),
+      current_price: "current_price" in b ? numOrNull(b.current_price) : (before?.current_price ?? null),
+      eval_krw: "eval_krw" in b ? numOrNull(b.eval_krw) : (before?.eval_krw ?? null),
+      return_rate: "return_rate" in b ? numOrNull(b.return_rate) : (before?.return_rate ?? null),
+    };
+    const rowId = before?.id ?? await nextRowId(db, "holdings");
+    const after = { ...before, id: rowId, user_id: USER_ID, ...vals,
+      version: (before?.version ?? 0) + 1 };
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO holdings (id, user_id, name, ticker, market, account, qty, avg_price,
          currency, purchase_fx, target_weight, current_price, eval_krw, return_rate)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, account, name) DO UPDATE SET
          ticker=excluded.ticker, market=excluded.market, qty=excluded.qty,
          avg_price=excluded.avg_price, currency=excluded.currency,
          purchase_fx=excluded.purchase_fx, target_weight=excluded.target_weight,
          current_price=excluded.current_price, eval_krw=excluded.eval_krw,
          return_rate=excluded.return_rate,
-         version=holdings.version + 1, updated_at=datetime('now')`
-    ).bind(
-      USER_ID, String(b.name).trim(),
-      "ticker" in b ? (b.ticker || null) : (before?.ticker ?? null),
-      "market" in b ? (b.market || null) : (before?.market ?? null),
-      String(b.account).trim(),
-      "qty" in b ? (numOrNull(b.qty) ?? 0) : (before?.qty ?? 0),
-      "avg_price" in b ? numOrNull(b.avg_price) : (before?.avg_price ?? null),
-      "currency" in b ? (b.currency || "KRW") : (before?.currency || "KRW"),
-      "purchase_fx" in b ? numOrNull(b.purchase_fx) : (before?.purchase_fx ?? null),
-      "target_weight" in b ? numOrNull(b.target_weight) : (before?.target_weight ?? null),
-      "current_price" in b ? numOrNull(b.current_price) : (before?.current_price ?? null),
-      "eval_krw" in b ? numOrNull(b.eval_krw) : (before?.eval_krw ?? null),
-      "return_rate" in b ? numOrNull(b.return_rate) : (before?.return_rate ?? null)
-    ).run();
-    const after = await db.prepare(
-      "SELECT * FROM holdings WHERE user_id = ? AND account = ? AND name = ?")
-      .bind(USER_ID, String(b.account).trim(), String(b.name).trim()).first();
-    await recordRowChange(db, actor, "holdings", before, after);
-    return json({ ok: true, changes: res.meta?.changes ?? null, id: after?.id ?? null });
+         version=holdings.version + 1, updated_at=datetime('now')`,
+      binds: [rowId, USER_ID, vals.name, vals.ticker, vals.market, vals.account,
+        vals.qty, vals.avg_price, vals.currency, vals.purchase_fx, vals.target_weight,
+        vals.current_price, vals.eval_krw, vals.return_rate],
+    }], [rowChangeDesc(actor, "holdings", before, after)]);
+    return json({ ok: true, changes: results[0]?.meta?.changes ?? null, id: rowId });
   }
   if (request.method === "DELETE" && segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     const before = await fetchRowById(db, "holdings", id);
-    const res = await db.prepare("DELETE FROM holdings WHERE user_id = ? AND id = ?")
-      .bind(USER_ID, id).run();
-    if (before) await recordRowChange(db, actor, "holdings", before, null);
-    return json({ ok: true, changes: res.meta?.changes ?? null });
+    const results = await atomicWrite(db, [{
+      sql: "DELETE FROM holdings WHERE user_id = ? AND id = ?",
+      binds: [USER_ID, id],
+    }], [before ? rowChangeDesc(actor, "holdings", before, null, null, true) : null]);
+    return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
   if (request.method === "PUT" && segs.length === 2) {
     if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
@@ -2457,6 +2563,7 @@ async function handleHoldings(request, env, db, segs, actor) {
     const fields = ["qty", "avg_price", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate"];
     const sets = [];
     const binds = [];
+    const vals = {};
     for (const f of fields) {
       if (!(f in b)) continue;
       if (b[f] !== null && b[f] !== "" && !Number.isFinite(Number(b[f]))) {
@@ -2470,6 +2577,7 @@ async function handleHoldings(request, env, db, segs, actor) {
       }
       sets.push(`${f} = ?`);
       binds.push(numOrNull(b[f]));
+      vals[f] = numOrNull(b[f]);
     }
     if (!sets.length) return json({ error: "no fields" }, 400);
     const before = await fetchRowById(db, "holdings", id);
@@ -2479,14 +2587,15 @@ async function handleHoldings(request, env, db, segs, actor) {
     sets.push("version = version + 1", "updated_at = datetime('now')");
     binds.push(USER_ID, id);
     if (versionGuardSql(b)) binds.push(Number(b.expected_version));
-    const res = await db.prepare(`UPDATE holdings SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`)
-      .bind(...binds).run();
-    if (versionGuardSql(b) && !(res.meta?.changes > 0)) {
+    const after = { ...before, ...vals, version: (before.version ?? 1) + 1 };
+    const results = await atomicWrite(db, [{
+      sql: `UPDATE holdings SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`,
+      binds,
+    }], [rowChangeDesc(actor, "holdings", before, after, null, true)]);
+    if (versionGuardSql(b) && !(results[0]?.meta?.changes > 0)) {
       return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
     }
-    const after = await fetchRowById(db, "holdings", id);
-    await recordRowChange(db, actor, "holdings", before, after);
-    return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null });
+    return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version });
   }
   return null;
 }
@@ -2498,7 +2607,7 @@ const TX_NUM_FIELDS = ["fx", "qty", "amount_krw", "settle_krw", "price_krw", "fe
 async function handleTransactions(request, db, url, segs, actor) {
   if (request.method === "POST" && segs.length === 1) {
     const b = await parseJsonBody(request);
-    if (!ISO_DATE_RE.test(b.date || "") || !b.section || !b.type || !b.row_hash) {
+    if (!isValidDateStr(b.date || "") || !b.section || !b.type || !b.row_hash) {
       return json({ error: "date, section, type, row_hash가 필요합니다." }, 400);
     }
     for (const f of TX_NUM_FIELDS) {
@@ -2517,26 +2626,26 @@ async function handleTransactions(request, db, url, segs, actor) {
       row_hash: String(b.row_hash),
     };
     for (const f of TX_NUM_FIELDS) vals[f] = f in b ? numOrNull(b[f]) : (before?.[f] ?? null);
-    await db.prepare(
-      `INSERT INTO transactions (user_id, ${cols.join(", ")})
-       VALUES (?, ${cols.map(() => "?").join(", ")})
+    const rowId = before?.id ?? await nextRowId(db, "transactions");
+    const after = { ...before, id: rowId, user_id: USER_ID, ...vals };
+    await atomicWrite(db, [{
+      sql: `INSERT INTO transactions (id, user_id, ${cols.join(", ")})
+       VALUES (?, ?, ${cols.map(() => "?").join(", ")})
        ON CONFLICT(user_id, row_hash) DO UPDATE SET
-         ${cols.filter((c) => c !== "row_hash").map((c) => `${c} = excluded.${c}`).join(", ")}`
-    ).bind(USER_ID, ...cols.map((c) => vals[c])).run();
-    const after = await db.prepare(
-      "SELECT * FROM transactions WHERE user_id = ? AND row_hash = ?")
-      .bind(USER_ID, String(b.row_hash)).first();
-    await recordRowChange(db, actor, "transactions", before, after);
-    return json({ ok: true, id: after?.id ?? null });
+         ${cols.filter((c) => c !== "row_hash").map((c) => `${c} = excluded.${c}`).join(", ")}`,
+      binds: [rowId, USER_ID, ...cols.map((c) => vals[c])],
+    }], [rowChangeDesc(actor, "transactions", before, after)]);
+    return json({ ok: true, id: rowId });
   }
   if (request.method === "DELETE" && segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     const before = await fetchRowById(db, "transactions", id);
-    const res = await db.prepare("DELETE FROM transactions WHERE user_id = ? AND id = ?")
-      .bind(USER_ID, id).run();
-    if (before) await recordRowChange(db, actor, "transactions", before, null);
-    return json({ ok: true, changes: res.meta?.changes ?? null });
+    const results = await atomicWrite(db, [{
+      sql: "DELETE FROM transactions WHERE user_id = ? AND id = ?",
+      binds: [USER_ID, id],
+    }], [before ? rowChangeDesc(actor, "transactions", before, null, null, true) : null]);
+    return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
   if (request.method !== "GET") return null;
   const from = url.searchParams.get("from");
@@ -2679,7 +2788,7 @@ async function handleReports(request, env, db, url, segs, actor) {
   if (request.method === "POST" && segs.length === 1) {
     if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
     const b = await parseJsonBody(request);
-    if (!b.date || !b.kind) return json({ error: "date, kind required" }, 400);
+    if (!isValidDateStr(b.date || "") || !b.kind) return json({ error: "date, kind required" }, 400);
     for (const f of ["total_eval_krw", "principal_krw", "return_rate", "fx_rate", "fx_pnl_krw"]) {
       if (b[f] !== null && b[f] !== undefined && b[f] !== "" && !Number.isFinite(Number(b[f]))) {
         return json({ error: `${f} 값은 숫자여야 합니다.` }, 400);
@@ -2693,36 +2802,38 @@ async function handleReports(request, env, db, url, segs, actor) {
     const before = await db.prepare(
       "SELECT * FROM reports WHERE user_id = ? AND date = ? AND kind = ?")
       .bind(USER_ID, b.date, b.kind).first();
-    await db.prepare(
-      `INSERT INTO reports (user_id, date, kind, total_eval_krw, principal_krw, return_rate, fx_rate, fx_pnl_krw, body)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const vals = {
+      date: b.date, kind: b.kind,
+      total_eval_krw: "total_eval_krw" in b ? numOrNull(b.total_eval_krw) : (before?.total_eval_krw ?? null),
+      principal_krw: "principal_krw" in b ? numOrNull(b.principal_krw) : (before?.principal_krw ?? null),
+      return_rate: "return_rate" in b ? numOrNull(b.return_rate) : (before?.return_rate ?? null),
+      fx_rate: "fx_rate" in b ? numOrNull(b.fx_rate) : (before?.fx_rate ?? null),
+      fx_pnl_krw: "fx_pnl_krw" in b ? numOrNull(b.fx_pnl_krw) : (before?.fx_pnl_krw ?? null),
+      body: "body" in b ? (b.body ?? null) : (before?.body ?? null),
+    };
+    const rowId = before?.id ?? await nextRowId(db, "reports");
+    const after = { ...before, id: rowId, user_id: USER_ID, ...vals };
+    await atomicWrite(db, [{
+      sql: `INSERT INTO reports (id, user_id, date, kind, total_eval_krw, principal_krw, return_rate, fx_rate, fx_pnl_krw, body)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, date, kind) DO UPDATE SET
          total_eval_krw=excluded.total_eval_krw, principal_krw=excluded.principal_krw,
          return_rate=excluded.return_rate, fx_rate=excluded.fx_rate,
-         fx_pnl_krw=excluded.fx_pnl_krw, body=excluded.body`
-    ).bind(
-      USER_ID, b.date, b.kind,
-      "total_eval_krw" in b ? numOrNull(b.total_eval_krw) : (before?.total_eval_krw ?? null),
-      "principal_krw" in b ? numOrNull(b.principal_krw) : (before?.principal_krw ?? null),
-      "return_rate" in b ? numOrNull(b.return_rate) : (before?.return_rate ?? null),
-      "fx_rate" in b ? numOrNull(b.fx_rate) : (before?.fx_rate ?? null),
-      "fx_pnl_krw" in b ? numOrNull(b.fx_pnl_krw) : (before?.fx_pnl_krw ?? null),
-      "body" in b ? (b.body ?? null) : (before?.body ?? null)
-    ).run();
-    const after = await db.prepare(
-      "SELECT * FROM reports WHERE user_id = ? AND date = ? AND kind = ?")
-      .bind(USER_ID, b.date, b.kind).first();
-    await recordRowChange(db, actor, "reports", before, after);
-    return json({ ok: true, id: after?.id ?? null });
+         fx_pnl_krw=excluded.fx_pnl_krw, body=excluded.body`,
+      binds: [rowId, USER_ID, vals.date, vals.kind, vals.total_eval_krw,
+        vals.principal_krw, vals.return_rate, vals.fx_rate, vals.fx_pnl_krw, vals.body],
+    }], [rowChangeDesc(actor, "reports", before, after)]);
+    return json({ ok: true, id: rowId });
   }
   if (request.method === "DELETE" && segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     const before = await fetchRowById(db, "reports", id);
-    const res = await db.prepare("DELETE FROM reports WHERE user_id = ? AND id = ?")
-      .bind(USER_ID, id).run();
-    if (before) await recordRowChange(db, actor, "reports", before, null);
-    return json({ ok: true, changes: res.meta?.changes ?? null });
+    const results = await atomicWrite(db, [{
+      sql: "DELETE FROM reports WHERE user_id = ? AND id = ?",
+      binds: [USER_ID, id],
+    }], [before ? rowChangeDesc(actor, "reports", before, null, null, true) : null]);
+    return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
   return null;
 }
@@ -2756,26 +2867,32 @@ async function handleEvents(request, db, url, segs, actor) {
     const b = await parseJsonBody(request);
     const bad = validateEvent(b) || validatePriorityFocus(b);
     if (bad) return json({ error: bad }, 400);
-    const res = await db.prepare(
-      "INSERT INTO events (user_id, title, date, end_date, category, priority, focus, done, notion_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    ).bind(
-      USER_ID, b.title.trim(), b.date, b.end_date || null, b.category || null,
-      b.priority || null, b.focus || null, b.done ? 1 : 0, b.notion_url || null
-    ).run();
-    const created = res.meta?.last_row_id
-      ? await fetchRowById(db, "events", res.meta.last_row_id) : null;
-    if (created) await recordRowChange(db, actor, "events", null, created);
-    return json({ ok: true, id: res.meta?.last_row_id ?? null });
+    const idemKey = idempotencyKeyOf(request, b);
+    const dup = await findIdempotent(db, idemKey);
+    if (dup) return json({ ok: true, id: Number(dup.entity_id), duplicate: true });
+    const rowId = await nextRowId(db, "events");
+    const created = { id: rowId, user_id: USER_ID, title: b.title.trim(), date: b.date,
+      end_date: b.end_date || null, category: b.category || null,
+      priority: b.priority || null, focus: b.focus || null, done: b.done ? 1 : 0,
+      notion_url: b.notion_url || null, version: 1 };
+    await atomicWrite(db, [{
+      sql: "INSERT INTO events (id, user_id, title, date, end_date, category, priority, focus, done, notion_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      binds: [rowId, USER_ID, created.title, created.date, created.end_date,
+        created.category, created.priority, created.focus, created.done, created.notion_url],
+    }, idempotencyDesc(idemKey, "events", rowId)],
+    [rowChangeDesc(actor, "events", null, created)]);
+    return json({ ok: true, id: rowId });
   }
   if (segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     if (request.method === "DELETE") {
       const before = await fetchRowById(db, "events", id);
-      const res = await db.prepare("DELETE FROM events WHERE user_id = ? AND id = ?")
-        .bind(USER_ID, id).run();
-      if (before) await recordRowChange(db, actor, "events", before, null);
-      return json({ ok: true, changes: res.meta?.changes ?? null });
+      const results = await atomicWrite(db, [{
+        sql: "DELETE FROM events WHERE user_id = ? AND id = ?",
+        binds: [USER_ID, id],
+      }], [before ? rowChangeDesc(actor, "events", before, null, null, true) : null]);
+      return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
     }
     if (request.method === "PATCH") {
       const b = await parseJsonBody(request);
@@ -2783,33 +2900,34 @@ async function handleEvents(request, db, url, segs, actor) {
       if (bad) return json({ error: bad }, 400);
       const sets = [];
       const binds = [];
+      const vals = {};
       if ("done" in b) {
         if (typeof b.done !== "boolean") return json({ error: "완료(done) 값은 불리언이어야 합니다." }, 400);
         sets.push("done = ?");
-        binds.push(b.done ? 1 : 0);
+        binds.push(b.done ? 1 : 0); vals.done = b.done ? 1 : 0;
       }
-      if ("priority" in b) { sets.push("priority = ?"); binds.push(b.priority || null); }
-      if ("focus" in b) { sets.push("focus = ?"); binds.push(b.focus || null); }
+      if ("priority" in b) { sets.push("priority = ?"); binds.push(b.priority || null); vals.priority = b.priority || null; }
+      if ("focus" in b) { sets.push("focus = ?"); binds.push(b.focus || null); vals.focus = b.focus || null; }
       if ("date" in b) {
-        if (!EVENT_DATE_RE.test(b.date || "")) return json({ error: "시작 날짜 형식이 올바르지 않습니다." }, 400);
+        if (!isValidDateTimeStr(b.date || "")) return json({ error: "시작 날짜 형식이 올바르지 않습니다." }, 400);
         sets.push("date = ?");
-        binds.push(b.date);
+        binds.push(b.date); vals.date = b.date;
       }
       if ("end_date" in b) {
-        if (b.end_date && !EVENT_DATE_RE.test(b.end_date)) {
+        if (b.end_date && !isValidDateTimeStr(b.end_date)) {
           return json({ error: "종료 날짜 형식이 올바르지 않습니다." }, 400);
         }
         sets.push("end_date = ?");
-        binds.push(b.end_date || null);
+        binds.push(b.end_date || null); vals.end_date = b.end_date || null;
       }
       if ("title" in b && b.title) {
         const trimmed = String(b.title).trim();
         if (!trimmed) return json({ error: "제목을 입력해주세요." }, 400);
         sets.push("title = ?");
-        binds.push(trimmed);
+        binds.push(trimmed); vals.title = trimmed;
       }
-      if ("category" in b) { sets.push("category = ?"); binds.push(b.category || null); }
-      if ("notion_url" in b) { sets.push("notion_url = ?"); binds.push(b.notion_url || null); }
+      if ("category" in b) { sets.push("category = ?"); binds.push(b.category || null); vals.category = b.category || null; }
+      if ("notion_url" in b) { sets.push("notion_url = ?"); binds.push(b.notion_url || null); vals.notion_url = b.notion_url || null; }
       if (!sets.length) return json({ error: "수정할 항목이 없습니다." }, 400);
       // 부분 수정에서도 시작/종료 날짜 역전 방지
       if ("date" in b || "end_date" in b) {
@@ -2834,14 +2952,15 @@ async function handleEvents(request, db, url, segs, actor) {
       sets.push("version = version + 1");
       binds.push(USER_ID, id);
       if (versionGuardSql(b)) binds.push(Number(b.expected_version));
-      const res = await db.prepare(`UPDATE events SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`)
-        .bind(...binds).run();
-      if (versionGuardSql(b) && !(res.meta?.changes > 0)) {
+      const after = { ...before, ...vals, version: (before.version ?? 1) + 1 };
+      const results = await atomicWrite(db, [{
+        sql: `UPDATE events SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`,
+        binds,
+      }], [rowChangeDesc(actor, "events", before, after, null, true)]);
+      if (versionGuardSql(b) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
       }
-      const after = await fetchRowById(db, "events", id);
-      await recordRowChange(db, actor, "events", before, after);
-      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
+      return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
     }
     if (request.method === "PUT") {
       const raw = await parseJsonBody(request);
@@ -2866,15 +2985,18 @@ async function handleEvents(request, db, url, segs, actor) {
         b.priority || null, b.focus || null, b.done ? 1 : 0, USER_ID, id,
       ];
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
-      const res = await db.prepare(
-        `UPDATE events SET title = ?, date = ?, end_date = ?, category = ?, priority = ?, focus = ?, done = ?, version = version + 1 WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`
-      ).bind(...binds).run();
-      if (versionGuardSql(raw) && !(res.meta?.changes > 0)) {
+      const after = { ...before, title: String(b.title).trim(), date: b.date,
+        end_date: b.end_date || null, category: b.category || null,
+        priority: b.priority || null, focus: b.focus || null, done: b.done ? 1 : 0,
+        version: (before.version ?? 1) + 1 };
+      const results = await atomicWrite(db, [{
+        sql: `UPDATE events SET title = ?, date = ?, end_date = ?, category = ?, priority = ?, focus = ?, done = ?, version = version + 1 WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
+        binds,
+      }], [rowChangeDesc(actor, "events", before, after, null, true)]);
+      if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
       }
-      const after = await fetchRowById(db, "events", id);
-      await recordRowChange(db, actor, "events", before, after);
-      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
+      return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
     }
   }
   return null;
@@ -3695,6 +3817,7 @@ const isBrokenExpenseName = (name) => {
 };
 const GENERIC_EXPENSE_NAMES = /^(토스페이|카카오페이|네이버페이|페이코|페이스페이|비바리퍼블리카|신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드)$/;
 async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) {
+  await ensureVersionColumns(db);
   let created = 0, duplicate = 0, renamed = 0;
   // 매칭은 배치 전체를 보고 먼저 배정한다 (순차 처리하면 이름이 맞는
   // 기존 행을 앞 항목이 차지해 뒤 항목의 신규 기록이 막힐 수 있음).
@@ -3764,7 +3887,7 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
     if (match) {
       consumed.add(match.id);
       duplicate++;
-      const sets = [], binds = [];
+      const sets = [], binds = [], vals = {};
       const genericNew = GENERIC_EXPENSE_NAMES.test(item.name.trim());
       const genericOld = GENERIC_EXPENSE_NAMES.test((match.name || "").trim());
       const brokenNew = isBrokenExpenseName(item.name);
@@ -3774,35 +3897,39 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
         [...expenseNameKey(match.name)].length > [...expenseNameKey(item.name)].length;
       if (!isFieldLocked(match, "name") && match.name !== item.name && !(genericNew && !genericOld) &&
           !(brokenNew && !brokenOld) && !truncatedNew) {
-        sets.push("name = ?"); binds.push(item.name); renamed++;
+        sets.push("name = ?"); binds.push(item.name); vals.name = item.name; renamed++;
       }
       if (!item.dateOnly && !isFieldLocked(match, "paid_at") &&
           match.paid_at.slice(11, 16) === "00:00") {
-        sets.push("paid_at = ?"); binds.push(item.paid_at);
+        sets.push("paid_at = ?"); binds.push(item.paid_at); vals.paid_at = item.paid_at;
       }
       if (sets.length) {
-        await db.prepare(`UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`)
-          .bind(...binds, USER_ID, match.id).run();
-        const after = await fetchRowById(db, "expenses", match.id);
-        if (after) await recordRowChange(db, "단축어", "expenses", match, after).catch(() => {});
+        // 단축어 수정도 version을 올려 옛 화면 저장이 충돌로 걸리게 한다.
+        sets.push("version = version + 1", "updated_at = datetime('now')");
+        const after = { ...match, ...vals, version: (match.version ?? 1) + 1 };
+        await atomicWrite(db, [{
+          sql: `UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`,
+          binds: [...binds, USER_ID, match.id],
+        }], [rowChangeDesc("단축어", "expenses", match, after, null, true)]);
       }
       continue;
     }
-    const res = await db.prepare(
-      `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
+    const rowId = await nextRowId(db, "expenses");
+    const row = { id: rowId, user_id: USER_ID, name: item.name, paid_at: item.paid_at,
+      amount: item.amount, actual: item.taxi ? 0 : item.amount,
+      card_discount: 0, prime: 0, category: item.category, method: item.method,
+      io: "지출", month: item.paid_at.slice(0, 7), notion_url: null,
+      source: "사진입력", name_locked: 0, name_aliases: null, locked_fields: null,
+      version: 1 };
+    await atomicWrite(db, [{
+      sql: `INSERT INTO expenses (id, user_id, name, paid_at, amount, actual, card_discount, prime,
         category, method, io, month, notion_url, source)
-       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '사진입력')`
-    ).bind(
-      USER_ID, item.name, item.paid_at, item.amount,
-      item.taxi ? 0 : item.amount, item.category, item.method,
-      item.paid_at.slice(0, 7)
-    ).run();
-    const row = res.meta?.last_row_id
-      ? await fetchRowById(db, "expenses", res.meta.last_row_id) : null;
-    if (row) {
-      consumed.add(row.id); // 같은 배치의 다음 동일 건이 방금 만든 행과 매칭되지 않게
-      await recordRowChange(db, "단축어", "expenses", null, row).catch(() => {});
-    }
+       VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '사진입력')`,
+      binds: [rowId, USER_ID, item.name, item.paid_at, item.amount,
+        item.taxi ? 0 : item.amount, item.category, item.method,
+        item.paid_at.slice(0, 7)],
+    }], [rowChangeDesc("단축어", "expenses", null, row)]);
+    consumed.add(rowId); // 같은 배치의 다음 동일 건이 방금 만든 행과 매칭되지 않게
     created++;
   }
   await touchShortcutToken(db);
@@ -3895,21 +4022,25 @@ async function handleShortcutExpense(request, env, db) {
   });
   if (isDup) return json({ ok: true, duplicate: true });
 
-  const res = await db.prepare(
-    `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
+  await ensureVersionColumns(db);
+  const rowId = await nextRowId(db, "expenses");
+  const created = { id: rowId, user_id: USER_ID, name: item.name, paid_at: item.paid_at,
+    amount: item.amount, actual: item.taxi ? 0 : item.amount,
+    card_discount: 0, prime: 0, category: item.category, method: item.method,
+    io: "지출", month: item.paid_at.slice(0, 7), notion_url: null,
+    source: "자동입력", name_locked: 0, name_aliases: null, locked_fields: null,
+    version: 1 };
+  await atomicWrite(db, [{
+    sql: `INSERT INTO expenses (id, user_id, name, paid_at, amount, actual, card_discount, prime,
       category, method, io, month, notion_url, source)
-     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '자동입력')`
-  ).bind(
-    USER_ID, item.name, item.paid_at, item.amount,
-    item.taxi ? 0 : item.amount, item.category, item.method,
-    item.paid_at.slice(0, 7)
-  ).run();
-  const created = res.meta?.last_row_id
-    ? await fetchRowById(db, "expenses", res.meta.last_row_id) : null;
-  if (created) await recordRowChange(db, "단축어", "expenses", null, created);
+     VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '자동입력')`,
+    binds: [rowId, USER_ID, item.name, item.paid_at, item.amount,
+      item.taxi ? 0 : item.amount, item.category, item.method,
+      item.paid_at.slice(0, 7)],
+  }], [rowChangeDesc("단축어", "expenses", null, created)]);
   await touchShortcutToken(db);
   return json({
-    ok: true, id: res.meta?.last_row_id ?? null,
+    ok: true, id: rowId,
     name: item.name, amount: item.amount, paid_at: item.paid_at,
   });
 }
@@ -4266,31 +4397,45 @@ async function handleShortcutBenefit(request, env, db) {
 
 // 혜택 항목 적용 코어: 원장 멱등 + 구성요소 합산(필드는 원장 합계와 기존 값 중 큰 쪽)
 async function applyBenefitItems(db, items) {
+  await ensureVersionColumns(db);
   let applied = 0, skipped = 0, unmatched = 0, dateFallback = 0;
   const unmatchedReasons = { no_row_same_day: 0, merchant_mismatch: 0 };
   const seen = new Set();
   // 필드 재조정: 원장 합계와 기존 값 중 큰 쪽 (수동으로 올린 값은 내리지
   // 않고, 수동으로 0으로 되돌린 값은 원장 합계로 복원한다). 지출 금액 캡.
-  const reconcile = async (row, kind, force = false) => {
+  // pendingDescs(원장 정리·추가)와 필드 재계산·history를 한 batch로 묶는다.
+  // 정리만 되고 재계산이 실패해 부풀려진 값이 영구 고정되는 일을 막는다.
+  // ledgerSum은 pendingDescs 적용 후의 원장 합계 (호출 쪽이 계산).
+  const reconcile = async (row, kind, force = false, pendingDescs = [], ledgerSum = null) => {
     // 수동 수정으로 잠긴 혜택 필드는 재전송 복원·강제 재계산보다 잠금이 우선.
-    if (isFieldLocked(row, kind === "discount" ? "card_discount" : "prime")) return false;
-    const sumRow = await db.prepare(
-      "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
-    ).bind(USER_ID, row.id, kind).first();
+    if (isFieldLocked(row, kind === "discount" ? "card_discount" : "prime")) {
+      if (pendingDescs.length) await atomicWrite(db, pendingDescs);
+      return false;
+    }
+    let sum = ledgerSum;
+    if (sum == null) {
+      const sumRow = await db.prepare(
+        "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
+      ).bind(USER_ID, row.id, kind).first();
+      sum = Number(sumRow?.s) || 0;
+    }
     const field = kind === "discount" ? "card_discount" : "prime";
     const cap = Number(row.amount) > 0 ? Number(row.amount) : Infinity;
     // force: 이중 기록을 정리한 경우라 부풀려진 기존 값을 원장 합계로 되돌린다.
     const next = Math.min(cap, force
-      ? (Number(sumRow?.s) || 0)
-      : Math.max(Number(row[field]) || 0, Number(sumRow?.s) || 0));
-    if (next === (Number(row[field]) || 0)) return false;
-    await db.prepare(
-      `UPDATE expenses SET ${field} = ? WHERE user_id = ? AND id = ?`
-    ).bind(next, USER_ID, row.id).run();
-    // 행 단위 변경 기록: 다른 지출 수정과 같은 스냅샷 정책으로 남겨
-    // 어떤 행이 바뀌었는지 확인·되돌리기가 되게 한다 (주체=단축어).
-    const after = await fetchRowById(db, "expenses", row.id);
-    if (after) await recordRowChange(db, "단축어", "expenses", row, after).catch(() => {});
+      ? sum
+      : Math.max(Number(row[field]) || 0, sum));
+    if (next === (Number(row[field]) || 0)) {
+      if (pendingDescs.length) await atomicWrite(db, pendingDescs);
+      return false;
+    }
+    // 혜택 반영도 version을 올려 옛 화면 저장이 충돌로 걸리게 한다.
+    const after = { ...row, [field]: next, version: (row.version ?? 1) + 1 };
+    await atomicWrite(db, [...pendingDescs, {
+      sql: `UPDATE expenses SET ${field} = ?, version = version + 1,
+              updated_at = datetime('now') WHERE user_id = ? AND id = ?`,
+      binds: [next, USER_ID, row.id],
+    }], [rowChangeDesc("단축어", "expenses", row, after, null, true)]);
     return true;
   };
   // 구성요소 동등 판정: 같은 행·같은 종류·같은 금액에서 구성요소가 같거나
@@ -4310,6 +4455,7 @@ async function applyBenefitItems(db, items) {
   };
   // 같은 행·종류·금액 그룹의 이중 원장 기록 정리 (가장 먼저 기록된 것만 유지).
   // 정리 건수를 돌려주면 호출 쪽이 필드를 원장 합계로 강제 재계산한다.
+  // 삭제 문장만 만들어 돌려준다. 실제 실행은 재계산과 같은 batch에서 한다.
   const cleanupDuplicates = async (row, kind, amount) => {
     const lines = (await db.prepare(
       `SELECT line_hash, component FROM shortcut_benefit_lines
@@ -4317,16 +4463,16 @@ async function applyBenefitItems(db, items) {
         ORDER BY created_at, line_hash`
     ).bind(USER_ID, row.id, kind, amount).all()).results;
     const kept = [];
-    let removed = 0;
+    const descs = [];
     for (const line of lines) {
       if (kept.some((k) => componentEquivalent(k.component, line.component))) {
-        await db.prepare(
-          "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
-        ).bind(USER_ID, line.line_hash).run();
-        removed++;
+        descs.push({
+          sql: "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?",
+          binds: [USER_ID, line.line_hash],
+        });
       } else kept.push(line);
     }
-    return removed;
+    return { removed: descs.length, kept, descs };
   };
   for (const item of items) {
     const hash = await sha256Hex(
@@ -4399,33 +4545,37 @@ async function applyBenefitItems(db, items) {
     // 행 기준 논리 중복: 날짜·표기·폼이 달라 해시가 달라도 같은 행·같은
     // 종류·같은 금액·같은(또는 미상/일반명) 구성요소는 한 번만 합산한다.
     // 기존 이중 기록이 있으면 여기서 정리하고 필드를 강제 재계산한다.
-    const removed = await cleanupDuplicates(row, item.kind, item.amount);
-    const existing = (await db.prepare(
-      `SELECT line_hash, component FROM shortcut_benefit_lines
-        WHERE user_id = ? AND expense_id = ? AND kind = ? AND amount = ?
-        ORDER BY created_at, line_hash`
-    ).bind(USER_ID, row.id, item.kind, item.amount).all()).results
+    const { removed, kept, descs: cleanupDescs } =
+      await cleanupDuplicates(row, item.kind, item.amount);
+    const sumRow = await db.prepare(
+      "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
+    ).bind(USER_ID, row.id, item.kind).first();
+    // 정리(삭제) 적용 후 원장 합계
+    const ledgerSum = (Number(sumRow?.s) || 0) - removed * item.amount;
+    const existing = kept
       .find((l) => componentEquivalent(l.component, item.component));
     if (existing) {
+      const pending = [...cleanupDescs];
       // 구성요소 미상이던 구 원장 라인은 이번 항목 구성요소로 채워 둔다.
       if (!normComponent(existing.component) && normComponent(item.component)) {
-        await db.prepare(
-          "UPDATE shortcut_benefit_lines SET component = ? WHERE user_id = ? AND line_hash = ?"
-        ).bind(item.component, USER_ID, existing.line_hash).run().catch(() => {});
+        pending.push({
+          sql: "UPDATE shortcut_benefit_lines SET component = ? WHERE user_id = ? AND line_hash = ?",
+          binds: [item.component, USER_ID, existing.line_hash],
+        });
       }
       // 중복이어도 재조정: 수동 0 복원, 이중 기록 정리 시 강제 재계산.
       const fresh = await fetchRowById(db, "expenses", row.id) || row;
-      if (await reconcile(fresh, item.kind, removed > 0)) applied++;
+      if (await reconcile(fresh, item.kind, removed > 0, pending, ledgerSum)) applied++;
       else skipped++;
       continue;
     }
-    await db.prepare(
-      `INSERT INTO shortcut_benefit_lines
+    await reconcile(row, item.kind, removed > 0, [...cleanupDescs, {
+      sql: `INSERT INTO shortcut_benefit_lines
          (user_id, line_hash, expense_id, kind, amount, component, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(USER_ID, hash, row.id, item.kind, item.amount,
-      item.component || null, new Date().toISOString()).run();
-    await reconcile(row, item.kind, removed > 0);
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      binds: [USER_ID, hash, row.id, item.kind, item.amount,
+        item.component || null, new Date().toISOString()],
+    }], ledgerSum + item.amount);
     applied++;
   }
   // 요약 기록은 개수만 남긴다 (행 단위 기록은 위 recordRowChange)
@@ -4504,29 +4654,38 @@ async function handleExpenses(request, db, url, segs, actor) {
     const b = await parseJsonBody(request);
     const bad = validateExpense(b);
     if (bad) return json({ error: bad }, 400);
-    const res = await db.prepare(
-      `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
+    const idemKey = idempotencyKeyOf(request, b);
+    const dup = await findIdempotent(db, idemKey);
+    if (dup) return json({ ok: true, id: Number(dup.entity_id), duplicate: true });
+    const rowId = await nextRowId(db, "expenses");
+    const created = { id: rowId, user_id: USER_ID, name: b.name.trim(),
+      paid_at: b.paid_at || null, amount: numOrNull(b.amount), actual: numOrNull(b.actual),
+      card_discount: numOrNull(b.card_discount), prime: numOrNull(b.prime),
+      category: b.category || null, method: b.method || null, io: b.io || "지출",
+      month: b.paid_at ? b.paid_at.slice(0, 7) : null, notion_url: null,
+      source: "수동입력", name_locked: 0, name_aliases: null, locked_fields: null,
+      version: 1 };
+    await atomicWrite(db, [{
+      sql: `INSERT INTO expenses (id, user_id, name, paid_at, amount, actual, card_discount, prime,
         category, method, io, month, notion_url, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '수동입력')`
-    ).bind(
-      USER_ID, b.name.trim(), b.paid_at || null, numOrNull(b.amount), numOrNull(b.actual),
-      numOrNull(b.card_discount), numOrNull(b.prime), b.category || null,
-      b.method || null, b.io || "지출", b.paid_at ? b.paid_at.slice(0, 7) : null
-    ).run();
-    const created = res.meta?.last_row_id
-      ? await fetchRowById(db, "expenses", res.meta.last_row_id) : null;
-    if (created) await recordRowChange(db, actor, "expenses", null, created);
-    return json({ ok: true, id: res.meta?.last_row_id ?? null });
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '수동입력')`,
+      binds: [rowId, USER_ID, created.name, created.paid_at, created.amount,
+        created.actual, created.card_discount, created.prime, created.category,
+        created.method, created.io, created.month],
+    }, idempotencyDesc(idemKey, "expenses", rowId)],
+    [rowChangeDesc(actor, "expenses", null, created)]);
+    return json({ ok: true, id: rowId });
   }
   if (segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     if (request.method === "DELETE") {
       const before = await fetchRowById(db, "expenses", id);
-      const res = await db.prepare("DELETE FROM expenses WHERE user_id = ? AND id = ?")
-        .bind(USER_ID, id).run();
-      if (before) await recordRowChange(db, actor, "expenses", before, null);
-      return json({ ok: true, changes: res.meta?.changes ?? null });
+      const results = await atomicWrite(db, [{
+        sql: "DELETE FROM expenses WHERE user_id = ? AND id = ?",
+        binds: [USER_ID, id],
+      }], [before ? rowChangeDesc(actor, "expenses", before, null, null, true) : null]);
+      return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
     }
     if (request.method === "PATCH") {
       const b = await parseJsonBody(request);
@@ -4542,7 +4701,7 @@ async function handleExpenses(request, db, url, segs, actor) {
           sets.push("name = ?");
           binds.push(trimmed);
         } else if (f === "paid_at") {
-          if (b.paid_at && !EVENT_DATE_RE.test(String(b.paid_at).slice(0, 16))) {
+          if (b.paid_at && !isValidDateTimeStr(String(b.paid_at).slice(0, 16))) {
             return json({ error: "결제일시 형식이 올바르지 않습니다." }, 400);
           }
           sets.push("paid_at = ?");
@@ -4567,24 +4726,35 @@ async function handleExpenses(request, db, url, segs, actor) {
       }
       if (!sets.length) return json({ error: "수정할 항목이 없습니다." }, 400);
       const before = await fetchRowById(db, "expenses", id);
+      const stored = (f) => f === "name" ? String(b.name || "").trim()
+        : f === "paid_at" ? (b.paid_at || null)
+        : numFields.has(f) ? numOrNull(b[f]) : (b[f] || null);
+      const vals = {};
+      for (const f of fields) if (f in b) vals[f] = stored(f);
+      if ("paid_at" in b) vals.month = b.paid_at ? String(b.paid_at).slice(0, 7) : null;
+      // 부분 수정도 합쳐진 최종 행으로 산식·날짜를 검증한다
+      if (before) {
+        const mergedBad = validateExpense({ ...before, ...vals });
+        if (mergedBad) return json({ error: mergedBad }, 400);
+      }
       // 사용자가 직접 바꾼 필드는 전부 잠가서 사진/혜택 호출이 덮지 않게 한다
       if (actor === "사용자" && before) {
-        const stored = (f) => f === "name" ? String(b.name || "").trim()
-          : f === "paid_at" ? (b.paid_at || null)
-          : numFields.has(f) ? numOrNull(b[f]) : (b[f] || null);
         const changed = fields.filter((f) => f in b &&
           !expenseFieldEq(f, before[f], stored(f)));
         if (changed.length) {
           sets.push("locked_fields = ?");
-          binds.push(withLockedFields(before, changed));
+          vals.locked_fields = withLockedFields(before, changed);
+          binds.push(vals.locked_fields);
         }
       }
       // 사용자가 이름을 직접 바꾸면 잠가서 사진 입력이 덮지 않게 한다
       if (actor === "사용자" && before && "name" in b &&
           String(b.name || "").trim() !== before.name) {
         sets.push("name_locked = 1");
+        vals.name_locked = 1;
         sets.push("name_aliases = ?");
-        binds.push(withNameAlias(before, before.name, String(b.name || "").trim()));
+        vals.name_aliases = withNameAlias(before, before.name, String(b.name || "").trim());
+        binds.push(vals.name_aliases);
       }
       if (!before) return json({ error: "not found" }, 404);
       const conflict = versionConflict(before, b);
@@ -4592,14 +4762,15 @@ async function handleExpenses(request, db, url, segs, actor) {
       sets.push("version = version + 1", "updated_at = datetime('now')");
       binds.push(USER_ID, id);
       if (versionGuardSql(b)) binds.push(Number(b.expected_version));
-      const res = await db.prepare(`UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`)
-        .bind(...binds).run();
-      if (versionGuardSql(b) && !(res.meta?.changes > 0)) {
+      const after = { ...before, ...vals, version: (before.version ?? 1) + 1 };
+      const results = await atomicWrite(db, [{
+        sql: `UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`,
+        binds,
+      }], [rowChangeDesc(actor, "expenses", before, after, null, true)]);
+      if (versionGuardSql(b) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
       }
-      const after = await fetchRowById(db, "expenses", id);
-      await recordRowChange(db, actor, "expenses", before, after);
-      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
+      return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
     }
     if (request.method === "PUT") {
       const raw = await parseJsonBody(request);
@@ -4635,20 +4806,26 @@ async function handleExpenses(request, db, url, segs, actor) {
         USER_ID, id,
         ...(versionGuardSql(raw) ? [Number(raw.expected_version)] : []),
       ];
-      const res = await db.prepare(
-        `UPDATE expenses SET name = ?, paid_at = ?, amount = ?, actual = ?,
+      const after = { ...before, ...putVals,
+        month: b.paid_at ? String(b.paid_at).slice(0, 7) : null,
+        ...(lockName ? { name_locked: 1,
+          name_aliases: withNameAlias(before, before.name, b.name.trim()) } : {}),
+        ...(changedFields.length
+          ? { locked_fields: withLockedFields(before, changedFields) } : {}),
+        version: (before.version ?? 1) + 1 };
+      const results = await atomicWrite(db, [{
+        sql: `UPDATE expenses SET name = ?, paid_at = ?, amount = ?, actual = ?,
           card_discount = ?, prime = ?, category = ?, method = ?, io = ?, month = ?,
           ${lockName ? "name_locked = 1, name_aliases = ?," : ""}
           ${changedFields.length ? "locked_fields = ?," : ""}
           version = version + 1, updated_at = datetime('now')
-         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`
-      ).bind(...binds).run();
-      if (versionGuardSql(raw) && !(res.meta?.changes > 0)) {
+         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
+        binds,
+      }], [rowChangeDesc(actor, "expenses", before, after, null, true)]);
+      if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
       }
-      const after = await fetchRowById(db, "expenses", id);
-      await recordRowChange(db, actor, "expenses", before, after);
-      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
+      return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
     }
   }
   return null;
@@ -4761,26 +4938,31 @@ async function handleNotes(request, db, url, segs, actor) {
     const b = await parseJsonBody(request);
     const bad = validateNote(b);
     if (bad) return json({ error: bad }, 400);
-    const res = await db.prepare(
-      "INSERT INTO notes (user_id, kind, title, date, meta, body, notion_url) VALUES (?, ?, ?, ?, ?, ?, NULL)"
-    ).bind(
-      USER_ID, b.kind, b.title.trim(), b.date || null,
-      b.meta ? JSON.stringify(b.meta) : null, b.body ?? ""
-    ).run();
-    const created = res.meta?.last_row_id
-      ? await fetchRowById(db, "notes", res.meta.last_row_id) : null;
-    if (created) await recordRowChange(db, actor, "notes", null, created);
-    return json({ ok: true, id: res.meta?.last_row_id ?? null, version: created?.version ?? 1 });
+    const idemKey = idempotencyKeyOf(request, b);
+    const dup = await findIdempotent(db, idemKey);
+    if (dup) return json({ ok: true, id: Number(dup.entity_id), version: 1, duplicate: true });
+    const rowId = await nextRowId(db, "notes");
+    const metaVal = b.meta == null ? null
+      : typeof b.meta === "string" ? b.meta : JSON.stringify(b.meta);
+    const created = { id: rowId, user_id: USER_ID, kind: b.kind, title: b.title.trim(),
+      date: b.date || null, meta: metaVal, body: b.body ?? "", notion_url: null, version: 1 };
+    await atomicWrite(db, [{
+      sql: "INSERT INTO notes (id, user_id, kind, title, date, meta, body, notion_url) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+      binds: [rowId, USER_ID, created.kind, created.title, created.date, metaVal, created.body],
+    }, idempotencyDesc(idemKey, "notes", rowId)],
+    [rowChangeDesc(actor, "notes", null, created)]);
+    return json({ ok: true, id: rowId, version: 1 });
   }
   if (segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     if (request.method === "DELETE") {
       const before = await fetchRowById(db, "notes", id);
-      const res = await db.prepare("DELETE FROM notes WHERE user_id = ? AND id = ?")
-        .bind(USER_ID, id).run();
-      if (before) await recordRowChange(db, actor, "notes", before, null);
-      return json({ ok: true, changes: res.meta?.changes ?? null });
+      const results = await atomicWrite(db, [{
+        sql: "DELETE FROM notes WHERE user_id = ? AND id = ?",
+        binds: [USER_ID, id],
+      }], [before ? rowChangeDesc(actor, "notes", before, null, null, true) : null]);
+      return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
     }
     if (request.method === "PUT") {
       const raw = await parseJsonBody(request);
@@ -4803,17 +4985,18 @@ async function handleNotes(request, db, url, segs, actor) {
         : typeof b.meta === "string" ? b.meta : JSON.stringify(b.meta);
       const binds = [String(b.title).trim(), b.date || null, metaVal, b.body ?? null, USER_ID, id];
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
-      const res = await db.prepare(
-        `UPDATE notes SET title = ?, date = ?, meta = ?, body = ?,
+      const after = { ...before, title: String(b.title).trim(), date: b.date || null,
+        meta: metaVal, body: b.body ?? null, version: (before.version ?? 1) + 1 };
+      const results = await atomicWrite(db, [{
+        sql: `UPDATE notes SET title = ?, date = ?, meta = ?, body = ?,
           version = version + 1, updated_at = datetime('now')
-         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`
-      ).bind(...binds).run();
-      if (versionGuardSql(raw) && !(res.meta?.changes > 0)) {
+         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
+        binds,
+      }], [rowChangeDesc(actor, "notes", before, after, null, true)]);
+      if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
       }
-      const after = await fetchRowById(db, "notes", id);
-      await recordRowChange(db, actor, "notes", before, after);
-      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
+      return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
     }
   }
   return null;
@@ -5032,7 +5215,7 @@ function validateAsset(b) {
     }
   }
   for (const f of ["base_date", "maturity"]) {
-    if (b[f] && !ISO_DATE_RE.test(b[f])) return "날짜 형식이 올바르지 않습니다.";
+    if (b[f] && !isValidDateStr(b[f])) return "날짜 형식이 올바르지 않습니다.";
   }
   return null;
 }
@@ -5185,19 +5368,26 @@ async function handleAssets(request, db, segs, actor) {
     const b = await parseJsonBody(request);
     const bad = validateAsset(b);
     if (bad) return json({ error: bad }, 400);
-    const res = await db.prepare(
-      `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      USER_ID, String(b.name).trim(), b.kind, numOrNull(b.balance) ?? 0,
-      numOrNull(b.monthly) ?? 0, b.base_date || kstToday(), b.maturity || null,
-      b.memo || null, numOrNull(b.sort) ?? 99
-    ).run();
-    const created = res.meta?.last_row_id
-      ? await fetchRowById(db, "assets", res.meta.last_row_id) : null;
-    if (created) await recordRowChange(db, actor, "assets", null, created);
+    const idemKey = idempotencyKeyOf(request, b);
+    const dup = await findIdempotent(db, idemKey);
+    if (dup) {
+      const item = await fetchRowById(db, "assets", Number(dup.entity_id));
+      return json({ ok: true, id: Number(dup.entity_id), item, duplicate: true });
+    }
+    const rowId = await nextRowId(db, "assets");
+    const created = { id: rowId, user_id: USER_ID, name: String(b.name).trim(), kind: b.kind,
+      balance: numOrNull(b.balance) ?? 0, monthly: numOrNull(b.monthly) ?? 0,
+      base_date: b.base_date || kstToday(), maturity: b.maturity || null,
+      memo: b.memo || null, sort: numOrNull(b.sort) ?? 99, version: 1 };
+    await atomicWrite(db, [{
+      sql: `INSERT INTO assets (id, user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      binds: [rowId, USER_ID, created.name, created.kind, created.balance,
+        created.monthly, created.base_date, created.maturity, created.memo, created.sort],
+    }, idempotencyDesc(idemKey, "assets", rowId)],
+    [rowChangeDesc(actor, "assets", null, created)]);
     await recordAssetSnapshot(db);
-    return json({ ok: true, id: res.meta?.last_row_id ?? null, item: created });
+    return json({ ok: true, id: rowId, item: created });
   }
   if (segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
@@ -5205,8 +5395,9 @@ async function handleAssets(request, db, segs, actor) {
     if (request.method === "DELETE") {
       const before = await fetchRowById(db, "assets", id);
       if (!before) return json({ error: "not found" }, 404);
-      await db.prepare("DELETE FROM assets WHERE user_id = ? AND id = ?").bind(USER_ID, id).run();
-      await recordRowChange(db, actor, "assets", before, null);
+      await atomicWrite(db, [{
+        sql: "DELETE FROM assets WHERE user_id = ? AND id = ?", binds: [USER_ID, id],
+      }], [rowChangeDesc(actor, "assets", before, null, null, true)]);
       await recordAssetSnapshot(db);
       return json({ ok: true });
     }
@@ -5228,18 +5419,23 @@ async function handleAssets(request, db, segs, actor) {
         b.memo || null, numOrNull(b.sort) ?? before.sort ?? 99, USER_ID, id,
       ];
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
-      const res = await db.prepare(
-        `UPDATE assets SET name = ?, kind = ?, balance = ?, monthly = ?, base_date = ?,
+      const after = { ...before, name: String(b.name).trim(), kind: b.kind,
+        balance: numOrNull(b.balance) ?? 0, monthly: numOrNull(b.monthly) ?? 0,
+        base_date: b.base_date || before.base_date || kstToday(),
+        maturity: b.maturity || null, memo: b.memo || null,
+        sort: numOrNull(b.sort) ?? before.sort ?? 99,
+        version: (before.version ?? 1) + 1 };
+      const results = await atomicWrite(db, [{
+        sql: `UPDATE assets SET name = ?, kind = ?, balance = ?, monthly = ?, base_date = ?,
            maturity = ?, memo = ?, sort = ?, version = version + 1, updated_at = datetime('now')
-         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`
-      ).bind(...binds).run();
-      if (versionGuardSql(raw) && !(res.meta?.changes > 0)) {
+         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
+        binds,
+      }], [rowChangeDesc(actor, "assets", before, after, null, true)]);
+      if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
       }
-      const after = await fetchRowById(db, "assets", id);
-      await recordRowChange(db, actor, "assets", before, after);
       await recordAssetSnapshot(db);
-      return json({ ok: true, item: after, version: after?.version ?? null });
+      return json({ ok: true, item: after, version: after.version });
     }
   }
   return null;
@@ -5272,7 +5468,7 @@ const SETTING_VALIDATORS = {
   pages_usage: (v) => isPlainObj(v) || "Pages 사용량 값이 올바르지 않습니다.",
   asset_goal_name: (v) => typeof v === "string" && v.length <= 100 || "자산 목표명이 올바르지 않습니다.",
   asset_goal_amount: (v) => numIn(v, 0, 1e14) || "자산 목표액이 올바르지 않습니다.",
-  asset_goal_date: (v) => v === "" || ISO_DATE_RE.test(v || "") || "자산 목표일 형식이 올바르지 않습니다.",
+  asset_goal_date: (v) => v === "" || isValidDateStr(v || "") || "자산 목표일 형식이 올바르지 않습니다.",
   asset_salary: (v) => numIn(v, 0, 1e12) || "월급 값이 올바르지 않습니다.",
   asset_fixed_cost: (v) => numIn(v, 0, 1e12) || "고정비 값이 올바르지 않습니다.",
   asset_isa_sp500_monthly: (v) => numIn(v, 0, 1e12) || "ISA 적립액이 올바르지 않습니다.",
@@ -5319,16 +5515,20 @@ async function handleSettings(request, db, segs, actor) {
       const bad = validateSetting(k, v);
       if (bad) return json({ error: bad.error }, bad.status);
     }
+    const writeDescs = [];
+    const historyDescs = [];
     for (const [k, v] of entries) {
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(USER_ID, k).first();
-      await db.prepare(
-        `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
-         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
-      ).bind(USER_ID, k, JSON.stringify(v)).run();
-      await recordRowChange(db, actor, "settings", before,
-        { key: k, value: JSON.stringify(v) }, k === "layout" ? "배치" : null);
+      writeDescs.push({
+        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
+         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+        binds: [USER_ID, k, JSON.stringify(v)],
+      });
+      historyDescs.push(rowChangeDesc(actor, "settings", before,
+        { key: k, value: JSON.stringify(v) }, k === "layout" ? "배치" : null));
     }
+    await atomicWrite(db, writeDescs, historyDescs);
     return json({ ok: true, keys: entries.map(([k]) => k) });
   }
   if (request.method === "PUT" && segs.length === 2) {
@@ -5340,12 +5540,12 @@ async function handleSettings(request, db, segs, actor) {
     if (bad) return json({ error: bad.error }, bad.status);
     const before = await db.prepare(
       "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(USER_ID, key).first();
-    await db.prepare(
-      `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
-       ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
-    ).bind(USER_ID, key, JSON.stringify(b.value)).run();
-    await recordRowChange(db, actor, "settings", before,
-      { key, value: JSON.stringify(b.value) }, key === "layout" ? "배치" : null);
+    await atomicWrite(db, [{
+      sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+      binds: [USER_ID, key, JSON.stringify(b.value)],
+    }], [rowChangeDesc(actor, "settings", before,
+      { key, value: JSON.stringify(b.value) }, key === "layout" ? "배치" : null)]);
     return json({ ok: true });
   }
   if (request.method === "DELETE" && segs.length === 2) {
@@ -5354,13 +5554,12 @@ async function handleSettings(request, db, segs, actor) {
     if (!SETTING_VALIDATORS[key]) return json({ error: `허용되지 않은 설정 키입니다: ${key}` }, 400);
     const before = await db.prepare(
       "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(USER_ID, key).first();
-    const res = await db.prepare("DELETE FROM settings WHERE user_id = ? AND key = ?")
-      .bind(USER_ID, key).run();
-    if (before) {
-      await recordRowChange(db, actor, "settings", before, null,
-        key === "layout" ? "배치 초기화" : null);
-    }
-    return json({ ok: true, changes: res.meta?.changes ?? null });
+    const results = await atomicWrite(db, [{
+      sql: "DELETE FROM settings WHERE user_id = ? AND key = ?",
+      binds: [USER_ID, key],
+    }], [before ? rowChangeDesc(actor, "settings", before, null,
+        key === "layout" ? "배치 초기화" : null, true) : null]);
+    return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
   return null;
 }
@@ -5518,12 +5717,12 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
-      await db.prepare(
-        `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
-         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
-      ).bind(USER_ID, JSON.stringify(plan)).run();
-      await recordRowChange(db, actor, "settings", before,
-        { key: "workout_plan", value: JSON.stringify(plan) });
+      await atomicWrite(db, [{
+        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
+         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+        binds: [USER_ID, JSON.stringify(plan)],
+      }], [rowChangeDesc(actor, "settings", before,
+        { key: "workout_plan", value: JSON.stringify(plan) })]);
       return json({ ok: true, plan });
     }
     return json({ error: "not found" }, 404);
@@ -5548,7 +5747,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     const setNo = Number(b.set_no);
     const weight = b.weight == null || b.weight === "" ? null : Number(b.weight);
     const reps = b.reps == null || b.reps === "" ? null : Number(b.reps);
-    if (!WORKOUT_DATE_RE.test(date)) throw new HttpError(400, "날짜가 올바르지 않습니다.");
+    if (!isValidDateStr(date)) throw new HttpError(400, "날짜가 올바르지 않습니다.");
     if (!exercise || exercise.length > 80) throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
     if (!Number.isInteger(setNo) || setNo < 1 || setNo > 10) {
       throw new HttpError(400, "세트 번호가 올바르지 않습니다.");
@@ -5565,19 +5764,21 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
     ).bind(USER_ID, date, exercise, setNo).first();
     const now = new Date().toISOString();
-    await db.prepare(
-      `INSERT INTO workout_logs
-         (user_id, date, exercise, set_no, weight, reps, to_failure, done, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const rowId = before?.id ?? await nextRowId(db, "workout_logs");
+    const after = { ...before, id: rowId, user_id: USER_ID, date, exercise,
+      set_no: setNo, weight, reps, to_failure: toFailure, done,
+      created_at: before?.created_at || now, updated_at: now };
+    await atomicWrite(db, [{
+      sql: `INSERT INTO workout_logs
+         (id, user_id, date, exercise, set_no, weight, reps, to_failure, done, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, date, exercise, set_no) DO UPDATE SET
          weight = excluded.weight, reps = excluded.reps,
          to_failure = excluded.to_failure, done = excluded.done,
-         updated_at = excluded.updated_at`
-    ).bind(USER_ID, date, exercise, setNo, weight, reps, toFailure, done, now, now).run();
-    const after = await db.prepare(
-      "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
-    ).bind(USER_ID, date, exercise, setNo).first();
-    await recordRowChange(db, actor, "workout_logs", before, after);
+         updated_at = excluded.updated_at`,
+      binds: [rowId, USER_ID, date, exercise, setNo, weight, reps, toFailure, done,
+        after.created_at, now],
+    }], [rowChangeDesc(actor, "workout_logs", before, after)]);
     return json({ ok: true, item: after });
   }
   return json({ error: "not found" }, 404);
@@ -5660,25 +5861,36 @@ async function handleRegistry(request, env, db, segs, actor) {
     if (!id) return json({ error: "bad id" }, 400);
     const before = await fetchRowById(db, "registry", id);
     if (!before) return json({ error: "not found" }, 404);
-    await db.prepare(
-      "UPDATE registry SET status = 'applied', applied_at = ?, updated_at = ? WHERE user_id = ? AND id = ?"
-    ).bind(now, now, USER_ID, id).run();
-    const after = await fetchRowById(db, "registry", id);
-    await recordRowChange(db, actor, "registry", before, after, "적용 완료");
+    const after = { ...before, status: "applied", applied_at: now, updated_at: now };
+    await atomicWrite(db, [{
+      sql: "UPDATE registry SET status = 'applied', applied_at = ?, updated_at = ? WHERE user_id = ? AND id = ?",
+      binds: [now, now, USER_ID, id],
+    }], [rowChangeDesc(actor, "registry", before, after, "적용 완료", true)]);
     return json({ ok: true, item: after });
   }
   // 나머지 쓰기는 로그인 세션 전용
   if (!session) return json({ error: "unauthorized" }, 401);
 
   if (request.method === "POST" && segs.length === 1) {
-    const fields = registryBody(await parseJsonBody(request));
+    const body = await parseJsonBody(request);
+    const fields = registryBody(body);
+    const idemKey = idempotencyKeyOf(request, body);
+    const dup = await findIdempotent(db, idemKey);
+    if (dup) {
+      const item = await fetchRowById(db, "registry", Number(dup.entity_id));
+      return json({ ok: true, item, duplicate: true });
+    }
     const cols = REGISTRY_FIELDS.filter((f) => f in fields);
-    const res = await db.prepare(
-      `INSERT INTO registry (user_id, ${cols.join(", ")}, status, created_at, updated_at)
-       VALUES (?, ${cols.map(() => "?").join(", ")}, 'pending', ?, ?)`
-    ).bind(USER_ID, ...cols.map((c) => fields[c]), now, now).run();
-    const after = await fetchRowById(db, "registry", res.meta.last_row_id);
-    await recordRowChange(db, actor, "registry", null, after);
+    const rowId = await nextRowId(db, "registry");
+    const after = { id: rowId, user_id: USER_ID, ...Object.fromEntries(
+      REGISTRY_FIELDS.map((f) => [f, fields[f] ?? null])),
+      status: "pending", created_at: now, updated_at: now, applied_at: null };
+    await atomicWrite(db, [{
+      sql: `INSERT INTO registry (id, user_id, ${cols.join(", ")}, status, created_at, updated_at)
+       VALUES (?, ?, ${cols.map(() => "?").join(", ")}, 'pending', ?, ?)`,
+      binds: [rowId, USER_ID, ...cols.map((c) => fields[c]), now, now],
+    }, idempotencyDesc(idemKey, "registry", rowId)],
+    [rowChangeDesc(actor, "registry", null, after)]);
     return json({ ok: true, item: after });
   }
   if (request.method === "PUT" && segs.length === 2) {
@@ -5690,13 +5902,13 @@ async function handleRegistry(request, env, db, segs, actor) {
     const cols = REGISTRY_FIELDS.filter((f) => f in fields);
     if (!cols.length) return json({ error: "수정할 값이 없습니다." }, 400);
     // 수정하면 반영 대기로 전환 (동기화 후 applied)
-    await db.prepare(
-      `UPDATE registry SET ${cols.map((c) => c + " = ?").join(", ")},
+    const after = { ...before, ...fields, status: "pending", applied_at: null, updated_at: now };
+    await atomicWrite(db, [{
+      sql: `UPDATE registry SET ${cols.map((c) => c + " = ?").join(", ")},
          status = 'pending', applied_at = NULL, updated_at = ?
-       WHERE user_id = ? AND id = ?`
-    ).bind(...cols.map((c) => fields[c]), now, USER_ID, id).run();
-    const after = await fetchRowById(db, "registry", id);
-    await recordRowChange(db, actor, "registry", before, after);
+       WHERE user_id = ? AND id = ?`,
+      binds: [...cols.map((c) => fields[c]), now, USER_ID, id],
+    }], [rowChangeDesc(actor, "registry", before, after, null, true)]);
     return json({ ok: true, item: after });
   }
   if (request.method === "DELETE" && segs.length === 2) {
@@ -5704,8 +5916,9 @@ async function handleRegistry(request, env, db, segs, actor) {
     if (!id) return json({ error: "bad id" }, 400);
     const before = await fetchRowById(db, "registry", id);
     if (!before) return json({ error: "not found" }, 404);
-    await db.prepare("DELETE FROM registry WHERE user_id = ? AND id = ?").bind(USER_ID, id).run();
-    await recordRowChange(db, actor, "registry", before, null);
+    await atomicWrite(db, [{
+      sql: "DELETE FROM registry WHERE user_id = ? AND id = ?", binds: [USER_ID, id],
+    }], [rowChangeDesc(actor, "registry", before, null, null, true)]);
     return json({ ok: true });
   }
   return null;
@@ -5739,17 +5952,18 @@ async function handleFileUpload(request, db, actor) {
     return { name, mime, data, size };
   };
   const main = check(body);
+  const idemKey = idempotencyKeyOf(request, body);
+  const dup = await findIdempotent(db, idemKey);
+  if (dup) return json({ ok: true, id: Number(dup.entity_id), duplicate: true });
   // 구 클라이언트가 보내는 original(HEIC 원본)은 저장하지 않고 버린다
-  const insert = async (f) => {
-    const r = await db.prepare(
-      "INSERT INTO files (user_id, name, mime, size, data) VALUES (?, ?, ?, ?, ?)"
-    ).bind(USER_ID, f.name, f.mime, f.size, f.data).run();
-    return r.meta.last_row_id;
-  };
-  const id = await insert(main);
+  const id = await nextRowId(db, "files");
   // 변경 기록에는 데이터(base64)를 남기지 않고 메타만 기록
-  await recordRowChange(db, actor, "files", null,
-    { id, name: main.name, mime: main.mime, size: main.size });
+  await atomicWrite(db, [{
+    sql: "INSERT INTO files (id, user_id, name, mime, size, data) VALUES (?, ?, ?, ?, ?, ?)",
+    binds: [id, USER_ID, main.name, main.mime, main.size, main.data],
+  }, idempotencyDesc(idemKey, "files", id)],
+  [rowChangeDesc(actor, "files", null,
+    { id, name: main.name, mime: main.mime, size: main.size })]);
   return json({ ok: true, id });
 }
 
@@ -5859,6 +6073,71 @@ async function handleBackup(db) {
       "cache-control": "no-store",
     },
   });
+}
+
+// 백업 가져오기 복원 (세션 전용). 백업에 든 테이블만 통째로 교체한다.
+// 전체를 한 batch(트랜잭션)로 실행해 중간 실패 시 기존 데이터가 그대로 남는다.
+// 인증 비밀(passkeys·shortcut_tokens·session_version)은 백업에 없어 건드리지 않는다.
+async function handleBackupImport(request, db) {
+  const raw = await request.text().catch(() => "");
+  if (!raw || raw.length > 64 * 1024 * 1024) {
+    return json({ error: "백업 파일이 비었거나 너무 큽니다." }, 400);
+  }
+  let data;
+  try { data = JSON.parse(raw); } catch {
+    return json({ error: "백업 JSON 형식이 올바르지 않습니다." }, 400);
+  }
+  if (!data || data.app !== "kdj-lighthouse" || !data.tables
+      || typeof data.tables !== "object" || Array.isArray(data.tables)) {
+    return json({ error: "KDJ Lighthouse 백업 파일이 아닙니다." }, 400);
+  }
+  if (data.complete === false) {
+    return json({ error: "불완전한 백업이라 복원할 수 없습니다. 완전한 백업을 다시 받아 주세요." }, 400);
+  }
+  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db),
+    ensureWorkouts(db), ensureVersionColumns(db), ensureBenefitLedger(db),
+    ensureExpenseSource(db), ensureIdempotency(db)]);
+  const descs = [];
+  const counts = {};
+  for (const t of BACKUP_TABLES) {
+    if (t === "users") continue; // 사용자 행은 교체하지 않는다 (세션·FK 유지)
+    const rows = data.tables[t];
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows)) {
+      return json({ error: `백업 테이블 형식이 올바르지 않습니다: ${t}` }, 400);
+    }
+    const cols = (await db.prepare(`PRAGMA table_info(${t})`).all()).results
+      .map((c) => c.name);
+    if (!cols.length) continue;
+    descs.push({ sql: `DELETE FROM ${t}`, binds: [] });
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        return json({ error: `백업 행 형식이 올바르지 않습니다: ${t}` }, 400);
+      }
+      // 세션 버전은 복원하지 않는다 (옛 세션 부활 방지)
+      if (t === "settings" && row.key === "session_version") continue;
+      const useCols = cols.filter((c) => c in row);
+      if (!useCols.length) continue;
+      const binds = useCols.map((c) => {
+        const v = row[c];
+        return v === undefined || typeof v === "object" && v !== null ? null : v;
+      });
+      descs.push({
+        sql: `INSERT INTO ${t} (${useCols.join(", ")}) VALUES (${useCols.map(() => "?").join(", ")})`,
+        binds,
+      });
+      counts[t] = (counts[t] || 0) + 1;
+    }
+  }
+  descs.push(historyInsertDesc({
+    actor: "사용자", entity: "backup", entityId: null,
+    menu: "관리", title: "백업 가져오기", action: "복원",
+    summary: `백업 가져오기 복원 (${Object.entries(counts)
+      .map(([t, n]) => `${t} ${n}건`).join(" · ")})`,
+    before: null, after: null,
+  }));
+  await execBatch(db, descs);
+  return json({ ok: true, counts });
 }
 
 async function handleLogoutAll(env, db) {
@@ -6033,15 +6312,15 @@ async function handleAdminFileDelete(db, id) {
      FROM files WHERE user_id = ? AND id = ?`
   ).bind(USER_ID, id).first();
   if (!before) return json({ error: "not found" }, 404);
-  await db.prepare("DELETE FROM files WHERE user_id = ? AND id = ?")
-    .bind(USER_ID, id).run();
   // 삭제 기록에는 메타데이터만 남긴다 (데이터 보관 시 용량이 줄지 않음, 복원 불가)
-  await recordHistory(db, {
+  await atomicWrite(db, [{
+    sql: "DELETE FROM files WHERE user_id = ? AND id = ?", binds: [USER_ID, id],
+  }], [historyInsertDesc({
     actor: "사용자", entity: "files", entityId: id,
     menu: "관리", title: before.name, action: "삭제",
     summary: `파일 삭제: ${before.name} (DB 점유 ${before.stored_bytes}바이트, 복원 불가)`,
-    before, after: null,
-  });
+    before, after: null, guardChanges: true,
+  })]);
   return json({ ok: true, deleted: before });
 }
 
@@ -6133,6 +6412,10 @@ async function onRequest(context) {
     } else if (root === "admin" && segs[1] === "backup" && request.method === "GET" && segs.length === 2) {
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
       res = await handleBackup(db);
+    } else if (root === "admin" && segs[1] === "backup" && segs[2] === "import"
+        && request.method === "POST" && segs.length === 3) {
+      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      res = await handleBackupImport(request, db);
     } else if (root === "admin" && segs[1] === "logout-all" && request.method === "POST" && segs.length === 2) {
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
       res = await handleLogoutAll(env, db);
@@ -6270,8 +6553,16 @@ function trackedDb(db, usage) {
     // 복원 원자 적용: {sql, binds} 목록을 D1 batch(트랜잭션)로 실행
     async batch(descs) {
       if (typeof db.batch !== "function") {
+        // batch 없는 환경(테스트 에뮬레이터)은 BEGIN/COMMIT으로 원자성을 맞춘다.
+        await db.prepare("BEGIN").run();
         const out = [];
-        for (const d of descs) out.push(await wrapStmt(db.prepare(d.sql)).bind(...d.binds).run());
+        try {
+          for (const d of descs) out.push(await wrapStmt(db.prepare(d.sql)).bind(...d.binds).run());
+          await db.prepare("COMMIT").run();
+        } catch (e) {
+          try { await db.prepare("ROLLBACK").run(); } catch { /* 무시 */ }
+          throw e;
+        }
         return out;
       }
       const stmts = descs.map((d) => db.prepare(d.sql).bind(...d.binds));

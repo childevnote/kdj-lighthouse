@@ -328,3 +328,12 @@ CREATE TABLE IF NOT EXISTS exercise_target_aliases (
   alias TEXT PRIMARY KEY,
   exercise TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  user_id INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, key)
+);
