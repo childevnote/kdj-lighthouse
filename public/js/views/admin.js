@@ -255,11 +255,12 @@ function infraSvgHtml(mobile, statuses = {}) {
       `<circle class="infra-status-dot" cx="${cx}" cy="${cy}" r="8"/></g>`;
     // 글자는 노드 가운데 그대로 두고, 긴 이름 두 개(Google Calendar·kdj-lighthouse repo)만
     // 데스크톱에서 글자 크기를 약간 줄여 상태 점과 겹치지 않게 한다 (압축 변환 금지).
-    const titleStyle = !mobile && (n.id === "gcal" || n.id === "github") ? ' style="font-size:16px"' : "";
+    const titleStyle = (n.id === "gcal" || n.id === "github")
+      ? ` style="font-size:${mobile ? 24 : 16}px"` : "";
     return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기${state === "unknown" ? "" : ", 상태 " + INFRA_STATUS_LABEL[state]}">` +
       `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>` +
-      `<text class="infra-node-title" x="${x + w / 2}" y="${y + h / 2 - 4}" text-anchor="middle"${titleStyle}>${esc(n.title)}</text>` +
-      `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle">${esc(n.sub)}</text>${dot}</g>`;
+      `<text class="infra-node-title" x="${x + w / 2}" y="${y + h / 2 - (mobile ? 10 : 4)}" text-anchor="middle"${titleStyle}>${esc(n.title)}</text>` +
+      `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + (mobile ? 27 : 20)}" text-anchor="middle"${mobile && w < 200 ? ' style="font-size:17px"' : ""}>${esc(n.sub)}</text>${dot}</g>`;
   }).join("");
   return `<svg class="infra-svg${mobile ? " is-mobile" : ""}" viewBox="0 0 ${L.vb[0]} ${L.vb[1]}" role="group" aria-label="인프라 구성도">` +
     `<defs>${markers}</defs>${zones}${edges}${zoneLabels}${nodes}</svg>`;

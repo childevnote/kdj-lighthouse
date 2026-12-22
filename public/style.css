@@ -420,9 +420,14 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-key-auto { background: #9a3412; }
 .infra-key-store { background: var(--ok); }
 .infra-key-ext { background: var(--faint); }
-.infra-svg.is-mobile .infra-zone-label { font-size: 30px; }
-.infra-svg.is-mobile .infra-node-title { font-size: 26px; }
-.infra-svg.is-mobile .infra-node-sub { font-size: 19px; }
+/* 모바일 구성도는 viewBox 720이 화면 너비로 축소돼(≈0.5배) 글자가 작아진다.
+   제목·부제·영역 이름과 선 굵기를 키워 축소 후에도 읽히게 한다 */
+.infra-svg.is-mobile .infra-zone-label { font-size: 34px; }
+.infra-svg.is-mobile .infra-node-title { font-size: 30px; }
+.infra-svg.is-mobile .infra-node-sub { font-size: 22px; }
+.infra-svg.is-mobile .infra-edge { stroke-width: 3; }
+.infra-svg.is-mobile .infra-edge.is-on { stroke-width: 5; }
+.infra-svg.is-mobile .infra-node rect { stroke-width: 2.5; }
 .infra-detail { margin-top: var(--sp-3); overflow-wrap: anywhere; }
 /* 노드 안 우측 상단 헬스 상태 점: 정상·체크 중은 물결 파동 반복(transform·opacity만), 주의·이상은 정적, 확인 불가는 점 없음 */
 .infra-status { pointer-events: none; }
