@@ -597,7 +597,7 @@ export function skeletonHtml(view) {
         <div style="margin-top:20px">${skeletonStats(4, "grid-4")}</div>
         <div class="stack">${skeletonCard(`${skelHead("90px")}<div class="perf-grid">${Array.from({ length: 6 }, () =>
           `<div class="skel-card">${skelLine("45%", 12)}${skelLine("65%", 28, "margin-top:12px")}${skelLine("55%", 12, "margin-top:8px")}<div class="skel skel-bar"></div></div>`).join("")}</div>`)}</div>
-        <div class="grid grid-2 stack">${skelRowsCard(4)}<div>${skelRowsCard(8)}<div class="stack">${skelRowsCard(4)}</div></div></div>`;
+        <div class="grid grid-2 stack admin-quota-grid">${skelRowsCard(4)}<div class="admin-health-col">${skelRowsCard(8)}<div class="stack">${skelRowsCard(4)}</div></div></div>`;
     case "tx":
       // pageHead+탭 → 거래 추이 차트 카드 → 필터 → 표
       return `${skelPageHead(stockTabsHtml("tx"))}
