@@ -251,7 +251,10 @@ function openEventEditor(ev, defaultDate) {
       prev.done = ev.done;
       mutateEventCopies(ev.id, { ...body, done: body.done ? 1 : 0 });
       paintAllEventViews();
-      apiWrite(`/api/events/${ev.id}`, "PUT", body, { silent: true }).catch((e) => {
+      apiWrite(`/api/events/${ev.id}`, "PUT",
+        { ...body, ...(ev.version != null ? { expected_version: ev.version } : {}) }, { silent: true })
+        .then((r) => { if (r?.version != null) mutateEventCopies(ev.id, { version: r.version }); })
+        .catch((e) => {
         mutateEventCopies(ev.id, prev);
         paintAllEventViews();
         showAlert("일정 저장 실패: " + friendlyErrorMessage(e));
@@ -400,7 +403,10 @@ export function initCalendarEvents() {
     const board = document.querySelector("#kb-board");
     if (board && kbEvents) paintKanban(board);
     try {
-      await apiWrite(`/api/events/${id}`, "PATCH", { done }, { silent: true });
+      const r = await apiWrite(`/api/events/${id}`, "PATCH",
+        { done, ...(EVENTS_BY_ID.get(id)?.version != null ? { expected_version: EVENTS_BY_ID.get(id).version } : {}) },
+        { silent: true });
+      if (r?.version != null) mutateEventCopies(id, { version: r.version });
       refreshUpcomingLists(seq).catch(() => {});
     } catch (err) {
       // 저장 실패 시 원래 상태로 롤백
@@ -591,7 +597,10 @@ export function createCalendar(el, { onSelect } = {}) {
             render();
             onSelect?.(state.selected, eventsOn(state.selected));
             try {
-              await apiWrite(`/api/events/${ev.id}`, "PATCH", { date: ev.date, end_date: ev.end_date }, { silent: true });
+              const r = await apiWrite(`/api/events/${ev.id}`, "PATCH",
+                { date: ev.date, end_date: ev.end_date, ...(ev.version != null ? { expected_version: ev.version } : {}) },
+                { silent: true });
+              if (r?.version != null) mutateEventCopies(ev.id, { version: r.version });
               kbEvents = null;
             } catch (err) {
               ev.date = prev.date; ev.end_date = prev.end_date;
@@ -716,7 +725,9 @@ function paintKanban(el) {
           ev.priority = newPri; ev.focus = newFoc;
           paintKanban(el);
           try {
-            await apiWrite(`/api/events/${ev.id}`, "PATCH", { priority: newPri, focus: newFoc }, { silent: true });
+            await apiWrite(`/api/events/${ev.id}`, "PATCH",
+                { priority: newPri, focus: newFoc, ...(ev.version != null ? { expected_version: ev.version } : {}) },
+                { silent: true });
           } catch (err) {
             ev.priority = prev.priority; ev.focus = prev.focus;
             paintKanban(el);

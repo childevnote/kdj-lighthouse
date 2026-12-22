@@ -1,0 +1,59 @@
+# 데이터·운영 규칙
+
+KDJ Lighthouse의 데이터 정본과 쓰기 규칙. 화면 규칙은 `UI_RULES.md`,
+지출·혜택 파서는 `EXPENSE_RULES.md`·`BENEFIT_RULES.md`가 정본이다.
+새 규칙이 정해지면 이 문서에 추가하고, 코드 강제와 테스트를 같은 작업에서 넣는다.
+
+## 설정(settings) 키
+
+- 범용 `PUT /api/settings`, `PUT|DELETE /api/settings/:key`는 허용 목록
+  (`SETTING_VALIDATORS`)에 있는 키만 쓴다. 허용 목록에 없는 키는 400으로 거부한다.
+  새 설정 키를 추가할 때는 허용 목록에 검증 함수와 함께 등록한다.
+- 전용 경로 키는 범용 API로 조회·변경·삭제할 수 없다 (403):
+  `workout_plan`(운동 `/api/workouts/plan`), `weather_places`, `news_stocks`,
+  `session_version`, `assets_seeded`, 백필 완료 플래그(`*_backfilled`).
+  이 키들은 서버 내부 코드와 전용 API만 쓴다.
+- 일괄 PUT은 전부 검증한 뒤에만 쓴다. 하나라도 틀리면 아무것도 반영하지 않는다.
+- 월 예산 정본은 `settings.month_budget` 하나다.
+
+## 동시 수정 잠금 (낙관적 잠금)
+
+- 사용자 편집 대상 행(`notes`·`expenses`·`events`·`assets`·`holdings`)은
+  `version` 열을 갖고, 수정될 때마다 1씩 오른다.
+- 클라이언트는 수정 요청에 `expected_version`(화면을 열 때 본 version)을 보낸다.
+  서버 version과 다르면 409 `version_conflict`로 거부하고, 화면은 롤백 후
+  새로고침을 안내한다. 마지막 쓰기가 조용히 이기는 동작은 금지다.
+- `expected_version`을 보내지 않는 스킬·자동화 쓰기는 허용하되 version은 올린다.
+  자동화가 바꾼 행을 옛 화면에서 저장하면 충돌로 걸린다.
+
+## 부분 수정
+
+- PUT이어도 **생략한 필드는 기존 값을 유지**한다. 값을 비우려면 명시적
+  `null`(또는 빈 문자열)을 보낸다.
+- upsert(보유 종목·거래내역·리포트)도 같다: 생략 필드는 기존 행 값을 유지하고,
+  신규 행에서만 기본값을 쓴다.
+- PATCH는 보낸 필드만 바꾼다 (기존 동작 유지).
+
+## 백업 범위
+
+- 백업(`GET /api/admin/backup`, 세션 전용)은 사용자 데이터 전체와 혜택 원장
+  (`shortcut_benefit_lines`)을 포함한다. 본문에 `schema_version`,
+  `included_tables`, `excluded_tables`(사유 포함), 테이블별 `counts`,
+  실패 시 `complete: false`와 `failed_tables`를 명시한다.
+- 제외: 인증 비밀(`passkeys`·`shortcut_tokens`·`session_version` — 복원 시
+  옛 세션·토큰 부활 방지, 새 기기 재등록·재발급으로 복구),
+  단기 운영 데이터(`auth_attempts`·`req_stats`·`d1_usage`·`api_errors`·
+  `news_items`).
+- 파일 삭제는 복원 불가다 (데이터를 보관하지 않음). 삭제 전 확인창에서 경고한다.
+
+## 명칭
+
+- 관리 화면 명칭은 PC·모바일·페이지 제목 모두 **관리**로 통일한다.
+  모바일 하단 네브 상위 그룹도 "관리"다. "설정"은 루틴 설정·설정 코드처럼
+  개별 설정 항목에만 쓴다.
+
+## 스켈레톤
+
+- 스켈레톤은 메뉴뿐 아니라 **탭·보기 모드별 실제 배치**와 맞춘다:
+  관리 탭(현황/데이터/보안/변경/스킬), 일정 달력/칸반, 운동 피로도 카드 포함.
+  배치를 바꾸면 같은 작업에서 `skeletonHtml`도 고친다.

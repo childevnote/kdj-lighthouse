@@ -10,7 +10,7 @@ const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8"
 const motion = readFileSync(new URL("../public/js/motion.js", import.meta.url), "utf8");
 
 // 그룹핑 정의 (업무일지는 일정 하위, 기록에서 제외)
-check("상위 그룹 5개 라벨", ["홈", "일정", "자산", "기록", "설정"]
+check("상위 그룹 5개 라벨", ["홈", "일정", "자산", "기록", "관리"]
   .every((l) => app.includes(`label: "${l}"`)));
 check("일정 그룹 = 일정+운동+업무일지",
   app.includes('items: ["calendar", "workout", "worklog"]'));
@@ -19,7 +19,7 @@ check("자산 그룹 = 주식+자산+지출",
 check("기록 그룹 = 보고/묵상/CV/메일 (3단 없음)",
   app.includes('"briefing", "qt", "resume", "mail"')
   && !app.includes('id: "devotion"'));
-check("설정 그룹 = 관리", app.includes('items: ["admin"]'));
+check("관리 그룹 = 관리", app.includes('items: ["admin"]'));
 check("주식 하위(리포트·거래내역)는 자산>주식 판정",
   app.includes('STOCK_GROUP.has(view) ? "stocks" : (MENU_ALIAS[view] || view)'));
 check("그룹별 마지막 방문 메뉴 기억", app.includes("mobileLastView"));

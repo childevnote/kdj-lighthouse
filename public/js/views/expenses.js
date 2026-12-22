@@ -391,7 +391,8 @@ function openExpenseEditor(e) {
         const prev = { ...target };
         Object.assign(target, body);
         renderExpenses();
-        apiWrite(`/api/expenses/${e.id}`, "PUT", body, { silent: true }).then(() => {
+        apiWrite(`/api/expenses/${e.id}`, "PUT",
+          { ...body, ...(e.version != null ? { expected_version: e.version } : {}) }, { silent: true }).then(() => {
           invalidateExpenses();
           renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회
         }).catch((err) => {

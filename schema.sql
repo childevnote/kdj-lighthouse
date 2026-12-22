@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS holdings (
   eval_krw REAL,                   -- 평가금액(원) (ts 갱신)
   return_rate REAL,                -- 수익률 (0.1 = 10%)
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  version INTEGER NOT NULL DEFAULT 1, -- 동시 수정 잠금
   UNIQUE (user_id, account, name)
 );
 
@@ -94,6 +95,7 @@ CREATE TABLE IF NOT EXISTS events (
   focus TEXT,                      -- 집중/여유 (NULL=여유)
   done INTEGER NOT NULL DEFAULT 0, -- 완료 여부
   notion_url TEXT,
+  version INTEGER NOT NULL DEFAULT 1, -- 동시 수정 잠금
   UNIQUE (user_id, notion_url)
 );
 CREATE INDEX IF NOT EXISTS idx_events_user_date ON events(user_id, date);
@@ -132,6 +134,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   locked_fields TEXT,              -- 수동 수정 필드 잠금 JSON 배열 (사진/혜택 호출이 덮지 않음)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  version INTEGER NOT NULL DEFAULT 1, -- 동시 수정 잠금
   UNIQUE (user_id, notion_url)
 );
 CREATE INDEX IF NOT EXISTS idx_expenses_user_paid ON expenses(user_id, paid_at);
@@ -147,6 +150,7 @@ CREATE TABLE IF NOT EXISTS notes (
   notion_url TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  version INTEGER NOT NULL DEFAULT 1, -- 동시 수정 잠금
   UNIQUE (user_id, notion_url)
 );
 CREATE INDEX IF NOT EXISTS idx_notes_user_kind ON notes(user_id, kind, date);
@@ -236,7 +240,8 @@ CREATE TABLE IF NOT EXISTS assets (
   memo TEXT,
   sort INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  version INTEGER NOT NULL DEFAULT 1 -- 동시 수정 잠금
 );
 
 CREATE TABLE IF NOT EXISTS asset_snapshots (

@@ -40,7 +40,7 @@ check("pageHead 제목+설명+우측 슬롯", head.includes("page-heading") && h
   && head.includes("업무 기록과 일일 업무일지") && head.includes("page-head-right"));
 for (const [file, title] of [
   ["home.js", "홈"], ["calendar.js", "일정"], ["stocks.js", "주식"],
-  ["assets.js", "자산"], ["expenses.js", "지출"], ["admin.js", "설정"],
+  ["assets.js", "자산"], ["expenses.js", "지출"], ["admin.js", "관리"],
 ]) {
   check(`페이지 제목 ${title}`, read("../public/js/views/" + file).includes(`pageHead("${title}"`));
 }

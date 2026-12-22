@@ -27,7 +27,7 @@ check("모든 객체 사본 갱신 (재렌더 시 되돌아감 방지)",
 check("paintUpcomingLists가 홈·일정 목록 모두 갱신",
   cal.includes('document.querySelector("#home-upcoming")') && cal.includes('document.querySelector("#cal-upcoming")') && cal.includes("function paintUpcomingLists()"));
 check("토글 즉시 반영 (PATCH 전에 동기화+목록+칸반)",
-  cal.indexOf("syncEventDone(id, done);") < cal.indexOf('apiWrite(`/api/events/${id}`, "PATCH", { done }') &&
+  cal.indexOf("syncEventDone(id, done);") < cal.indexOf('apiWrite(`/api/events/${id}`, "PATCH"') &&
   cal.includes("paintUpcomingLists();") && cal.includes("paintKanban(board)"));
 check("저장 실패 시 롤백 + 알림",
   cal.includes("syncEventDone(id, !done);") && cal.includes('showAlert("완료 저장 실패: " + friendlyErrorMessage(err))'));

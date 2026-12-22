@@ -433,6 +433,7 @@ async function renderNoteDetail(kind, el, st, token) {
 
   // ----- 자동 저장 컨트롤러 -----
   let noteId = n?.id || null;
+  let noteVersion = n?.version ?? null; // 동시 수정 잠금
   let dirty = false;
   let saving = null;
   let failed = false;
@@ -488,10 +489,13 @@ async function renderNoteDetail(kind, el, st, token) {
     dirty = false;
     setStatus("저장 중…");
     saving = (noteId
-      ? apiWrite(`/api/notes/${noteId}`, "PUT", payload, { silent: true, keepalive: opts.keepalive })
+      ? apiWrite(`/api/notes/${noteId}`, "PUT",
+          { ...payload, ...(noteVersion != null ? { expected_version: noteVersion } : {}) },
+          { silent: true, keepalive: opts.keepalive })
       : apiWrite("/api/notes", "POST", payload, { silent: true, keepalive: opts.keepalive })
     ).then((r) => {
       failed = false;
+      if (r?.version != null) noteVersion = r.version;
       if (!noteId && r?.id) {
         noteId = r.id;
         st.selectedId = r.id;

@@ -447,7 +447,8 @@ export async function renderAssets() {
           const prev = { ...a };
           Object.assign(a, body, { est_balance: body.balance });
           paint();
-          apiWrite(`/api/assets/${a.id}`, "PUT", body, { silent: true }).then(() => renderAssets())
+          apiWrite(`/api/assets/${a.id}`, "PUT",
+            { ...body, ...(a.version != null ? { expected_version: a.version } : {}) }, { silent: true }).then(() => renderAssets())
             .catch((e) => {
               Object.assign(a, prev);
               paint();

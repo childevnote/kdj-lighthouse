@@ -890,13 +890,13 @@ const NOTE_KIND_LABELS = {
 
 // 복원 시 INSERT OR REPLACE에 쓸 컬럼 화이트리스트 (스냅샷 키 주입 방지)
 const ENTITY_COLUMNS = {
-  notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "created_at", "updated_at"],
+  notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "created_at", "updated_at", "version"],
   expenses: ["id", "user_id", "name", "paid_at", "amount", "actual", "card_discount", "prime",
     "total_spend_cum", "total_actual_cum", "month_perf_cum", "month_benefit_cum",
-    "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "locked_fields", "created_at", "updated_at"],
-  events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url"],
+    "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "locked_fields", "created_at", "updated_at", "version"],
+  events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url", "version"],
   holdings: ["id", "user_id", "name", "ticker", "market", "account", "qty", "avg_price",
-    "currency", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate", "updated_at"],
+    "currency", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate", "updated_at", "version"],
   reports: ["id", "user_id", "date", "kind", "total_eval_krw", "principal_krw", "return_rate",
     "fx_rate", "fx_pnl_krw", "body", "created_at"],
   transactions: ["id", "user_id", "date", "section", "type", "name", "code", "fx", "qty",
@@ -904,7 +904,7 @@ const ENTITY_COLUMNS = {
     "amount_usd", "settle_usd", "price_usd", "fee_usd", "tax_usd",
     "balance_qty", "balance_krw", "balance_usd", "row_hash"],
   assets: ["id", "user_id", "name", "kind", "balance", "monthly", "base_date",
-    "maturity", "memo", "sort", "created_at", "updated_at"],
+    "maturity", "memo", "sort", "created_at", "updated_at", "version"],
   workout_logs: ["id", "user_id", "date", "exercise", "set_no", "weight", "reps",
     "to_failure", "done", "created_at", "updated_at"],
   registry: ["id", "user_id", "menu", "name", "data_desc", "add_method", "skill",
@@ -923,7 +923,7 @@ const ENTITY_META = {
     title: (r) => (r ? `${r.date} ${r.type}${r.name ? " " + r.name : ""}` : null),
   },
   settings: {
-    menu: (r) => (r?.key === "layout" ? "카드 배치" : "설정"),
+    menu: (r) => (r?.key === "layout" ? "카드 배치" : "관리"),
     title: (r) => ({
       layout: "카드 배치", theme: "테마", fx_card_mode: "환율 카드 표시", month_budget: "월 예산",
       asset_goal_amount: "자산 목표액", asset_goal_date: "자산 목표일",
@@ -957,6 +957,7 @@ function changedFields(before, after) {
   if (!before || !after) return [];
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   keys.delete("updated_at");
+  keys.delete("version");
   return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
 }
 
@@ -1029,6 +1030,40 @@ async function recordRowChange(db, actor, entity, before, after, actionOverride 
 async function fetchRowById(db, table, id) {
   return db.prepare(`SELECT * FROM ${table} WHERE user_id = ? AND id = ?`).bind(USER_ID, id).first();
 }
+
+// 동시 수정 잠금(낙관적 잠금): 사용자 편집 대상 행은 version을 갖고,
+// 클라이언트가 expected_version을 보내면 일치할 때만 수정된다 (불일치 409).
+// expected_version을 보내지 않는 스킬·자동화 쓰기는 기존처럼 허용하되 version은 올린다.
+const VERSIONED_TABLES = ["notes", "expenses", "events", "assets", "holdings"];
+const versionReadyByDb = new WeakMap();
+function ensureVersionColumns(db) {
+  const cacheKey = db.__historyKey || db;
+  let ready = versionReadyByDb.get(cacheKey);
+  if (!ready) {
+    ready = (async () => {
+      for (const t of VERSIONED_TABLES) {
+        const cols = (await db.prepare(`PRAGMA table_info(${t})`).all()).results;
+        if (cols.length && !cols.some((c) => c.name === "version")) {
+          await db.prepare(`ALTER TABLE ${t} ADD COLUMN version INTEGER NOT NULL DEFAULT 1`).run();
+        }
+      }
+    })().catch((e) => { versionReadyByDb.delete(cacheKey); throw e; });
+    versionReadyByDb.set(cacheKey, ready);
+  }
+  return ready;
+}
+function versionConflict(before, b) {
+  if (!before || b == null || !("expected_version" in b) || b.expected_version == null) return null;
+  const expected = Number(b.expected_version);
+  if (!Number.isInteger(expected) || expected < 1) return "expected_version 값이 올바르지 않습니다.";
+  if (expected !== Number(before.version ?? 1)) {
+    return "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.";
+  }
+  return null;
+}
+const versionGuardSql = (b) =>
+  b != null && "expected_version" in b && b.expected_version != null
+    ? " AND version = ?" : "";
 
 // 복원 등 다중 문장을 원자적으로 실행. D1 batch(트랜잭션) 우선,
 // batch 없는 환경(테스트 에뮬레이터)은 BEGIN/COMMIT으로 대체.
@@ -2344,6 +2379,7 @@ async function getNews(tab, { ctx = null, origin = "https://kdj-lighthouse.pages
 // ---- Portfolio / Transactions / Reports ----
 
 async function handleHoldings(request, env, db, segs, actor) {
+  await ensureVersionColumns(db);
   if (request.method === "GET" && segs.length === 1) {
     const rows = (await db.prepare(
       "SELECT * FROM holdings WHERE user_id = ? ORDER BY eval_krw DESC"
@@ -2381,12 +2417,22 @@ async function handleHoldings(request, env, db, segs, actor) {
          ticker=excluded.ticker, market=excluded.market, qty=excluded.qty,
          avg_price=excluded.avg_price, currency=excluded.currency,
          purchase_fx=excluded.purchase_fx, target_weight=excluded.target_weight,
-         updated_at=datetime('now')`
+         current_price=excluded.current_price, eval_krw=excluded.eval_krw,
+         return_rate=excluded.return_rate,
+         version=holdings.version + 1, updated_at=datetime('now')`
     ).bind(
-      USER_ID, String(b.name).trim(), b.ticker || null, b.market || null, String(b.account).trim(),
-      numOrNull(b.qty) ?? 0, numOrNull(b.avg_price), b.currency || "KRW",
-      numOrNull(b.purchase_fx), numOrNull(b.target_weight),
-      numOrNull(b.current_price), numOrNull(b.eval_krw), numOrNull(b.return_rate)
+      USER_ID, String(b.name).trim(),
+      "ticker" in b ? (b.ticker || null) : (before?.ticker ?? null),
+      "market" in b ? (b.market || null) : (before?.market ?? null),
+      String(b.account).trim(),
+      "qty" in b ? (numOrNull(b.qty) ?? 0) : (before?.qty ?? 0),
+      "avg_price" in b ? numOrNull(b.avg_price) : (before?.avg_price ?? null),
+      "currency" in b ? (b.currency || "KRW") : (before?.currency || "KRW"),
+      "purchase_fx" in b ? numOrNull(b.purchase_fx) : (before?.purchase_fx ?? null),
+      "target_weight" in b ? numOrNull(b.target_weight) : (before?.target_weight ?? null),
+      "current_price" in b ? numOrNull(b.current_price) : (before?.current_price ?? null),
+      "eval_krw" in b ? numOrNull(b.eval_krw) : (before?.eval_krw ?? null),
+      "return_rate" in b ? numOrNull(b.return_rate) : (before?.return_rate ?? null)
     ).run();
     const after = await db.prepare(
       "SELECT * FROM holdings WHERE user_id = ? AND account = ? AND name = ?")
@@ -2426,13 +2472,21 @@ async function handleHoldings(request, env, db, segs, actor) {
       binds.push(numOrNull(b[f]));
     }
     if (!sets.length) return json({ error: "no fields" }, 400);
-    sets.push("updated_at = datetime('now')");
-    binds.push(USER_ID, id);
     const before = await fetchRowById(db, "holdings", id);
-    const res = await db.prepare(`UPDATE holdings SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`)
+    if (!before) return json({ error: "not found" }, 404);
+    const conflict = versionConflict(before, b);
+    if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+    sets.push("version = version + 1", "updated_at = datetime('now')");
+    binds.push(USER_ID, id);
+    if (versionGuardSql(b)) binds.push(Number(b.expected_version));
+    const res = await db.prepare(`UPDATE holdings SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`)
       .bind(...binds).run();
-    if (before) await recordRowChange(db, actor, "holdings", before, await fetchRowById(db, "holdings", id));
-    return json({ ok: true, changes: res.meta?.changes ?? null });
+    if (versionGuardSql(b) && !(res.meta?.changes > 0)) {
+      return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+    }
+    const after = await fetchRowById(db, "holdings", id);
+    await recordRowChange(db, actor, "holdings", before, after);
+    return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null });
   }
   return null;
 }
@@ -2458,9 +2512,11 @@ async function handleTransactions(request, db, url, segs, actor) {
     const cols = ["date", "section", "type", "name", "code", ...TX_NUM_FIELDS, "row_hash"];
     const vals = {
       date: b.date, section: String(b.section), type: String(b.type),
-      name: b.name || null, code: b.code || null, row_hash: String(b.row_hash),
+      name: "name" in b ? (b.name || null) : (before?.name ?? null),
+      code: "code" in b ? (b.code || null) : (before?.code ?? null),
+      row_hash: String(b.row_hash),
     };
-    for (const f of TX_NUM_FIELDS) vals[f] = numOrNull(b[f]);
+    for (const f of TX_NUM_FIELDS) vals[f] = f in b ? numOrNull(b[f]) : (before?.[f] ?? null);
     await db.prepare(
       `INSERT INTO transactions (user_id, ${cols.join(", ")})
        VALUES (?, ${cols.map(() => "?").join(", ")})
@@ -2646,8 +2702,12 @@ async function handleReports(request, env, db, url, segs, actor) {
          fx_pnl_krw=excluded.fx_pnl_krw, body=excluded.body`
     ).bind(
       USER_ID, b.date, b.kind,
-      numOrNull(b.total_eval_krw), numOrNull(b.principal_krw), numOrNull(b.return_rate),
-      numOrNull(b.fx_rate), numOrNull(b.fx_pnl_krw), b.body ?? null
+      "total_eval_krw" in b ? numOrNull(b.total_eval_krw) : (before?.total_eval_krw ?? null),
+      "principal_krw" in b ? numOrNull(b.principal_krw) : (before?.principal_krw ?? null),
+      "return_rate" in b ? numOrNull(b.return_rate) : (before?.return_rate ?? null),
+      "fx_rate" in b ? numOrNull(b.fx_rate) : (before?.fx_rate ?? null),
+      "fx_pnl_krw" in b ? numOrNull(b.fx_pnl_krw) : (before?.fx_pnl_krw ?? null),
+      "body" in b ? (b.body ?? null) : (before?.body ?? null)
     ).run();
     const after = await db.prepare(
       "SELECT * FROM reports WHERE user_id = ? AND date = ? AND kind = ?")
@@ -2670,12 +2730,13 @@ async function handleReports(request, env, db, url, segs, actor) {
 // ---- Events ----
 
 async function handleEvents(request, db, url, segs, actor) {
+  await ensureVersionColumns(db);
   if (request.method === "GET" && segs.length === 1) {
     const from = url.searchParams.get("from");
     const to = url.searchParams.get("to");
     const eq = (url.searchParams.get("q") || "").trim();
     const pg = pageParams(url, eq ? 100 : 1000, 2000);
-    let sql = "SELECT id, title, date, end_date, category, priority, focus, done, notion_url FROM events WHERE user_id = ?";
+    let sql = "SELECT id, title, date, end_date, category, priority, focus, done, notion_url, version FROM events WHERE user_id = ?";
     const binds = [USER_ID];
     if (to) { sql += " AND substr(date, 1, 10) <= ?"; binds.push(to); }
     if (from) { sql += " AND substr(COALESCE(end_date, date), 1, 10) >= ?"; binds.push(from); }
@@ -2766,26 +2827,54 @@ async function handleEvents(request, db, url, segs, actor) {
           return json({ error: "종료일이 시작일보다 빠릅니다." }, 400);
         }
       }
-      binds.push(USER_ID, id);
       const before = await fetchRowById(db, "events", id);
-      const res = await db.prepare(`UPDATE events SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`)
+      if (!before) return json({ error: "not found" }, 404);
+      const conflict = versionConflict(before, b);
+      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      sets.push("version = version + 1");
+      binds.push(USER_ID, id);
+      if (versionGuardSql(b)) binds.push(Number(b.expected_version));
+      const res = await db.prepare(`UPDATE events SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`)
         .bind(...binds).run();
-      if (before) await recordRowChange(db, actor, "events", before, await fetchRowById(db, "events", id));
-      return json({ ok: true, changes: res.meta?.changes ?? null });
+      if (versionGuardSql(b) && !(res.meta?.changes > 0)) {
+        return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
+      const after = await fetchRowById(db, "events", id);
+      await recordRowChange(db, actor, "events", before, after);
+      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
     }
     if (request.method === "PUT") {
-      const b = await parseJsonBody(request);
+      const raw = await parseJsonBody(request);
+      const before = await fetchRowById(db, "events", id);
+      if (!before) return json({ error: "not found" }, 404);
+      const conflict = versionConflict(before, raw);
+      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      // PUT이어도 생략한 필드는 기존 값을 유지한다 (명시적 null만 비운다)
+      const b = {
+        title: "title" in raw ? raw.title : before.title,
+        date: "date" in raw ? raw.date : before.date,
+        end_date: "end_date" in raw ? raw.end_date : before.end_date,
+        category: "category" in raw ? raw.category : before.category,
+        priority: "priority" in raw ? raw.priority : before.priority,
+        focus: "focus" in raw ? raw.focus : before.focus,
+        done: "done" in raw ? raw.done : !!before.done,
+      };
       const bad = validateEvent(b) || validatePriorityFocus(b);
       if (bad) return json({ error: bad }, 400);
-      const before = await fetchRowById(db, "events", id);
+      const binds = [
+        String(b.title).trim(), b.date, b.end_date || null, b.category || null,
+        b.priority || null, b.focus || null, b.done ? 1 : 0, USER_ID, id,
+      ];
+      if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
       const res = await db.prepare(
-        "UPDATE events SET title = ?, date = ?, end_date = ?, category = ?, priority = ?, focus = ?, done = ? WHERE user_id = ? AND id = ?"
-      ).bind(
-        b.title.trim(), b.date, b.end_date || null, b.category || null,
-        b.priority || null, b.focus || null, b.done ? 1 : 0, USER_ID, id
-      ).run();
-      if (before) await recordRowChange(db, actor, "events", before, await fetchRowById(db, "events", id));
-      return json({ ok: true, changes: res.meta?.changes ?? null });
+        `UPDATE events SET title = ?, date = ?, end_date = ?, category = ?, priority = ?, focus = ?, done = ?, version = version + 1 WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`
+      ).bind(...binds).run();
+      if (versionGuardSql(raw) && !(res.meta?.changes > 0)) {
+        return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
+      const after = await fetchRowById(db, "events", id);
+      await recordRowChange(db, actor, "events", before, after);
+      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
     }
   }
   return null;
@@ -4400,6 +4489,7 @@ async function handleAdminShortcutToken(request, env, db) {
 }
 
 async function handleExpenses(request, db, url, segs, actor) {
+  await ensureVersionColumns(db);
   await ensureExpenseSource(db);
   if (request.method === "GET" && segs.length === 1) {
     const pg = pageParams(url, 5000, 5000);
@@ -4496,18 +4586,34 @@ async function handleExpenses(request, db, url, segs, actor) {
         sets.push("name_aliases = ?");
         binds.push(withNameAlias(before, before.name, String(b.name || "").trim()));
       }
-      sets.push("updated_at = datetime('now')");
+      if (!before) return json({ error: "not found" }, 404);
+      const conflict = versionConflict(before, b);
+      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      sets.push("version = version + 1", "updated_at = datetime('now')");
       binds.push(USER_ID, id);
-      const res = await db.prepare(`UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`)
+      if (versionGuardSql(b)) binds.push(Number(b.expected_version));
+      const res = await db.prepare(`UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?${versionGuardSql(b)}`)
         .bind(...binds).run();
-      if (before) await recordRowChange(db, actor, "expenses", before, await fetchRowById(db, "expenses", id));
-      return json({ ok: true, changes: res.meta?.changes ?? null });
+      if (versionGuardSql(b) && !(res.meta?.changes > 0)) {
+        return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
+      const after = await fetchRowById(db, "expenses", id);
+      await recordRowChange(db, actor, "expenses", before, after);
+      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
     }
     if (request.method === "PUT") {
-      const b = await parseJsonBody(request);
+      const raw = await parseJsonBody(request);
+      const before = await fetchRowById(db, "expenses", id);
+      if (!before) return json({ error: "not found" }, 404);
+      const conflict = versionConflict(before, raw);
+      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      // 생략 필드는 유지, 명시적 null/빈 값만 비운다
+      const b = {};
+      for (const f of ["name", "paid_at", "amount", "actual", "card_discount", "prime", "category", "method", "io"]) {
+        b[f] = f in raw ? raw[f] : before[f];
+      }
       const bad = validateExpense(b);
       if (bad) return json({ error: bad }, 400);
-      const before = await fetchRowById(db, "expenses", id);
       const lockName = actor === "사용자" && before && b.name.trim() !== before.name;
       // 사용자가 직접 바꾼 필드는 전부 잠근다 (PUT은 전체 필드를 보내므로
       // 실제로 값이 달라진 필드만 잠금 대상).
@@ -4520,23 +4626,29 @@ async function handleExpenses(request, db, url, segs, actor) {
       const changedFields = actor === "사용자" && before
         ? EXPENSE_LOCKABLE_FIELDS.filter((f) => !expenseFieldEq(f, before[f], putVals[f]))
         : [];
+      const binds = [
+        b.name.trim(), b.paid_at || null, numOrNull(b.amount), numOrNull(b.actual),
+        numOrNull(b.card_discount), numOrNull(b.prime), b.category || null,
+        b.method || null, b.io || "지출", b.paid_at ? String(b.paid_at).slice(0, 7) : null,
+        ...(lockName ? [withNameAlias(before, before.name, b.name.trim())] : []),
+        ...(changedFields.length ? [withLockedFields(before, changedFields)] : []),
+        USER_ID, id,
+        ...(versionGuardSql(raw) ? [Number(raw.expected_version)] : []),
+      ];
       const res = await db.prepare(
         `UPDATE expenses SET name = ?, paid_at = ?, amount = ?, actual = ?,
           card_discount = ?, prime = ?, category = ?, method = ?, io = ?, month = ?,
           ${lockName ? "name_locked = 1, name_aliases = ?," : ""}
           ${changedFields.length ? "locked_fields = ?," : ""}
-          updated_at = datetime('now')
-         WHERE user_id = ? AND id = ?`
-      ).bind(
-        b.name.trim(), b.paid_at || null, numOrNull(b.amount), numOrNull(b.actual),
-        numOrNull(b.card_discount), numOrNull(b.prime), b.category || null,
-        b.method || null, b.io || "지출", b.paid_at ? b.paid_at.slice(0, 7) : null,
-        ...(lockName ? [withNameAlias(before, before.name, b.name.trim())] : []),
-        ...(changedFields.length ? [withLockedFields(before, changedFields)] : []),
-        USER_ID, id
-      ).run();
-      if (before) await recordRowChange(db, actor, "expenses", before, await fetchRowById(db, "expenses", id));
-      return json({ ok: true, changes: res.meta?.changes ?? null });
+          version = version + 1, updated_at = datetime('now')
+         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`
+      ).bind(...binds).run();
+      if (versionGuardSql(raw) && !(res.meta?.changes > 0)) {
+        return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
+      const after = await fetchRowById(db, "expenses", id);
+      await recordRowChange(db, actor, "expenses", before, after);
+      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
     }
   }
   return null;
@@ -4545,11 +4657,12 @@ async function handleExpenses(request, db, url, segs, actor) {
 // ---- Notes & Search ----
 
 async function handleNotes(request, db, url, segs, actor) {
+  await ensureVersionColumns(db);
   if (request.method === "GET" && segs.length === 1) {
     const kind = url.searchParams.get("kind");
     if (!NOTE_KINDS.has(kind)) return json({ error: "문서 종류(kind)가 필요합니다." }, 400);
     const nq = (url.searchParams.get("q") || "").trim();
-    let sql = `SELECT id, kind, title, date, meta, notion_url, created_at, updated_at,
+    let sql = `SELECT id, kind, title, date, meta, notion_url, created_at, updated_at, version,
                       length(COALESCE(body, '')) AS body_len
                       ${nq ? ", " + snippetSql("body") + " AS snippet" : ""}
                FROM notes WHERE user_id = ? AND kind = ?`;
@@ -4657,7 +4770,7 @@ async function handleNotes(request, db, url, segs, actor) {
     const created = res.meta?.last_row_id
       ? await fetchRowById(db, "notes", res.meta.last_row_id) : null;
     if (created) await recordRowChange(db, actor, "notes", null, created);
-    return json({ ok: true, id: res.meta?.last_row_id ?? null });
+    return json({ ok: true, id: res.meta?.last_row_id ?? null, version: created?.version ?? 1 });
   }
   if (segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
@@ -4670,20 +4783,37 @@ async function handleNotes(request, db, url, segs, actor) {
       return json({ ok: true, changes: res.meta?.changes ?? null });
     }
     if (request.method === "PUT") {
-      const b = await parseJsonBody(request);
+      const raw = await parseJsonBody(request);
+      const before = await fetchRowById(db, "notes", id);
+      if (!before) return json({ error: "not found" }, 404);
+      const conflict = versionConflict(before, raw);
+      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      // 생략 필드는 유지한다. meta는 객체면 교체, 문자열이면 그대로, 명시적 null이면 비운다.
+      let beforeMeta = null;
+      try { beforeMeta = before.meta ? JSON.parse(before.meta) : null; } catch { beforeMeta = before.meta; }
+      const b = {
+        title: "title" in raw ? raw.title : before.title,
+        date: "date" in raw ? raw.date : before.date,
+        meta: "meta" in raw ? raw.meta : beforeMeta,
+        body: "body" in raw ? raw.body : before.body,
+      };
       const bad = validateNote(b, true);
       if (bad) return json({ error: bad }, 400);
-      const before = await fetchRowById(db, "notes", id);
+      const metaVal = b.meta == null ? null
+        : typeof b.meta === "string" ? b.meta : JSON.stringify(b.meta);
+      const binds = [String(b.title).trim(), b.date || null, metaVal, b.body ?? null, USER_ID, id];
+      if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
       const res = await db.prepare(
         `UPDATE notes SET title = ?, date = ?, meta = ?, body = ?,
-          updated_at = datetime('now')
-         WHERE user_id = ? AND id = ?`
-      ).bind(
-        b.title.trim(), b.date || null, b.meta ? JSON.stringify(b.meta) : null,
-        b.body ?? "", USER_ID, id
-      ).run();
-      if (before) await recordRowChange(db, actor, "notes", before, await fetchRowById(db, "notes", id));
-      return json({ ok: true, changes: res.meta?.changes ?? null });
+          version = version + 1, updated_at = datetime('now')
+         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`
+      ).bind(...binds).run();
+      if (versionGuardSql(raw) && !(res.meta?.changes > 0)) {
+        return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
+      const after = await fetchRowById(db, "notes", id);
+      await recordRowChange(db, actor, "notes", before, after);
+      return json({ ok: true, changes: res.meta?.changes ?? null, version: after?.version ?? null, item: after });
     }
   }
   return null;
@@ -5031,6 +5161,7 @@ async function handleAssets(request, db, segs, actor) {
   // ensure(테이블 생성·레지스트리 등록) 실패가 조회까지 막지 않게 한다.
   // 운영 DB에는 테이블이 이미 있어 DDL 일시 오류 시에도 조회는 가능하다.
   try {
+    await ensureVersionColumns(db);
     await ensureAssets(db);
   } catch (e) {
     console.error("[assets] ensure failed", e);
@@ -5080,24 +5211,35 @@ async function handleAssets(request, db, segs, actor) {
       return json({ ok: true });
     }
     if (request.method === "PUT") {
-      const b = await parseJsonBody(request);
-      const bad = validateAsset(b);
-      if (bad) return json({ error: bad }, 400);
+      const raw = await parseJsonBody(request);
       const before = await fetchRowById(db, "assets", id);
       if (!before) return json({ error: "not found" }, 404);
-      await db.prepare(
-        `UPDATE assets SET name = ?, kind = ?, balance = ?, monthly = ?, base_date = ?,
-           maturity = ?, memo = ?, sort = ?, updated_at = datetime('now')
-         WHERE user_id = ? AND id = ?`
-      ).bind(
+      const conflict = versionConflict(before, raw);
+      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      const b = {};
+      for (const f of ["name", "kind", "balance", "monthly", "base_date", "maturity", "memo", "sort"]) {
+        b[f] = f in raw ? raw[f] : before[f];
+      }
+      const bad = validateAsset(b);
+      if (bad) return json({ error: bad }, 400);
+      const binds = [
         String(b.name).trim(), b.kind, numOrNull(b.balance) ?? 0, numOrNull(b.monthly) ?? 0,
         b.base_date || before.base_date || kstToday(), b.maturity || null,
-        b.memo || null, numOrNull(b.sort) ?? before.sort ?? 99, USER_ID, id
-      ).run();
+        b.memo || null, numOrNull(b.sort) ?? before.sort ?? 99, USER_ID, id,
+      ];
+      if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
+      const res = await db.prepare(
+        `UPDATE assets SET name = ?, kind = ?, balance = ?, monthly = ?, base_date = ?,
+           maturity = ?, memo = ?, sort = ?, version = version + 1, updated_at = datetime('now')
+         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`
+      ).bind(...binds).run();
+      if (versionGuardSql(raw) && !(res.meta?.changes > 0)) {
+        return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
       const after = await fetchRowById(db, "assets", id);
       await recordRowChange(db, actor, "assets", before, after);
       await recordAssetSnapshot(db);
-      return json({ ok: true, item: after });
+      return json({ ok: true, item: after, version: after?.version ?? null });
     }
   }
   return null;
@@ -5105,35 +5247,77 @@ async function handleAssets(request, db, segs, actor) {
 
 // ---- Settings ----
 
+// 설정 키 정본 목록 (RULES.md). 범용 settings API는 아래 키만 쓴다.
+// 전용 API·서버 내부 키는 범용 API로 조회·변경·삭제할 수 없다 (우회 차단).
+const PROTECTED_SETTING_KEYS = new Set([
+  "session_version", "assets_seeded", "workout_plan", "weather_places", "news_stocks",
+  "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled",
+]);
+const isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
+const numIn = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
+const SETTING_VALIDATORS = {
+  theme: (v) => ["system", "light", "dark"].includes(v) || "테마 값이 올바르지 않습니다.",
+  layout: (v) => isPlainObj(v) || "카드 배치 값이 올바르지 않습니다.",
+  fx_card_mode: (v) => ["current", "avg"].includes(v) || "환율 카드 표시 값이 올바르지 않습니다.",
+  fx_callout: (v) => isPlainObj(v) || "환율 안내 값이 올바르지 않습니다.",
+  cal_view: (v) => ["calendar", "kanban"].includes(v) || "일정 보기 값이 올바르지 않습니다.",
+  month_budget: (v) => numIn(v, 0, 1e12) || "월 예산은 0 이상 숫자여야 합니다.",
+  sync_blocks: (v) => isPlainObj(v) && Object.values(v).every((x) => typeof x === "string")
+    || "동기화 블록 값이 올바르지 않습니다.",
+  target_weights: (v) => isPlainObj(v) && Object.keys(v).length > 0
+    && Object.values(v).every((x) => numIn(x, 0, 1))
+    || "목표비중은 종목명→0~1 숫자 객체여야 합니다.",
+  ts_notes: (v) => isPlainObj(v) && Object.values(v).every((x) => typeof x === "string")
+    || "최근조언 값이 올바르지 않습니다.",
+  pages_usage: (v) => isPlainObj(v) || "Pages 사용량 값이 올바르지 않습니다.",
+  asset_goal_name: (v) => typeof v === "string" && v.length <= 100 || "자산 목표명이 올바르지 않습니다.",
+  asset_goal_amount: (v) => numIn(v, 0, 1e14) || "자산 목표액이 올바르지 않습니다.",
+  asset_goal_date: (v) => v === "" || ISO_DATE_RE.test(v || "") || "자산 목표일 형식이 올바르지 않습니다.",
+  asset_salary: (v) => numIn(v, 0, 1e12) || "월급 값이 올바르지 않습니다.",
+  asset_fixed_cost: (v) => numIn(v, 0, 1e12) || "고정비 값이 올바르지 않습니다.",
+  asset_isa_sp500_monthly: (v) => numIn(v, 0, 1e12) || "ISA 적립액이 올바르지 않습니다.",
+  asset_isa_world_monthly: (v) => numIn(v, 0, 1e12) || "ISA 적립액이 올바르지 않습니다.",
+  asset_sim_months: (v) => Number.isInteger(Number(v)) && numIn(v, 1, 600) || "시뮬레이션 개월이 올바르지 않습니다.",
+  asset_sim_stock_return: (v) => numIn(v, -1, 2) || "주식 연수익률이 올바르지 않습니다.",
+  asset_future_maturity_amount: (v) => numIn(v, 0, 1e14) || "만기 수령액이 올바르지 않습니다.",
+  asset_free_rate_after_tax: (v) => numIn(v, -1, 2) || "금리 값이 올바르지 않습니다.",
+  asset_cheongyak_rate: (v) => numIn(v, -1, 2) || "금리 값이 올바르지 않습니다.",
+  asset_prescriptions: (v) => isPlainObj(v) || "처방 메모 값이 올바르지 않습니다.",
+  asset_checklist: (v) => Array.isArray(v) && v.length <= 200 || "체크리스트 값이 올바르지 않습니다.",
+};
+function validateSetting(key, value) {
+  if (PROTECTED_SETTING_KEYS.has(key)) return { status: 403, error: "전용 경로로만 변경할 수 있는 설정입니다." };
+  const fn = SETTING_VALIDATORS[key];
+  if (!fn) return { status: 400, error: `허용되지 않은 설정 키입니다: ${key}` };
+  const r = fn(value);
+  return r === true ? null : { status: 400, error: String(r) };
+}
+
 async function handleSettings(request, db, segs, actor) {
-  // 내부 전용 키는 범용 settings API로 조회·변경·삭제 불가
-  // (session_version 삭제 시 옛 세션 부활, assets_seeded 삭제 시 시드 중복)
-  const INTERNAL_SETTING_KEYS = new Set(["session_version", "assets_seeded"]);
-  if (segs[1] && INTERNAL_SETTING_KEYS.has(segs[1])) return json({ error: "forbidden" }, 403);
-  if (request.method === "PUT" && segs.length === 1) {
-    const peek = await request.clone().json().catch(() => null);
-    if (peek && Object.keys(peek).some((k) => INTERNAL_SETTING_KEYS.has(k))) {
-      return json({ error: "forbidden" }, 403);
-    }
+  if (segs[1] && PROTECTED_SETTING_KEYS.has(segs[1])) {
+    return json({ error: "전용 경로로만 변경할 수 있는 설정입니다." }, 403);
   }
   if (request.method === "GET" && segs.length === 1) {
     const rows = (await db.prepare("SELECT key, value FROM settings WHERE user_id = ?")
       .bind(USER_ID).all()).results;
     const settings = {};
     for (const r of rows) {
-      if (INTERNAL_SETTING_KEYS.has(r.key)) continue;
+      if (PROTECTED_SETTING_KEYS.has(r.key)) continue;
       try { settings[r.key] = JSON.parse(r.value); } catch { settings[r.key] = r.value; }
     }
     return json({ settings });
   }
   if (request.method === "PUT" && segs.length === 1) {
     const b = await parseJsonBody(request);
+    if (!isPlainObj(b) || !Object.keys(b).length) {
+      return json({ error: "설정 객체가 필요합니다." }, 400);
+    }
     const entries = Object.entries(b);
+    // 전부 검증한 뒤에만 쓴다 (일부만 반영되는 부분 실패 방지)
     for (const [k, v] of entries) {
       if (!SETTING_KEY_RE.test(k)) return json({ error: "설정 키 형식이 올바르지 않습니다." }, 400);
-      if (k === "month_budget" && (!Number.isFinite(Number(v)) || Number(v) < 0)) {
-        return json({ error: "month_budget 값은 0 이상 숫자여야 합니다." }, 400);
-      }
+      const bad = validateSetting(k, v);
+      if (bad) return json({ error: bad.error }, bad.status);
     }
     for (const [k, v] of entries) {
       const before = await db.prepare(
@@ -5152,9 +5336,8 @@ async function handleSettings(request, db, segs, actor) {
     if (!SETTING_KEY_RE.test(key)) return json({ error: "설정 키 형식이 올바르지 않습니다." }, 400);
     const b = await parseJsonBody(request);
     if (b.value === undefined || b.value === null) return json({ error: "설정 값(value)이 필요합니다." }, 400);
-    if (key === "month_budget" && (!Number.isFinite(Number(b.value)) || Number(b.value) < 0)) {
-      return json({ error: "month_budget 값은 0 이상 숫자여야 합니다." }, 400);
-    }
+    const bad = validateSetting(key, b.value);
+    if (bad) return json({ error: bad.error }, bad.status);
     const before = await db.prepare(
       "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(USER_ID, key).first();
     await db.prepare(
@@ -5168,6 +5351,7 @@ async function handleSettings(request, db, segs, actor) {
   if (request.method === "DELETE" && segs.length === 2) {
     const key = segs[1];
     if (!SETTING_KEY_RE.test(key)) return json({ error: "설정 키 형식이 올바르지 않습니다." }, 400);
+    if (!SETTING_VALIDATORS[key]) return json({ error: `허용되지 않은 설정 키입니다: ${key}` }, 400);
     const before = await db.prepare(
       "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(USER_ID, key).first();
     const res = await db.prepare("DELETE FROM settings WHERE user_id = ? AND key = ?")
@@ -5180,7 +5364,6 @@ async function handleSettings(request, db, segs, actor) {
   }
   return null;
 }
-
 
 // ---- 운동 기록 (세트별 무게·횟수·실패지점·완료) ----
 const WORKOUT_DDL = `CREATE TABLE IF NOT EXISTS workout_logs (
@@ -5623,15 +5806,27 @@ async function handleFiles(request, db, segs, actor) {
 
 // ---- 백업 내보내기 · 전 기기 로그아웃 (세션 전용) ----
 
-// passkeys(공개키)·auth_attempts·req_stats·d1_usage는 제외
+// 백업 범위 정본 (RULES.md): 사용자 데이터 전체 + 혜택 원장.
+// 제외: 인증 비밀(passkeys·shortcut_tokens·session_version), 단기 운영 데이터
+// (auth_attempts·req_stats·d1_usage·api_errors·news_items 7일 보관).
 const BACKUP_TABLES = [
   "users", "settings", "holdings", "transactions", "reports", "events",
   "expenses", "notes", "files", "registry", "assets", "asset_snapshots", "history", "workout_logs",
-  "exercise_muscle_targets", "exercise_target_aliases",
+  "exercise_muscle_targets", "exercise_target_aliases", "shortcut_benefit_lines",
 ];
+const BACKUP_EXCLUDED_TABLES = {
+  passkeys: "인증 비밀 — 새 기기에서 재등록",
+  shortcut_tokens: "인증 비밀(해시) — 관리 페이지에서 재발급",
+  auth_attempts: "단기 운영 데이터",
+  req_stats: "단기 운영 통계",
+  d1_usage: "단기 운영 통계",
+  api_errors: "30일 보관 에러 기록",
+  news_items: "7일 보관 뉴스 정리본(재수집 가능)",
+};
 
 async function handleBackup(db) {
-  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db)]);
+  await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db),
+    ensureVersionColumns(db), ensureBenefitLedger(db)]);
   const tables = {};
   const failedTables = [];
   for (const t of BACKUP_TABLES) {
@@ -5640,11 +5835,19 @@ async function handleBackup(db) {
     } catch { tables[t] = []; failedTables.push(t); }
   }
   // 불완전 백업이 성공으로 보이면 안 된다 — 실패 테이블을 본문에 명시
+  // 세션 버전은 백업에 넣지 않는다 (복원 시 옛 세션 부활 방지)
+  if (Array.isArray(tables.settings)) {
+    tables.settings = tables.settings.filter((r) => r.key !== "session_version");
+  }
   const body = JSON.stringify({
     exported_at: new Date().toISOString(),
     app: "kdj-lighthouse",
+    schema_version: 2,
     complete: failedTables.length === 0,
     ...(failedTables.length ? { failed_tables: failedTables } : {}),
+    included_tables: BACKUP_TABLES,
+    excluded_tables: BACKUP_EXCLUDED_TABLES,
+    counts: Object.fromEntries(Object.entries(tables).map(([t, rows]) => [t, rows.length])),
     tables,
   });
   const day = kstToday().replace(/-/g, "");

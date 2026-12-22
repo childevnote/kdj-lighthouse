@@ -105,7 +105,7 @@ const MOBILE_GROUPS = [
   { id: "records", label: "기록", icon: "briefing", items: [
     "briefing", "qt", "resume", "mail",
   ] },
-  { id: "settings", label: "설정", icon: "admin", items: ["admin"] },
+  { id: "settings", label: "관리", icon: "admin", items: ["admin"] },
 ];
 const mobileGroupViews = (g) =>
   g.items.flatMap((it) => (typeof it === "string" ? [it] : it.views));

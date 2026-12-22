@@ -501,7 +501,17 @@ const skelCalCard = () =>
 const skelSideCol = () =>
   `<div style="display:flex;flex-direction:column;gap:16px;min-width:0">${skelRowsCard(3)}${skelRowsCard(3)}</div>`;
 
-export function skeletonHtml(view) {
+export function skeletonHtml(view, opts = {}) {
+  // 탭·보기 모드별 실제 배치와 맞춘다 (관리 탭, 일정 칸반)
+  const adminTab = opts.adminTab || (() => {
+    try {
+      const t = new URLSearchParams(location.search).get("tab");
+      return t === "registry" ? "skill" : (t || "status");
+    } catch { return "status"; }
+  })();
+  const calMode = opts.calMode || (() => {
+    try { return localStorage.getItem("kdj-cal-view") || "calendar"; } catch { return "calendar"; }
+  })();
   switch (view) {
     case "home":
       // pageHead → 날씨 1:3 → grid-main(뉴스|남은 돈) → grid-main(달력|오늘+다가오는) → grid-2 추이
@@ -545,13 +555,26 @@ export function skeletonHtml(view) {
         <div class="stack">${skelRowsCard(1)}</div>
         <div class="workout-week stack">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
         <div style="margin-top:16px">${skeletonStats(4, "grid-4")}</div>
+        <div class="stack">${skeletonCard(`${skelHead("120px")}
+          <div class="workout-body-grid">
+            <div class="skel skel-chart" style="height:280px"></div>
+            <div class="skel skel-chart" style="height:280px"></div>
+          </div>${skelLine("80%", 12, "margin-top:12px")}`)}</div>
         <div class="stack">${skelRowsCard(3)}</div>
         <div class="stack">${skelRowsCard(3)}</div>
         ${'<div class="stack">' + skelRowsCard(3) + "</div>".repeat(1)}
         <div class="stack">${skelRowsCard(3)}</div>
         <div class="stack">${skelRowsCard(3)}</div>`;
     case "calendar":
-      // pageHead+seg → 검색 필터 → grid-main(달력|오늘+다가오는) → 통계 grid-4 → grid-2 도넛
+      // 달력: pageHead+seg → 검색 → grid-main → 통계 → 도넛 / 칸반: 보드 열 배치
+      if (calMode === "kanban") {
+        return `${skelPageHead(skelSeg(150))}
+          ${skelFilters(skelSearch(), "cal-filters")}
+          <div class="kb-board skel-kb-board">${Array.from({ length: 4 }, () =>
+            `<div class="skel-card">${skelLine("60%", 14)}${skelLine("90%", 12, "margin-top:12px")}${skelLine("80%", 12, "margin-top:8px")}${skelLine("85%", 12, "margin-top:8px")}</div>`).join("")}</div>
+          ${skelSection()}${skeletonStats(4, "grid-4")}
+          <div class="grid grid-2 stack">${skelDonutCard()}${skelDonutCard()}</div>`;
+      }
       return `${skelPageHead(skelSeg(150))}
         ${skelFilters(skelSearch(), "cal-filters")}
         <div class="grid grid-main">
@@ -599,9 +622,28 @@ export function skeletonHtml(view) {
         <div class="grid grid-2 stack">${skelDonutCard()}${skelDonutCard()}</div>
         <div class="grid grid-2 stack">${skelChartCard(200)}${skelChartCard()}</div>
         ${skelSection()}${skelFilters(skelSearch())}${skelTableCard(9)}`;
-    case "admin":
-      // pageHead+섹션 seg → 현황 탭: 구성도 → grid-3-1(요청 추이|경로별 요청) → grid-4 → 성능 실측 → grid-2(Cloudflare 한도|헬스체크+상태코드) (에러 카드는 보안 탭 grid-2)
-      return `${skelPageHead(skelSeg(340))}
+    case "admin": {
+      // 탭별 실제 배치: 현황(구성도→3:1→grid-4→성능→grid-2) /
+      // 데이터(용량→grid-2) / 보안(보안→단축어→grid-2 에러) /
+      // 변경(기록 카드) / 스킬(실행 상태→레지스트리)
+      const head = skelPageHead(skelSeg(340));
+      if (adminTab === "data") {
+        return `${head}${skelRowsCard(6)}
+          <div class="grid grid-2 stack">${skelRowsCard(8)}${skelRowsCard(8)}</div>`;
+      }
+      if (adminTab === "security") {
+        return `${head}${skelRowsCard(6)}
+          <div class="stack">${skelRowsCard(3)}</div>
+          <div class="grid grid-2 stack">${skelRowsCard(6)}${skelRowsCard(6)}</div>`;
+      }
+      if (adminTab === "history") {
+        return `${head}${skeletonCard(`${skelHead("160px")}${skelFilters(skelSearch())}${skelRowsCardInner(8)}`)}`;
+      }
+      if (adminTab === "skill") {
+        return `${head}${skelRowsCard(6)}
+          <div class="stack">${skelRowsCard(8)}</div>`;
+      }
+      return `${head}
         <div style="margin-bottom:20px">${skelChartCard(320)}</div>
         <div class="grid grid-3-1">${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">${skelLine("90px", 16)}${skelLine("160px", 12, "margin-top:6px")}</div>${skelSeg(200)}</div>
           <div class="skel skel-chart" style="height:200px"></div>`)}${skelRowsCard(6)}</div>
@@ -609,6 +651,7 @@ export function skeletonHtml(view) {
         <div class="stack">${skeletonCard(`${skelHead("90px")}<div class="perf-grid">${Array.from({ length: 6 }, () =>
           `<div class="skel-card">${skelLine("45%", 12)}${skelLine("65%", 28, "margin-top:12px")}${skelLine("55%", 12, "margin-top:8px")}<div class="skel skel-bar"></div></div>`).join("")}</div>`)}</div>
         <div class="grid grid-2 stack admin-quota-grid">${skelRowsCard(4)}<div class="admin-health-col">${skelRowsCard(8)}<div class="stack">${skelRowsCard(4)}</div></div></div>`;
+    }
     case "tx":
       // pageHead+탭 → 거래 추이 차트 카드 → 필터 → 표
       return `${skelPageHead(stockTabsHtml("tx"))}
@@ -649,6 +692,8 @@ export function skeletonHtml(view) {
         ${skelRowsCard(8, false)}`;
   }
 }
+const skelRowsCardInner = (n = 8) =>
+  Array.from({ length: n }, () => '<div class="skel skel-note-row"></div>').join("");
 const skelTableCardInner = (n = 7) =>
   `<div style="margin-top:14px">${skelLine("100%", 16, "margin-bottom:14px")}${Array.from({ length: n }, () => '<div class="skel skel-trow"></div>').join("")}</div>`;
 

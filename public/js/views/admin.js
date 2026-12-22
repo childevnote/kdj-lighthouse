@@ -1386,7 +1386,7 @@ export async function renderAdmin() {
   const panel = (id, inner) =>
     `<div class="admin-panel${id === tab ? "" : " hidden"}" data-admin-panel="${id}">${inner}</div>`;
   el.innerHTML = `
-    ${pageHead("설정", "사이트 상태·데이터와 보안 관리",
+    ${pageHead("관리", "사이트 상태·데이터와 보안 관리",
       `<div class="admin-tabs-wrap">${segTabs(ADMIN_TABS, tab,
         { dataAttr: "admin-tab", label: "관리 섹션", mini: false, cls: "admin-tabs" })}</div>`)}
     ${panel("status", `

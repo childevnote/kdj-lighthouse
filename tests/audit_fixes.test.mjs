@@ -16,7 +16,7 @@ const home = read("public/js/views/home.js");
 ok(home.includes("safeNewsLink"), "뉴스 링크 스킴 검증");
 
 const worker = read("public/_worker.js");
-ok(worker.includes("INTERNAL_SETTING_KEYS"), "settings 내부 키 차단");
+ok(worker.includes("PROTECTED_SETTING_KEYS"), "settings 내부 키 차단");
 ok(worker.includes("failed_tables"), "백업 실패 명시");
 
 const cron = read("scripts/news-cron/worker.js");

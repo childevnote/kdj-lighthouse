@@ -23,8 +23,8 @@ check("일정 삭제 낙관적 + 복원",
 check("일정 저장 실패 알림", cal.includes('showAlert("일정 저장 실패: "') &&
   cal.includes('showAlert("일정 삭제 실패: "'));
 check("드래그(날짜·칸반) 저장 silent",
-  cal.includes('{ date: ev.date, end_date: ev.end_date }, { silent: true }') &&
-  cal.includes('{ priority: newPri, focus: newFoc }, { silent: true }'));
+  cal.includes('{ date: ev.date, end_date: ev.end_date,') &&
+  cal.includes('{ priority: newPri, focus: newFoc,'));
 
 // 지출: 캐시 배열 먼저 바꾸고 합계·남은 돈 즉시 재계산
 check("지출 추가 낙관적", exp.includes("all.push(temp)") &&

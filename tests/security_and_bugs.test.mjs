@@ -84,14 +84,14 @@ async function call(method, path, body, headers = authH) {
 {
   const put = await call("PUT", "/api/settings/month_budget", { value: 800000 });
   check("settings PUT 단건 200", put.status === 200 && put.data.ok === true);
-  const bulk = await call("PUT", "/api/settings", { fx_callout: { avg: 1350 }, label: "정본" });
+  const bulk = await call("PUT", "/api/settings", { fx_callout: { avg: 1350 }, theme: "dark" });
   check("settings PUT 일괄 200", bulk.status === 200 && bulk.data.keys?.length === 2);
   const get = await call("GET", "/api/settings");
   check("settings GET 반영 확인",
     get.status === 200
     && Number(get.data.settings.month_budget) === 800000
     && get.data.settings.fx_callout?.avg === 1350
-    && get.data.settings.label === "정본");
+    && get.data.settings.theme === "dark");
   const badKey = await call("PUT", "/api/settings/bad$key", { value: 1 });
   check("settings 잘못된 키 400", badKey.status === 400);
   const badBulk = await call("PUT", "/api/settings", { "bad$key": 1 });
