@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -123,6 +123,13 @@ check("신체도 호버 강조+마우스 옆 카드", workoutSrc.includes("data-
   && workoutSrc.includes("is-hovered") && workoutSrc.includes("workout-body-tip-name")
   && !workoutSrc.includes("data-body-label"));
 const styleCss = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+check("오늘 루틴 부위 점선 표시·앞뒷면 글자 제거",
+  routineTargetParts(WORKOUT_DAYS[0], null, null).has("대흉근 중부")
+  && !routineTargetParts(WORKOUT_DAYS[0], null, null).has("광배근 상부")
+  && routineTargetParts(null, null, null).size === 0
+  && workoutSrc.includes('data-body-today="1"')
+  && !workoutSrc.includes("workout-body-title")
+  && styleCss.includes('path[data-body-today="1"]'));
 check("호버 근육 다른 색·카드 스타일", styleCss.includes("path[data-body-part].is-hovered")
   && styleCss.includes("fill: var(--down)")
   && styleCss.includes(".workout-body-tip-name"));

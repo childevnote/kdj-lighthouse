@@ -268,6 +268,21 @@ export function muscleFatigue(logRows, planArg, asOfDate, targets) {
   }));
 }
 
+// 선택일 루틴의 주요 타깃 부위: 세트 수로 가중한 자극 비중 2% 이상만
+export function routineTargetParts(routine, planArg, targets) {
+  if (!routine) return new Set();
+  const acc = new Map();
+  let total = 0;
+  for (const e of exercisesOfPlan(routine, planArg)) {
+    total += e.sets * 100;
+    for (const [part, pct] of expandMuscleParts(exerciseMuscles(e.name, planArg, targets))) {
+      acc.set(part, (acc.get(part) || 0) + e.sets * pct);
+    }
+  }
+  if (!total) return new Set();
+  return new Set([...acc].filter(([, v]) => v / total >= 0.02).map(([part]) => part));
+}
+
 let selectedDate = todayIso();
 let fatigueListOpen = false;
 let logs = [];
@@ -351,6 +366,8 @@ async function savePlan(el, monday, next, message) {
 }
 
 function fatigueHtml() {
+  const routine = routineOf(selectedDate);
+  const todayParts = routineTargetParts(routine, plan, targetMuscles);
   const rows = muscleFatigue(logs, plan, selectedDate, targetMuscles);
   const byPart = new Map(rows.map((row) => [row.part, row]));
   const levelOf = (row) => !row || row.daysAgo == null ? "none"
@@ -399,13 +416,14 @@ function fatigueHtml() {
       </div>`;
     }).join("")}`).join("");
   // 전신 근육 구획은 첨부 이미지 앞면/뒷면을 그대로 벡터화한 body-map.js를 쓴다.
+  const isTodayPart = (part) => todayParts.has(part)
+    || (SHAPE_GROUPS[part] || []).some((sub) => todayParts.has(sub));
   const bodyPaths = (shapes) => shapes.map(({ part, d }) => part === "base"
     ? `<path d="${d}" class="workout-body-base"/>`
-    : `<path d="${d}" ${fillOf(part)} data-body-part="${esc(part)}"
+    : `<path d="${d}" ${fillOf(part)} data-body-part="${esc(part)}"${isTodayPart(part) ? ' data-body-today="1"' : ""}
         data-body-name="${esc(SHAPE_GROUPS[part] ? `${part} (${SHAPE_GROUPS[part].join("·")})` : part)}"
-        data-body-fatigue="피로도 ${rowOf(part)?.fatigue ?? 0}% · 회복 ${100 - (rowOf(part)?.fatigue ?? 0)}%"></path>`).join("");
+        data-body-fatigue="피로도 ${rowOf(part)?.fatigue ?? 0}% · 회복 ${100 - (rowOf(part)?.fatigue ?? 0)}%${isTodayPart(part) ? " · 오늘 루틴 부위" : ""}"></path>`).join("");
   const panel = (title, shapes, groups) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
-      <h4 class="workout-body-title">${title}</h4>
       <div class="workout-body-figure">
         <svg class="workout-body-svg" viewBox="${title === "앞면" ? "150 0 620 1024" : "785 0 620 1024"}" role="img" aria-label="전신 ${title} 세부 부위별 피로도 그림">
           ${bodyPaths(shapes)}
@@ -418,6 +436,7 @@ function fatigueHtml() {
     <div class="workout-ex-head"><div class="workout-ex-main">
       <h3 class="card-title">부위별 피로도</h3>
       <p class="card-desc">완료한 세트의 세부 부위 자극 비율·실패지점 여부·횟수를 유효세트로 환산하고, 경과일에 따라 회복을 반영한 추정값입니다. 의학적 진단이 아닙니다.</p>
+      ${routine ? `<p class="card-desc workout-today-legend"><span class="workout-today-swatch" aria-hidden="true"></span>파란 점선 테두리는 오늘 루틴(DAY ${routine.day} ${esc(routine.title)})의 주요 부위입니다.</p>` : ""}
     </div>
     <button type="button" class="btn workout-fatigue-toggle" data-workout-fatigue-toggle
       aria-expanded="${fatigueListOpen}">${fatigueListOpen ? "부위 목록 접기" : "부위 목록 펼치기"}</button></div>
