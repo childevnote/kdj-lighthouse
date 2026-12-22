@@ -2397,6 +2397,11 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-body-svg { display: block; width: min(100%, 300px); height: auto; margin: 0 auto; }
 .workout-body-base { fill: var(--accent); }
 .workout-body-labels { display: flex; flex-direction: column; margin-top: var(--sp-3); }
+.workout-body-labels[hidden] { display: none; }
+.workout-body-group { margin-top: var(--sp-3); font-size: 12px; font-weight: 800;
+  color: var(--muted-foreground); }
+.workout-body-group:first-child { margin-top: 0; }
+.workout-fatigue-toggle { flex: none; }
 .workout-body-label { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center;
   column-gap: var(--sp-2); padding: var(--sp-1) 0; border-top: 1px solid var(--border); }
 .workout-body-label:first-child { border-top: 0; }

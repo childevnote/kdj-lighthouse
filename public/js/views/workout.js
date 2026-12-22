@@ -4,62 +4,62 @@ import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMes
 import { pageHead, progressBar, statBlock, openGenericModal, showConfirm } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
 
-// 부위 자극 비율: 합계 100% 기준 분석값 (주동근·협응근 비중)
+// 부위 자극 비율: 세부 근육 기준, 합계 100% 분석값 (주동근·협응근 비중)
 const ex = (name, sets, target, muscles) => ({ name, sets, target, muscles });
 export const WORKOUT_DAYS = [
   { day: 1, title: "푸시", sub: "가슴·어깨·삼두", exercises: [
-    ex("바벨 벤치프레스", 4, "6~8", [["가슴", 70], ["삼두", 20], ["어깨", 10]]),
-    ex("인클라인 덤벨 프레스", 3, "8~10", [["가슴", 75], ["어깨", 15], ["삼두", 10]]),
-    ex("시티드 숄더 프레스", 3, "8~10", [["어깨", 70], ["삼두", 20], ["가슴", 10]]),
-    ex("덤벨 레터럴 레이즈", 3, "12~15", [["어깨", 85], ["승모", 15]]),
-    ex("케이블 체스트 플라이", 3, "12~15", [["가슴", 90], ["어깨", 10]]),
-    ex("트라이셉스 푸시다운", 3, "10~12", [["삼두", 95], ["전완", 5]]),
-    ex("오버헤드 트라이셉스 익스텐션", 3, "10~12", [["삼두", 90], ["어깨", 10]]),
+    ex("바벨 벤치프레스", 4, "6~8", [["대흉근 중부", 45], ["대흉근 상부", 15], ["대흉근 하부", 10], ["삼두근 장두", 8], ["삼두근 외측두", 7], ["삼두근 내측두", 5], ["전면 삼각근", 10]]),
+    ex("인클라인 덤벨 프레스", 3, "8~10", [["대흉근 상부", 45], ["대흉근 중부", 25], ["대흉근 하부", 5], ["전면 삼각근", 10], ["측면 삼각근", 5], ["삼두근 장두", 4], ["삼두근 외측두", 3], ["삼두근 내측두", 3]]),
+    ex("시티드 숄더 프레스", 3, "8~10", [["전면 삼각근", 35], ["측면 삼각근", 35], ["삼두근 장두", 8], ["삼두근 외측두", 7], ["삼두근 내측두", 5], ["대흉근 상부", 10]]),
+    ex("덤벨 레터럴 레이즈", 3, "12~15", [["측면 삼각근", 85], ["승모근 상부", 15]]),
+    ex("케이블 체스트 플라이", 3, "12~15", [["대흉근 중부", 50], ["대흉근 하부", 25], ["대흉근 상부", 15], ["전면 삼각근", 10]]),
+    ex("트라이셉스 푸시다운", 3, "10~12", [["삼두근 외측두", 45], ["삼두근 내측두", 30], ["삼두근 장두", 20], ["전완 신전근", 5]]),
+    ex("오버헤드 트라이셉스 익스텐션", 3, "10~12", [["삼두근 장두", 60], ["삼두근 외측두", 15], ["삼두근 내측두", 15], ["측면 삼각근", 10]]),
   ] },
   { day: 2, title: "풀", sub: "등·이두", exercises: [
-    ex("풀업", 4, "6~10", [["광배", 65], ["이두", 20], ["상부등", 15]]),
-    ex("바벨 로우", 4, "8~10", [["상부등", 45], ["광배", 35], ["이두", 20]]),
-    ex("랫 풀다운", 3, "10~12", [["광배", 75], ["이두", 15], ["상부등", 10]]),
-    ex("시티드 케이블 로우", 3, "10~12", [["상부등", 40], ["광배", 40], ["이두", 20]]),
-    ex("페이스 풀", 3, "12~15", [["후면어깨", 60], ["승모", 30], ["회전근개", 10]]),
-    ex("덤벨 컬", 3, "10~12", [["이두", 85], ["전완", 15]]),
-    ex("해머 컬", 3, "10~12", [["이두", 60], ["상완요골근", 25], ["전완", 15]]),
+    ex("풀업", 4, "6~10", [["광배근 상부", 40], ["광배근 하부", 25], ["이두근", 15], ["상완근", 5], ["능형근", 8], ["대원근", 7]]),
+    ex("바벨 로우", 4, "8~10", [["능형근", 15], ["승모근 중부", 15], ["승모근 하부", 10], ["대원근", 5], ["광배근 상부", 20], ["광배근 하부", 15], ["이두근", 15], ["상완근", 5]]),
+    ex("랫 풀다운", 3, "10~12", [["광배근 상부", 45], ["광배근 하부", 30], ["이두근", 12], ["상완근", 3], ["능형근", 6], ["대원근", 4]]),
+    ex("시티드 케이블 로우", 3, "10~12", [["승모근 중부", 15], ["능형근", 15], ["승모근 하부", 10], ["광배근 상부", 25], ["광배근 하부", 15], ["이두근", 15], ["상완근", 5]]),
+    ex("페이스 풀", 3, "12~15", [["후면 삼각근", 60], ["승모근 중부", 20], ["승모근 하부", 10], ["소원근", 10]]),
+    ex("덤벨 컬", 3, "10~12", [["이두근", 70], ["상완근", 15], ["전완 굴곡근", 15]]),
+    ex("해머 컬", 3, "10~12", [["상완근", 40], ["이두근", 35], ["전완 굴곡근", 15], ["전완 신전근", 10]]),
   ] },
   { day: 3, title: "하체", sub: "", exercises: [
-    ex("바벨 스쿼트", 4, "6~8", [["대퇴사두", 50], ["둔근", 30], ["햄스트링", 10], ["코어", 10]]),
-    ex("루마니안 데드리프트", 3, "8~10", [["햄스트링", 50], ["둔근", 40], ["등", 10]]),
-    ex("레그 프레스", 3, "10~12", [["대퇴사두", 60], ["둔근", 25], ["햄스트링", 15]]),
-    ex("워킹 런지", 3, "한쪽 10", [["대퇴사두", 50], ["둔근", 35], ["햄스트링", 15]]),
-    ex("레그 익스텐션", 3, "12~15", [["대퇴사두", 100]]),
-    ex("레그 컬", 3, "12~15", [["햄스트링", 95], ["종아리", 5]]),
-    ex("스탠딩 카프 레이즈", 4, "12~15", [["종아리", 100]]),
+    ex("바벨 스쿼트", 4, "6~8", [["대퇴직근", 20], ["외측광근", 18], ["내측광근", 12], ["대둔근", 25], ["중둔근", 5], ["대퇴이두근", 5], ["반건양근", 3], ["반막양근", 2], ["척추기립근", 5], ["하복근", 5]]),
+    ex("루마니안 데드리프트", 3, "8~10", [["대퇴이두근", 25], ["반건양근", 13], ["반막양근", 12], ["대둔근", 35], ["중둔근", 5], ["척추기립근", 10]]),
+    ex("레그 프레스", 3, "10~12", [["대퇴직근", 25], ["외측광근", 20], ["내측광근", 15], ["대둔근", 20], ["중둔근", 5], ["대퇴이두근", 8], ["반건양근", 4], ["반막양근", 3]]),
+    ex("워킹 런지", 3, "한쪽 10", [["대퇴직근", 20], ["외측광근", 18], ["내측광근", 12], ["대둔근", 28], ["중둔근", 7], ["대퇴이두근", 8], ["반건양근", 4], ["반막양근", 3]]),
+    ex("레그 익스텐션", 3, "12~15", [["대퇴직근", 40], ["외측광근", 35], ["내측광근", 25]]),
+    ex("레그 컬", 3, "12~15", [["대퇴이두근", 50], ["반건양근", 23], ["반막양근", 22], ["가자미근", 5]]),
+    ex("스탠딩 카프 레이즈", 4, "12~15", [["비복근 내측두", 35], ["비복근 외측두", 35], ["가자미근", 30]]),
   ] },
   { day: 4, title: "푸시", sub: "가슴·어깨·삼두", exercises: [
-    ex("인클라인 바벨 프레스", 4, "6~8", [["가슴", 70], ["어깨", 20], ["삼두", 10]]),
-    ex("머신 체스트 프레스", 3, "8~10", [["가슴", 75], ["삼두", 15], ["어깨", 10]]),
-    ex("아놀드 프레스", 3, "8~10", [["어깨", 75], ["삼두", 15], ["가슴", 10]]),
-    ex("케이블 레터럴 레이즈", 3, "12~15", [["어깨", 85], ["승모", 15]]),
-    ex("펙덱 플라이", 3, "12~15", [["가슴", 90], ["어깨", 10]]),
-    ex("클로즈그립 벤치프레스", 3, "8~10", [["삼두", 55], ["가슴", 35], ["어깨", 10]]),
-    ex("로프 트라이셉스 푸시다운", 3, "10~12", [["삼두", 95], ["전완", 5]]),
+    ex("인클라인 바벨 프레스", 4, "6~8", [["대흉근 상부", 45], ["대흉근 중부", 20], ["대흉근 하부", 5], ["전면 삼각근", 15], ["측면 삼각근", 5], ["삼두근 장두", 4], ["삼두근 외측두", 3], ["삼두근 내측두", 3]]),
+    ex("머신 체스트 프레스", 3, "8~10", [["대흉근 중부", 45], ["대흉근 상부", 20], ["대흉근 하부", 10], ["삼두근 장두", 6], ["삼두근 외측두", 5], ["삼두근 내측두", 4], ["전면 삼각근", 10]]),
+    ex("아놀드 프레스", 3, "8~10", [["전면 삼각근", 40], ["측면 삼각근", 35], ["삼두근 장두", 6], ["삼두근 외측두", 5], ["삼두근 내측두", 4], ["대흉근 상부", 10]]),
+    ex("케이블 레터럴 레이즈", 3, "12~15", [["측면 삼각근", 85], ["승모근 상부", 15]]),
+    ex("펙덱 플라이", 3, "12~15", [["대흉근 중부", 50], ["대흉근 상부", 25], ["대흉근 하부", 15], ["전면 삼각근", 10]]),
+    ex("클로즈그립 벤치프레스", 3, "8~10", [["삼두근 장두", 20], ["삼두근 외측두", 20], ["삼두근 내측두", 15], ["대흉근 중부", 25], ["대흉근 하부", 10], ["전면 삼각근", 10]]),
+    ex("로프 트라이셉스 푸시다운", 3, "10~12", [["삼두근 외측두", 45], ["삼두근 내측두", 30], ["삼두근 장두", 20], ["전완 신전근", 5]]),
   ] },
   { day: 5, title: "풀", sub: "등·이두", exercises: [
-    ex("데드리프트", 4, "5~6", [["둔근", 35], ["햄스트링", 30], ["등", 25], ["대퇴사두", 10]]),
-    ex("체스트 서포티드 로우", 3, "8~10", [["상부등", 45], ["광배", 35], ["이두", 20]]),
-    ex("클로즈그립 랫 풀다운", 3, "10~12", [["광배", 70], ["이두", 20], ["상부등", 10]]),
-    ex("스트레이트 암 풀다운", 3, "12~15", [["광배", 85], ["삼두", 15]]),
-    ex("리어 델트 플라이", 3, "12~15", [["후면어깨", 80], ["승모", 20]]),
-    ex("이지바 컬", 3, "8~10", [["이두", 85], ["전완", 15]]),
-    ex("프리처 컬", 3, "10~12", [["이두", 90], ["전완", 10]]),
+    ex("데드리프트", 4, "5~6", [["대둔근", 30], ["중둔근", 5], ["대퇴이두근", 15], ["반건양근", 8], ["반막양근", 7], ["척추기립근", 20], ["광배근 하부", 5], ["대퇴직근", 5], ["외측광근", 3], ["내측광근", 2]]),
+    ex("체스트 서포티드 로우", 3, "8~10", [["능형근", 15], ["승모근 중부", 15], ["승모근 하부", 10], ["대원근", 5], ["광배근 상부", 20], ["광배근 하부", 15], ["이두근", 15], ["상완근", 5]]),
+    ex("클로즈그립 랫 풀다운", 3, "10~12", [["광배근 상부", 40], ["광배근 하부", 30], ["이두근", 15], ["상완근", 5], ["능형근", 6], ["대원근", 4]]),
+    ex("스트레이트 암 풀다운", 3, "12~15", [["광배근 상부", 50], ["광배근 하부", 35], ["삼두근 장두", 15]]),
+    ex("리어 델트 플라이", 3, "12~15", [["후면 삼각근", 80], ["승모근 중부", 20]]),
+    ex("이지바 컬", 3, "8~10", [["이두근", 70], ["상완근", 15], ["전완 굴곡근", 15]]),
+    ex("프리처 컬", 3, "10~12", [["이두근", 75], ["상완근", 15], ["전완 굴곡근", 10]]),
   ] },
   { day: 6, title: "하체·복근", sub: "", exercises: [
-    ex("프론트 스쿼트", 4, "6~8", [["대퇴사두", 65], ["둔근", 20], ["코어", 15]]),
-    ex("불가리안 스플릿 스쿼트", 3, "한쪽 8~10", [["대퇴사두", 50], ["둔근", 40], ["햄스트링", 10]]),
-    ex("힙 스러스트", 3, "8~12", [["둔근", 80], ["햄스트링", 20]]),
-    ex("레그 익스텐션", 3, "12~15", [["대퇴사두", 100]]),
-    ex("시티드 레그 컬", 3, "12~15", [["햄스트링", 95], ["종아리", 5]]),
-    ex("행잉 레그 레이즈", 3, "12~15", [["복근", 70], ["고관절굴근", 30]]),
-    ex("케이블 크런치", 3, "12~15", [["복근", 100]]),
+    ex("프론트 스쿼트", 4, "6~8", [["대퇴직근", 30], ["외측광근", 20], ["내측광근", 15], ["대둔근", 17], ["중둔근", 3], ["상복근", 5], ["중복근", 5], ["하복근", 5]]),
+    ex("불가리안 스플릿 스쿼트", 3, "한쪽 8~10", [["대퇴직근", 20], ["외측광근", 18], ["내측광근", 12], ["대둔근", 33], ["중둔근", 7], ["대퇴이두근", 5], ["반건양근", 3], ["반막양근", 2]]),
+    ex("힙 스러스트", 3, "8~12", [["대둔근", 70], ["중둔근", 10], ["대퇴이두근", 10], ["반건양근", 5], ["반막양근", 5]]),
+    ex("레그 익스텐션", 3, "12~15", [["대퇴직근", 40], ["외측광근", 35], ["내측광근", 25]]),
+    ex("시티드 레그 컬", 3, "12~15", [["대퇴이두근", 50], ["반건양근", 23], ["반막양근", 22], ["가자미근", 5]]),
+    ex("행잉 레그 레이즈", 3, "12~15", [["하복근", 40], ["중복근", 20], ["상복근", 10], ["장요근", 30]]),
+    ex("케이블 크런치", 3, "12~15", [["상복근", 40], ["중복근", 35], ["하복근", 25]]),
   ] },
 ];
 
@@ -85,13 +85,6 @@ export function workoutRoutineForDate(dateIso, plan = DEFAULT_WORKOUT_PLAN) {
 export const workoutRestDow = (plan = DEFAULT_WORKOUT_PLAN) =>
   plan?.rest === false ? null : mod(1 + (Number(plan?.offset) || 0), 7);
 
-const MUSCLE_COLORS = {
-  "가슴": "#991b1b", "삼두": "#9a3412", "어깨": "#a16207", "후면어깨": "#854d0e",
-  "광배": "#1e40af", "상부등": "#155e75", "등": "#1e3a5f", "이두": "#6d28d9",
-  "대퇴사두": "#166534", "둔근": "#0f766e", "햄스트링": "#3f6212", "종아리": "#365314",
-  "복근": "#9d174d", "코어": "#831843", "승모": "#57534e", "전완": "#7c2d12",
-};
-const muscleColor = (part) => MUSCLE_COLORS[part] || "#44403c";
 export const muscleText = (muscles) =>
   (muscles || []).map(([part, pct]) => `${part} ${pct}%`).join(" · ");
 
@@ -106,10 +99,60 @@ export const muscleText = (muscles) =>
 // 잔여 피로 = Σ 유효세트 × exp(-경과일/2)  (회복 반감기 약 1.4일, 48~72시간 회복)
 // 피로도% = min(100, 잔여 유효세트 / 8 × 100)
 //   (8유효세트 잔여 = 주간 MRV 하단 수준의 피로가 한 번에 쌓인 상태로 본다)
-const FATIGUE_PARTS = ["어깨", "가슴", "이두", "복근", "대퇴사두", "승모", "등",
-  "삼두", "전완", "둔근", "햄스트링", "종아리"];
-const PART_ALIASES = { "후면어깨": "어깨", "광배": "등", "상부등": "등",
-  "상완요골근": "전완", "코어": "복근", "고관절굴근": "복근", "회전근개": "어깨" };
+// 세부 근육 부위 (앞면/뒷면 대분류 → 세부 부위)
+export const FATIGUE_FRONT_GROUPS = [
+  ["어깨", ["전면 삼각근", "측면 삼각근"]],
+  ["가슴", ["대흉근 상부", "대흉근 중부", "대흉근 하부"]],
+  ["팔", ["이두근", "상완근"]],
+  ["전완", ["전완 굴곡근", "전완 신전근"]],
+  ["복부", ["상복근", "중복근", "하복근"]],
+  ["옆구리", ["외복사근", "내복사근"]],
+  ["허벅지", ["대퇴직근", "외측광근", "내측광근"]],
+  ["허벅지 안쪽", ["박근", "장내전근"]],
+  ["고관절", ["장요근", "대퇴근막장근"]],
+  ["종아리", ["전경골근", "장지신근"]],
+];
+export const FATIGUE_BACK_GROUPS = [
+  ["목", ["승모근 상부"]],
+  ["어깨", ["후면 삼각근"]],
+  ["등 상부", ["승모근 중부", "승모근 하부"]],
+  ["등", ["광배근 상부", "광배근 하부"]],
+  ["등 안쪽", ["능형근"]],
+  ["등 측면", ["대원근", "소원근"]],
+  ["팔", ["삼두근 장두", "삼두근 외측두", "삼두근 내측두"]],
+  ["전완", ["전완 신전근"]],
+  ["허리", ["척추기립근"]],
+  ["엉덩이", ["대둔근", "중둔근"]],
+  ["허벅지 뒤쪽", ["대퇴이두근", "반건양근", "반막양근"]],
+  ["종아리", ["비복근 내측두", "비복근 외측두", "가자미근"]],
+];
+const FATIGUE_PARTS = [...new Set([...FATIGUE_FRONT_GROUPS, ...FATIGUE_BACK_GROUPS]
+  .flatMap(([, parts]) => parts))];
+// 구 대분류 자극(추가 종목·기존 저장분)은 세부 부위로 나눠 매핑한다 (합계 100%).
+const COARSE_PART_SPLIT = {
+  "가슴": [["대흉근 상부", 25], ["대흉근 중부", 50], ["대흉근 하부", 25]],
+  "어깨": [["전면 삼각근", 50], ["측면 삼각근", 50]],
+  "후면어깨": [["후면 삼각근", 100]], "회전근개": [["후면 삼각근", 100]],
+  "삼두": [["삼두근 장두", 40], ["삼두근 외측두", 35], ["삼두근 내측두", 25]],
+  "이두": [["이두근", 80], ["상완근", 20]],
+  "전완": [["전완 굴곡근", 50], ["전완 신전근", 50]],
+  "상완요골근": [["전완 굴곡근", 100]],
+  "복근": [["상복근", 30], ["중복근", 40], ["하복근", 30]],
+  "코어": [["상복근", 25], ["중복근", 30], ["하복근", 25], ["척추기립근", 20]],
+  "고관절굴근": [["장요근", 100]],
+  "광배": [["광배근 상부", 50], ["광배근 하부", 50]],
+  "상부등": [["승모근 중부", 30], ["승모근 하부", 20], ["능형근", 25], ["대원근", 15], ["소원근", 10]],
+  "등": [["광배근 상부", 25], ["광배근 하부", 25], ["척추기립근", 30], ["승모근 중부", 10], ["능형근", 10]],
+  "승모": [["승모근 상부", 50], ["승모근 중부", 30], ["승모근 하부", 20]],
+  "대퇴사두": [["대퇴직근", 40], ["외측광근", 35], ["내측광근", 25]],
+  "둔근": [["대둔근", 80], ["중둔근", 20]],
+  "햄스트링": [["대퇴이두근", 50], ["반건양근", 25], ["반막양근", 25]],
+  "종아리": [["비복근 내측두", 30], ["비복근 외측두", 30], ["가자미근", 40]],
+};
+export const expandMuscleParts = (muscles) => (muscles || []).flatMap(([part, pct]) =>
+  COARSE_PART_SPLIT[part]
+    ? COARSE_PART_SPLIT[part].map(([sub, share]) => [sub, pct * share / 100])
+    : [[part, pct]]);
 export function exerciseMuscles(name, planArg) {
   for (const r of WORKOUT_DAYS) {
     const found = r.exercises.find((e) => e.name === name);
@@ -131,8 +174,7 @@ export function muscleFatigue(logRows, planArg, asOfDate) {
     const decay = Math.exp(-ageDays / 2);
     const intensity = l.to_failure ? 1.25 : 1.0;
     const repFactor = Math.min(1.3, Math.max(0.7, (Number(l.reps) || 10) / 10));
-    for (const [rawPart, pct] of exerciseMuscles(l.exercise, planArg)) {
-      const part = PART_ALIASES[rawPart] || rawPart;
+    for (const [part, pct] of expandMuscleParts(exerciseMuscles(l.exercise, planArg))) {
       const row = acc.get(part);
       if (!row) continue;
       row.residual += (pct / 100) * intensity * repFactor * decay;
@@ -148,6 +190,7 @@ export function muscleFatigue(logRows, planArg, asOfDate) {
 }
 
 let selectedDate = todayIso();
+let fatigueListOpen = false;
 let logs = [];
 let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {} };
 const saveTimers = new Map();
@@ -230,8 +273,28 @@ function fatigueHtml() {
   const byPart = new Map(rows.map((row) => [row.part, row]));
   const levelOf = (row) => !row || row.daysAgo == null ? "none"
     : row.fatigue >= 60 ? "high" : row.fatigue >= 30 ? "mid" : "low";
+  // 그림 구획이 세부 부위 하나로 나뉘지 않는 영역은 세부 부위 중 가장 높은
+  // 피로도로 색을 입힌다 (어깨=전면·측면, 가슴=대흉근 상·중·하 등).
+  const SHAPE_GROUPS = {
+    "어깨": ["전면 삼각근", "측면 삼각근"],
+    "가슴": ["대흉근 상부", "대흉근 중부", "대흉근 하부"],
+    "이두": ["이두근", "상완근"],
+    "전완": ["전완 굴곡근", "전완 신전근"],
+    "종아리": ["비복근 내측두", "비복근 외측두", "가자미근"],
+  };
+  const rowOf = (part) => {
+    if (byPart.has(part)) return byPart.get(part);
+    const subs = (SHAPE_GROUPS[part] || []).map((sub) => byPart.get(sub)).filter(Boolean);
+    if (!subs.length) return null;
+    return {
+      part,
+      fatigue: Math.max(...subs.map((r) => r.fatigue)),
+      daysAgo: subs.some((r) => r.daysAgo != null)
+        ? Math.min(...subs.filter((r) => r.daysAgo != null).map((r) => r.daysAgo)) : null,
+    };
+  };
   const fillOf = (part) => {
-    const row = byPart.get(part);
+    const row = rowOf(part);
     const level = levelOf(row);
     if (level === "none") return 'fill="#d6d3d1" fill-opacity=".55"';
     const color = level === "high" ? "#991b1b" : level === "mid" ? "#9a3412" : "#166534";
@@ -240,36 +303,38 @@ function fatigueHtml() {
   };
   const agoOf = (row) => row.daysAgo == null ? "기록 없음"
     : row.daysAgo === 0 ? "오늘 자극" : `${row.daysAgo}일 전`;
-  const labelRows = (parts) => parts.map((part) => {
-    const row = byPart.get(part);
-    return `<div class="workout-body-label">
-      <span class="workout-body-dot ${levelOf(row)}" aria-hidden="true"></span>
-      <span class="workout-body-part">${esc(part)}</span>
-      <span class="workout-fatigue-pct ${levelOf(row)}">${row.fatigue}%</span>
-      <span class="workout-fatigue-ago">${agoOf(row)} · 회복 ${100 - row.fatigue}%</span>
-    </div>`;
-  }).join("");
+  const labelRows = (groups) => groups.map(([group, parts]) => `
+    <div class="workout-body-group">${esc(group)}</div>
+    ${parts.map((part) => {
+      const row = byPart.get(part);
+      return `<div class="workout-body-label">
+        <span class="workout-body-dot ${levelOf(row)}" aria-hidden="true"></span>
+        <span class="workout-body-part">${esc(part)}</span>
+        <span class="workout-fatigue-pct ${levelOf(row)}">${row.fatigue}%</span>
+        <span class="workout-fatigue-ago">${agoOf(row)} · 회복 ${100 - row.fatigue}%</span>
+      </div>`;
+    }).join("")}`).join("");
   // 전신 근육 구획은 첨부 이미지 앞면/뒷면을 그대로 벡터화한 body-map.js를 쓴다.
   const bodyPaths = (shapes) => shapes.map(({ part, d }) => part === "base"
     ? `<path d="${d}" class="workout-body-base"/>`
-    : `<path d="${d}" ${fillOf(part)}><title>${esc(part)} 피로도 ${byPart.get(part)?.fatigue ?? 0}%</title></path>`).join("");
-  const frontMuscles = bodyPaths(BODY_FRONT);
-  const backMuscles = bodyPaths(BODY_BACK);
-  const panel = (title, muscles, parts) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
+    : `<path d="${d}" ${fillOf(part)}><title>${esc(part)} 피로도 ${rowOf(part)?.fatigue ?? 0}%</title></path>`).join("");
+  const panel = (title, shapes, groups) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
       <h4 class="workout-body-title">${title}</h4>
-      <svg class="workout-body-svg" viewBox="${title === "앞면" ? "150 0 620 1024" : "785 0 620 1024"}" role="img" aria-label="전신 ${title} 부위별 피로도 그림">
-        ${muscles}
+      <svg class="workout-body-svg" viewBox="${title === "앞면" ? "150 0 620 1024" : "785 0 620 1024"}" role="img" aria-label="전신 ${title} 세부 부위별 피로도 그림">
+        ${bodyPaths(shapes)}
       </svg>
-      <div class="workout-body-labels">${labelRows(parts)}</div>
+      <div class="workout-body-labels" data-workout-fatigue-labels ${fatigueListOpen ? "" : "hidden"}>${labelRows(groups)}</div>
     </section>`;
   return `<div class="card stack">
     <div class="workout-ex-head"><div class="workout-ex-main">
       <h3 class="card-title">부위별 피로도</h3>
-      <p class="card-desc">완료한 세트의 자극 비율·실패지점 여부·횟수를 유효세트로 환산하고, 경과일에 따라 회복을 반영한 추정값입니다. 의학적 진단이 아닙니다.</p>
-    </div></div>
+      <p class="card-desc">완료한 세트의 세부 부위 자극 비율·실패지점 여부·횟수를 유효세트로 환산하고, 경과일에 따라 회복을 반영한 추정값입니다. 의학적 진단이 아닙니다.</p>
+    </div>
+    <button type="button" class="btn workout-fatigue-toggle" data-workout-fatigue-toggle
+      aria-expanded="${fatigueListOpen}">${fatigueListOpen ? "부위 목록 접기" : "부위 목록 펼치기"}</button></div>
     <div class="workout-body-grid">
-      ${panel("앞면", frontMuscles, ["승모", "어깨", "가슴", "이두", "전완", "복근", "대퇴사두", "종아리"])}
-      ${panel("뒷면", backMuscles, ["승모", "어깨", "등", "삼두", "전완", "둔근", "햄스트링", "종아리"])}
+      ${panel("앞면", BODY_FRONT, FATIGUE_FRONT_GROUPS)}
+      ${panel("뒷면", BODY_BACK, FATIGUE_BACK_GROUPS)}
     </div>
     <p class="card-desc workout-fatigue-basis">산정 근거: IUSCA 근비대 포지션 스탠드(Schoenfeld et al., 2021)의 볼륨·실패지점 근접도, RP(Israetel) SFR·볼륨 랜드마크(MV·MEV·MAV·MRV), Schoenfeld 『Science and Development of Muscle Hypertrophy』의 자극 대 피로 균형, ACSM·NSCA 가이드라인의 회복 주기를 참고했습니다. 실패지점 세트는 1.25배, 회복은 약 48~72시간에 걸쳐 지수 감소로 반영합니다.</p>
   </div>`;
@@ -412,6 +477,14 @@ function setSaveState(el, text) {
 }
 
 function bind(el, monday) {
+  el.querySelector("[data-workout-fatigue-toggle]")?.addEventListener("click", (e) => {
+    fatigueListOpen = !fatigueListOpen;
+    e.currentTarget.setAttribute("aria-expanded", String(fatigueListOpen));
+    e.currentTarget.textContent = fatigueListOpen ? "부위 목록 접기" : "부위 목록 펼치기";
+    el.querySelectorAll("[data-workout-fatigue-labels]").forEach((box) => {
+      box.hidden = !fatigueListOpen;
+    });
+  });
   el.querySelectorAll("[data-workout-date]").forEach((b) =>
     b.addEventListener("click", () => { selectedDate = b.dataset.workoutDate; draw(el, mondayOf(selectedDate)); }));
   el.querySelectorAll("[data-workout-week]").forEach((b) =>
@@ -497,9 +570,10 @@ function bind(el, monday) {
       catalog = Array.isArray(a) ? a : [];
       rawNames = Array.isArray(b) ? b : [];
     } catch { /* DB 로딩 실패 시 직접 입력만 허용 */ }
-    const BODY_PART_KO = { chest: "가슴", back: "등", legs: "대퇴사두", shoulders: "어깨",
-      biceps: "이두", triceps: "삼두", core: "복근", forearms: "전완",
-      fullBody: "등", cardio: "복근", stretching: "복근", other: "복근" };
+    const BODY_PART_KO = { chest: "대흉근 중부", back: "광배근 상부", legs: "대퇴직근",
+      shoulders: "측면 삼각근", biceps: "이두근", triceps: "삼두근 외측두", core: "중복근",
+      forearms: "전완 굴곡근", fullBody: "광배근 상부", cardio: "중복근",
+      stretching: "중복근", other: "중복근" };
     let pickedMuscles = null;
     openGenericModal({
       title: `DAY ${routine.day} 종목 추가`,

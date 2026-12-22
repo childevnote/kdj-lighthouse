@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -46,11 +46,26 @@ check("휴식 삭제 시 6일 주기", workoutRoutineForDate("2026-12-22", noRes
 const fatigueLogs = [1,2,3,4].map((set_no)=>({date:"2026-12-22",exercise:"바벨 벤치프레스",set_no,reps:8,done:1,to_failure:set_no===4?1:0}));
 const f0 = muscleFatigue(fatigueLogs, {rest:true,offset:0,extra:{}}, "2026-12-22");
 const f3 = muscleFatigue(fatigueLogs, {rest:true,offset:0,extra:{}}, "2026-12-25");
-check("피로도 가슴>삼두·경과일", f0.find(r=>r.part==="가슴").fatigue > f0.find(r=>r.part==="삼두").fatigue
-  && f0.find(r=>r.part==="가슴").daysAgo === 0);
-check("피로도 회복 감소", f3.find(r=>r.part==="가슴").fatigue < f0.find(r=>r.part==="가슴").fatigue
-  && f3.find(r=>r.part==="가슴").daysAgo === 3);
-check("자극 비율 숫자 표기", muscleText([["가슴",70],["삼두",20]]) === "가슴 70% · 삼두 20%");
+check("피로도 대흉근 중부>삼두근 장두·경과일",
+  f0.find(r=>r.part==="대흉근 중부").fatigue > f0.find(r=>r.part==="삼두근 장두").fatigue
+  && f0.find(r=>r.part==="대흉근 중부").daysAgo === 0);
+check("피로도 회복 감소", f3.find(r=>r.part==="대흉근 중부").fatigue < f0.find(r=>r.part==="대흉근 중부").fatigue
+  && f3.find(r=>r.part==="대흉근 중부").daysAgo === 3);
+check("자극 비율 숫자 표기", muscleText([["대흉근 중부",45],["삼두근 장두",8]]) === "대흉근 중부 45% · 삼두근 장두 8%");
+// 세부 부위: 앞면 23종·뒷면 22종(전완 신전근 중복 제외 총 44종)
+check("세부 부위 목록", FATIGUE_FRONT_GROUPS.flatMap(([,x])=>x).length === 23
+  && FATIGUE_BACK_GROUPS.flatMap(([,x])=>x).length === 22
+  && f0.length === 44
+  && ["전면 삼각근","대흉근 하부","내복사근","장내전근","장지신근","능형근","소원근",
+      "삼두근 내측두","척추기립근","중둔근","반막양근","가자미근"].every((x)=>f0.some((r)=>r.part===x)));
+check("기존 종목 자극이 전부 세부 부위", WORKOUT_DAYS.every((r)=>r.exercises.every((e)=>
+  e.muscles.every(([part])=>f0.some((x)=>x.part===part)))));
+check("구 대분류 자극 세부 매핑", (() => {
+  const parts = expandMuscleParts([["가슴",100],["햄스트링",100]]);
+  return parts.reduce((sum,[,pct])=>sum+pct,0) === 200
+    && parts.some(([part,pct])=>part==="대흉근 중부" && pct===50)
+    && parts.some(([part,pct])=>part==="반막양근" && pct===25);
+})());
 const catalog = JSON.parse(readFileSync(new URL("../public/data/default_exercises.json", import.meta.url), "utf8").replace(/^\uFEFF/,""));
 const rawCatalog = JSON.parse(readFileSync(new URL("../public/data/raw_scraped_exercises.json", import.meta.url), "utf8"));
 check("기본 운동 DB 파일", catalog.length === 639 && rawCatalog.length === 593 && catalog[0].names.ko);
@@ -63,6 +78,8 @@ const bodyMap = await import("../public/js/body-map.js");
 check("신체 구획 벡터(앞43·뒤25)", bodyMap.BODY_FRONT.length === 43
   && bodyMap.BODY_BACK.length === 25
   && bodyMap.BODY_FRONT.every((x) => x.d.startsWith("M") && x.d.endsWith("Z")));
+check("부위 목록 접힘 기본·펼치기 토글", workoutSrc.includes("data-workout-fatigue-toggle")
+  && workoutSrc.includes("부위 목록 펼치기") && workoutSrc.includes("let fatigueListOpen = false"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
 check("종목 세트 수 조정·0이면 삭제", (() => {
@@ -136,7 +153,7 @@ r = await call("GET", "/api/workouts/plan");
 check("루틴 설정 기본값", r.status === 200 && r.data.plan.rest === true && r.data.plan.offset === 0);
 r = await call("PUT", "/api/workouts/plan", {
   rest: false, offset: 2,
-  extra: { "1": [{ name: "인클라인 덤벨 플라이", sets: 3, target: "10~12", muscles: [["가슴", 100]] }] },
+  extra: { "1": [{ name: "인클라인 덤벨 플라이", sets: 3, target: "10~12", muscles: [["대흉근 중부", 100]] }] },
 });
 check("휴식 삭제·순서 이동·종목 추가 저장", r.status === 200
   && r.data.plan.rest === false && r.data.plan.offset === 2
@@ -157,7 +174,7 @@ r = await call("PUT", "/api/workouts/plan", {
 });
 check("빈 종목 이름 400", r.status === 400);
 r = await call("PUT", "/api/workouts/plan", {
-  rest: true, offset: 0, extra: { "1": [{ name: "x", sets: 3, target: "10", muscles: [["가슴", 50]] }] },
+  rest: true, offset: 0, extra: { "1": [{ name: "x", sets: 3, target: "10", muscles: [["대흉근 중부", 50]] }] },
 });
 check("자극 비율 합계 100 아니면 400", r.status === 400);
 
