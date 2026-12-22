@@ -2308,6 +2308,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-shift .btn { min-height: 40px; }
 .workout-custom-badge { display: inline-block; vertical-align: 2px; padding: 2px var(--sp-2); border-radius: 999px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; font-weight: 750; }
 .workout-ex-delete { flex: none; min-height: 40px; }
+.workout-ex-replace { flex: none; min-height: 40px; }
 .workout-add-exercise { width: 100%; min-height: 44px; }
 @media (max-width: 768px) {
   .workout-setting-row { flex-direction: column; gap: var(--sp-2); }
@@ -2319,7 +2320,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-ex-card { min-width: 0; padding: var(--sp-3); }
 .workout-ex-card .workout-ex-head { flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-3); }
 .workout-ex-card .workout-ex-main { flex: 1 1 100%; }
-.workout-ex-card .workout-ex-actions { margin-left: 0; gap: var(--sp-2); }
+.workout-ex-card .workout-ex-actions { margin-left: 0; gap: var(--sp-2); flex-wrap: wrap; max-width: 100%; }
 .workout-ex-card .workout-set {
   grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1fr);
   grid-template-areas: "no weight reps" "no failure done";

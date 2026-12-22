@@ -133,6 +133,13 @@ check("오늘 루틴 부위 점선 표시·앞뒷면 글자 제거",
 check("호버 근육 다른 색·카드 스타일", styleCss.includes("path[data-body-part].is-hovered")
   && styleCss.includes("fill: var(--down)")
   && styleCss.includes(".workout-body-tip-name"));
+check("종목 교체 순서·세트 유지",
+  (() => { const list = exercisesOfPlan(WORKOUT_DAYS[0],
+      { sets: { 1: { "바벨 벤치프레스": 5 } },
+        replace: { 1: { "바벨 벤치프레스": { name: "덤벨 벤치프레스", target: "8~10" } } } });
+    return list[0].name === "덤벨 벤치프레스" && list[0].sets === 5
+      && list[0].replacedFrom === "바벨 벤치프레스" && list[1].name === "인클라인 덤벨 프레스"
+      && workoutSrc.includes("data-workout-replace-exercise"); })());
 check("종목 카드 최대 5열·남은 카드 열 정렬",
   workoutSrc.includes('class="workout-exercises"')
   && styleCss.includes("grid-template-columns: repeat(5, minmax(0, 1fr))"));
@@ -237,6 +244,16 @@ r = await call("PUT", "/api/workouts/plan", {
   rest: true, offset: 0, extra: { "1": [{ name: "x", sets: 3, target: "10", muscles: [["대흉근 중부", 50]] }] },
 });
 check("자극 비율 합계 100 아니면 400", r.status === 400);
+r = await call("PUT", "/api/workouts/plan", {
+  rest: true, restDow: 1, offset: 0, extra: {}, sets: {},
+  replace: { "1": { "바벨 벤치프레스": { name: "덤벨 벤치프레스", target: "8~10" } } },
+});
+check("종목 교체 저장", r.status === 200
+  && r.data.plan.replace["1"]["바벨 벤치프레스"].name === "덤벨 벤치프레스");
+r = await call("PUT", "/api/workouts/plan", {
+  rest: true, offset: 0, extra: {}, replace: { "9": { "x": { name: "y" } } },
+});
+check("잘못된 DAY 교체 400", r.status === 400);
 
 // 종목 타깃 비율 DB 조회 (별칭 포함)
 sqlite.exec(`CREATE TABLE IF NOT EXISTS exercise_muscle_targets (

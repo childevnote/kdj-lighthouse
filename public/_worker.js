@@ -5650,7 +5650,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const row = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
-      let plan = { rest: true, restDow: 1, offset: 0, extra: {}, sets: {} };
+      let plan = { rest: true, restDow: 1, offset: 0, extra: {}, sets: {}, replace: {} };
       if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
       return json({ plan });
     }
@@ -5720,9 +5720,45 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
           sets[dayKey][name] = count;
         }
       }
+      // 종목 교체: replace[DAY][원래 종목명] = { name, target?, muscles? } (순서·세트 유지)
+      const replaceIn = b.replace && typeof b.replace === "object" && !Array.isArray(b.replace) ? b.replace : {};
+      const replace = {};
+      for (const [dayKey, map] of Object.entries(replaceIn)) {
+        if (!/^[1-6]$/.test(dayKey) || !map || typeof map !== "object" || Array.isArray(map)
+          || Object.keys(map).length > 20) {
+          throw new HttpError(400, "종목 교체 형식이 올바르지 않습니다.");
+        }
+        replace[dayKey] = {};
+        for (const [origName, item] of Object.entries(map)) {
+          const name = String(item?.name || "").trim();
+          const target = String(item?.target || "10~12").trim();
+          if (!origName.trim() || origName.length > 80 || !name || name.length > 80) {
+            throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
+          }
+          if (!target || target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
+          let muscles;
+          if (item?.muscles != null) {
+            if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
+              throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
+            }
+            muscles = item.muscles.map((m) => {
+              const part = String(Array.isArray(m) ? m[0] : "").trim();
+              const pct = Number(Array.isArray(m) ? m[1] : NaN);
+              if (!part || part.length > 40 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
+                throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
+              }
+              return [part, pct];
+            });
+            if (muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
+              throw new HttpError(400, "자극 비율 합계는 100%여야 합니다.");
+            }
+          }
+          replace[dayKey][origName] = { name, target, ...(muscles ? { muscles } : {}) };
+        }
+      }
       if (!rest) restDow = null;
       else if (restDow == null) restDow = ((1 + offset) % 7 + 7) % 7;
-      const plan = { rest, restDow, offset: b.restDow == null && rest ? 0 : offset, extra, sets };
+      const plan = { rest, restDow, offset: b.restDow == null && rest ? 0 : offset, extra, sets, replace };
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
