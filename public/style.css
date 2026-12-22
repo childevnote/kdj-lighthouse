@@ -2394,7 +2394,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-body-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
 .workout-body-panel { min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
 .workout-body-title { margin: 0 0 var(--sp-2); font-size: 14px; font-weight: 800; text-align: center; }
-.workout-body-svg { display: block; width: min(100%, 260px); height: auto; margin: 0 auto; }
+.workout-body-svg { display: block; width: min(100%, 300px); height: auto; margin: 0 auto; }
 .workout-body-base { fill: var(--accent); }
 .workout-body-labels { display: flex; flex-direction: column; margin-top: var(--sp-3); }
 .workout-body-label { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center;

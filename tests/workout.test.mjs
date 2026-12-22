@@ -59,6 +59,10 @@ check("자극 그래프 제거·피로도 근거 명시", !workoutSrc.includes("
   && workoutSrc.includes("IUSCA") && workoutSrc.includes("default_exercises.json"));
 check("피로도 전신 앞면·뒷면 표시", workoutSrc.includes('panel("앞면"')
   && workoutSrc.includes('panel("뒷면"') && workoutSrc.includes("workout-body-svg"));
+const bodyMap = await import("../public/js/body-map.js");
+check("신체 구획 벡터(앞43·뒤25)", bodyMap.BODY_FRONT.length === 43
+  && bodyMap.BODY_BACK.length === 25
+  && bodyMap.BODY_FRONT.every((x) => x.d.startsWith("M") && x.d.endsWith("Z")));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
 check("종목 세트 수 조정·0이면 삭제", (() => {
