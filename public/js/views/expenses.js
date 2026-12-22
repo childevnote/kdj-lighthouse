@@ -42,6 +42,7 @@ let expenseQuery = "";
 let expensePage = null; // null이면 URL에서 읽음
 let pendingExpenseId = null; // 전역 검색에서 넘어온 지출 건 (해당 월·페이지로 이동해 강조)
 let expenseScrollAnchor = null; // 수정 중 행의 화면 위치 (낙관적 렌더·서버 재조회 렌더에서 복원)
+const expandedExpenseIds = new Set(); // 모바일에서 할인·적립·누적을 펼친 행
 
 // 모달 스크롤 잠금 중에는 window.scrollY가 아니라 body top에 원래 위치가 들어 있다.
 function effectiveScrollY() {
@@ -206,18 +207,21 @@ export async function renderExpenses() {
   const monthOptions = months.slice().reverse().map((m) =>
     `<option value="${m}" ${m === expenseMonth ? "selected" : ""}>${m.slice(0, 4)}년 ${+m.slice(5, 7)}월</option>`).join("");
 
-  const expRowHtml = (e, lastCol) => `<tr class="clickable" data-expense="${e.id}">
-      <td class="mono" data-label="결제일시">${esc(String(e.paid_at || "").slice(0, 16).replace("T", " "))}</td>
-      <td style="text-align:left" data-label="이름"><b style="font-weight:600">${esc(e.name)}</b>${e.io === "수익" ? ' <span class="badge tag-gray">수익</span>' : ""}</td>
-      <td style="text-align:left" data-label="유형">${expTag(e.category, EXPENSE_CATEGORIES)}</td>
-      <td style="text-align:left" data-label="종류">${expTag(e.method, EXPENSE_METHODS)}</td>
-      <td style="text-align:left" data-label="기록 출처">${expTag(e.source, EXPENSE_SOURCES)}</td>
-      <td data-label="금액">${won(e.amount)}</td>
-      <td class="neg" data-label="할인">${e.card_discount ? "-" + won(e.card_discount) : "-"}</td>
-      <td class="neg" data-label="적립">${e.prime ? "-" + won(e.prime) : "-"}</td>
-      <td data-label="실지출"><b>${won(expenseNet(e))}</b></td>
-      <td class="muted" data-label="누적">${lastCol}</td>
+  const expRowHtml = (e, lastCol) => {
+    const expanded = expandedExpenseIds.has(e.id);
+    return `<tr class="clickable${expanded ? " exp-expanded" : ""}" data-expense="${e.id}">
+      <td class="mono exp-date" data-label="결제일시"><span>${esc(String(e.paid_at || "").slice(0, 16).replace("T", " "))}</span><button type="button" class="exp-expand" data-expense-expand="${e.id}" aria-expanded="${expanded}" aria-label="할인·적립·누적 ${expanded ? "접기" : "펼치기"}">${expanded ? "접기" : "펼치기"}</button></td>
+      <td class="exp-field" style="text-align:left" data-label="이름"><b style="font-weight:600">${esc(e.name)}</b>${e.io === "수익" ? ' <span class="badge tag-gray">수익</span>' : ""}</td>
+      <td class="exp-field exp-pill-field" style="text-align:left" data-label="유형">${expTag(e.category, EXPENSE_CATEGORIES)}</td>
+      <td class="exp-field exp-pill-field" style="text-align:left" data-label="종류">${expTag(e.method, EXPENSE_METHODS)}</td>
+      <td class="exp-field exp-pill-field" style="text-align:left" data-label="기록 출처">${expTag(e.source, EXPENSE_SOURCES)}</td>
+      <td class="exp-field" data-label="금액">${won(e.amount)}</td>
+      <td class="exp-field exp-detail neg" data-label="할인">${e.card_discount ? "-" + won(e.card_discount) : "-"}</td>
+      <td class="exp-field exp-detail neg" data-label="적립">${e.prime ? "-" + won(e.prime) : "-"}</td>
+      <td class="exp-field" data-label="실지출"><b>${won(expenseNet(e))}</b></td>
+      <td class="exp-field exp-detail muted" data-label="누적">${lastCol}</td>
     </tr>`;
+  };
 
   el.innerHTML = `
     ${pageHead("지출", "월 예산·카드 실적과 혜택 관리")}
@@ -343,7 +347,7 @@ export async function renderExpenses() {
     const tableBox = $("#exp-table", el);
     tableBox.innerHTML = `${listCountHtml(list.length, {
         label: q ? "검색 결과" : `${+expenseMonth.slice(5, 7)}월`,
-      })}<div class="table-wrap resp-table"><table>
+      })}<div class="table-wrap resp-table expense-table"><table>
       <thead><tr><th>결제일시</th><th>이름</th><th>유형</th><th>종류</th><th>기록 출처</th><th>금액</th><th>할인</th><th>적립</th><th>실지출</th><th>${lastHead}</th></tr></thead>
       <tbody>${shown.map((e) => expRowHtml(e, q ? esc(expMonthOf(e)) : won(e._cumNet))).join("")
         || '<tr><td colspan="10" class="empty">내역이 없습니다</td></tr>'}</tbody>
@@ -355,6 +359,17 @@ export async function renderExpenses() {
       paintExpTable(true);
     });
     if (scrollTop) tableBox.scrollIntoView({ behavior: "smooth", block: "start" });
+    $$("[data-expense-expand]", tableBox).forEach((btn) =>
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const id = Number(btn.dataset.expenseExpand);
+        const expanded = !expandedExpenseIds.has(id);
+        if (expanded) expandedExpenseIds.add(id); else expandedExpenseIds.delete(id);
+        btn.closest("tr")?.classList.toggle("exp-expanded", expanded);
+        btn.setAttribute("aria-expanded", String(expanded));
+        btn.setAttribute("aria-label", `할인·적립·누적 ${expanded ? "접기" : "펼치기"}`);
+        btn.textContent = expanded ? "접기" : "펼치기";
+      }));
     $$("[data-expense]", tableBox).forEach((row) =>
       row.addEventListener("click", () => {
         const item = byId.get(Number(row.dataset.expense));

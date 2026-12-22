@@ -29,6 +29,18 @@ for (const [file, labels] of Object.entries(views)) {
     labels.every((l) => src.includes(`data-label="${l}"`)));
 }
 
+const expSrc = read("public/js/views/expenses.js");
+check("모바일 지출: 할인·적립·누적은 펼칠 때만+날짜 제외 2열+알약 너비 맞춤",
+  expSrc.includes("expandedExpenseIds") &&
+  expSrc.includes("data-expense-expand") &&
+  expSrc.includes("exp-detail") &&
+  css.includes(".expense-table tbody tr:not(:has(> td.empty))") &&
+  css.includes("grid-template-columns: repeat(2, minmax(0, 1fr))") &&
+  css.includes(".expense-table tbody td.exp-detail { display: none; }") &&
+  css.includes(".expense-table tbody tr.exp-expanded td.exp-detail { display: flex; }") &&
+  css.includes("width: fit-content") &&
+  read("UI_RULES.md").includes("할인·적립·누적은 행별 펼치기"));
+
 check("UI_RULES에 카드형 표 규칙 명시",
   read("UI_RULES.md").includes(".resp-table"));
 

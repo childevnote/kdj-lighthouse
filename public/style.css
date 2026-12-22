@@ -547,6 +547,7 @@ tbody tr:hover { background: var(--accent); }
 th:first-child, td:first-child { text-align: left; }
 td .cell-sub { color: var(--muted-foreground); font-size: 12.5px; }
 tr.clickable { cursor: pointer; }
+.exp-expand { display: none; } /* 모바일 지출 카드에서만 표시 */
 /* 전역 검색에서 넘어온 행 강조 (배경만, 레이아웃 속성 애니메이션 금지) */
 tr.row-flash { background: var(--accent); box-shadow: inset 3px 0 0 var(--foreground); }
 
@@ -1309,6 +1310,43 @@ h5.md-h, h6.md-h { font-size: 15px; }
   .resp-table td.empty { display: block; text-align: center; }
   .resp-table td.empty::before { content: none; }
   .resp-table td.report-open { display: none; }
+  /* 모바일 지출 카드: 결제일시만 한 줄 전체, 나머지 항목은 2열.
+     할인·적립·누적은 펼쳤을 때만 보이고, 알약은 글자 길이에 맞춘다. */
+  .expense-table tbody tr:not(:has(> td.empty)) {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--sp-4); row-gap: var(--sp-2);
+    padding: var(--sp-3) 0;
+  }
+  .expense-table tbody td.exp-date {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: var(--sp-3);
+    padding: 0;
+  }
+  .expense-table td.exp-date::before { flex: 0 0 auto; }
+  .expense-table td.exp-date > span { min-width: 0; }
+  .expense-table .exp-expand {
+    display: inline-flex; align-items: center; justify-content: center;
+    margin-left: auto; min-height: 40px; padding: 4px 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--card); color: var(--muted-foreground);
+    font: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer;
+  }
+  .expense-table tbody td.exp-field {
+    display: flex; flex-direction: column; align-items: flex-start;
+    gap: 2px; padding: 0; text-align: left !important;
+  }
+  .expense-table tbody td.exp-field::before { font-size: 11.5px; }
+  .expense-table tbody td.exp-detail { display: none; }
+  .expense-table tbody tr.exp-expanded td.exp-detail { display: flex; }
+  /* 펼친 상태에서도 금액·실지출 쌍을 먼저, 할인·적립·누적을 그 아래에 둔다. */
+  .expense-table tbody td:nth-child(9) { order: 6; }
+  .expense-table tbody td:nth-child(7) { order: 7; }
+  .expense-table tbody td:nth-child(8) { order: 8; }
+  .expense-table tbody td:nth-child(10) { order: 9; }
+  .expense-table td.exp-pill-field .badge {
+    width: fit-content; max-width: 100%; justify-self: start;
+  }
+  .expense-table tbody td.empty { grid-column: 1 / -1; }
   .cal-cell { min-height: 74px; padding: 4px 4px; }
   .cal-dow { padding: 6px 4px; font-size: 11.5px; }
   .cal-day { width: 22px; height: 22px; font-size: 12.5px; }

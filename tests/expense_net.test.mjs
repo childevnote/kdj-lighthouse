@@ -18,7 +18,7 @@ check("혜택이 없으면 기준액 그대로",
   expenseNet({ amount: 10000, actual: 8000 }) === 8000);
 
 check("목록 행 실지출은 혜택 차감 후 값 표시",
-  exp.includes('<td data-label="실지출"><b>${won(expenseNet(e))}</b></td>'));
+  exp.includes('<td class="exp-field" data-label="실지출"><b>${won(expenseNet(e))}</b></td>'));
 check("누적도 같은 expenseNet 사용", exp.includes("cumNet += expenseNet(e)"));
 check("유형별·일별 집계도 같은 expenseNet 사용",
   exp.includes("+ net;") && exp.includes("daily[d - 1].value += net;"));
