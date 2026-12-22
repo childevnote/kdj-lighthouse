@@ -672,4 +672,75 @@ check("승인 문자 별칭 중복 판정", r.status === 200 && r.data.duplicate
   sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === smsCountBefore,
   JSON.stringify(r.data));
 
+// 토스 상세 내역(개별 건): 제목·금액·결제방법·결제일시·캐시백만 본다.
+// 카테고리·결제수단·잔액·사용처의 다른 값은 무시한다 (합성 텍스트).
+const tossDetail = [
+  "상세 내역 숨기기", "가짜교통", "-12,345원",
+  "카테고리 설정 다른분류", "메모 메모를 남겨보세요", "지출 합계에 포함",
+  "결제수단 가짜뱅크 체크카드", "결제방법 체크카드 국내",
+  "결제일시 2026년 12월 20일 09:10", "거래 후 잔액 999,999원",
+  "캐시백 321원", "사용처 전혀다른이름", "더치페이 하기",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossDetail }, headers: auth3 });
+check("토스 상세 내역 1건 기록", r.status === 200 && r.data.format === "toss-detail" &&
+  r.data.parsed === 1 && r.data.created === 1 && r.data.duplicate === 0,
+  JSON.stringify(r.data));
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜교통'").get();
+check("토스 상세 행 내용(제목·체크카드 계좌이체·캐시백 적립·다른 항목 무시)",
+  !!exp && exp.amount === 12345 && exp.actual === 12345 &&
+  exp.method === "계좌이체" && exp.prime === 321 && exp.card_discount === 0 &&
+  exp.paid_at === "2026-12-20T09:10" && exp.source === "사진입력",
+  JSON.stringify(exp));
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossDetail }, headers: auth3 });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜교통'").get();
+check("토스 상세 재전송 중복·캐시백 이중 합산 없음",
+  r.data.created === 0 && r.data.duplicate === 1 && exp.prime === 321,
+  JSON.stringify(r.data));
+
+// 캐시백 항목이 없으면 적립 0, 신용카드 결제방법은 신용카드
+const tossDetailNoCashback = [
+  "상세 내역 숨기기", "가짜서점상세", "-8,765원",
+  "결제수단 가짜카드", "결제방법 신용카드 일시불",
+  "결제일시 2026년 12월 3일 10:20", "거래 후 잔액 111,111원",
+  "사용처 다른표기",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense",
+  { body: { text: tossDetailNoCashback }, headers: auth3 });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜서점상세'").get();
+check("토스 상세 캐시백 없음·신용카드", r.data.created === 1 && !!exp &&
+  exp.method === "신용카드" && exp.prime === 0, JSON.stringify(exp));
+
+// 기존 행(승인 문자 등)과 매칭되면 종류·캐시백만 채우고, 잠긴 적립은 유지
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '가짜마트상세', '2026-12-20T11:30', 5000, 5000, '기타', '신용카드', '지출', '2026-12', '자동입력')`).run();
+const tossDetailExisting = [
+  "상세 내역 숨기기", "가짜마트상세", "-5,000원",
+  "결제방법 체크카드 국내", "결제일시 2026년 12월 20일 11:30",
+  "캐시백 100원", "사용처 다른표기",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense",
+  { body: { text: tossDetailExisting }, headers: auth3 });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜마트상세'").get();
+check("토스 상세 기존 행 종류·캐시백 반영", r.data.created === 0 &&
+  r.data.duplicate === 1 && exp.method === "계좌이체" && exp.prime === 100,
+  JSON.stringify(exp));
+r = await call("PATCH", `/api/expenses/${exp.id}`, { headers: session, body: { prime: 50 } });
+check("적립 수동 수정(잠금)", r.status === 200, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/expense",
+  { body: { text: tossDetailExisting }, headers: auth3 });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜마트상세'").get();
+check("잠긴 적립은 상세 재전송으로 안 덮음", r.data.duplicate === 1 && exp.prime === 50,
+  JSON.stringify(exp));
+
+// 결제방법을 알아볼 수 없으면 기록하지 않는다 (안전 모드)
+const detailCountBefore = sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c;
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "상세 내역 숨기기", "가짜불명", "-1,000원",
+  "결제방법 알수없음", "결제일시 2026년 12월 20일 12:00",
+].join("\n") } });
+check("토스 상세 결제방법 불명 422·미기록", r.status === 422 &&
+  r.data.format === "toss-detail" &&
+  sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === detailCountBefore,
+  JSON.stringify(r.data));
+
 finish();

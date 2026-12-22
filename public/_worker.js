@@ -3104,7 +3104,8 @@ function parseExpenseSms(text) {
 }
 
 
-// 사진 OCR 지출 파싱: 신한카드 카드이용내역 / KB 계좌 내역 / 토스 전체 내역 화면.
+// 사진 OCR 지출 파싱: 토스 상세 내역 / 신한카드 카드이용내역 / KB 계좌 내역 /
+// 토스 전체 내역 화면.
 // 실제 iOS OCR은 줄 순서가 화면 레이아웃과 다르고 여러 항목이 한 줄로
 // 합쳐져 오므로, 줄 단위가 아니라 일시/날짜 앵커 기준 토큰 스트림으로 나눈다.
 // 반환: { format: "shinhan"|"kb"|"toss"|null, items: [...] }
@@ -3132,6 +3133,86 @@ function parsePhotoExpenseOcr(text) {
         /^\d+$/.test(toks[0]))) toks.shift();
     return toks.join(" ").replace(/^[^가-힣A-Za-z0-9(]+/, "").trim();
   };
+
+  // --- 토스 상세 내역 (개별 건) ---
+  // 제목(사용처 이름)·상단 음수 금액·결제방법·결제일시·캐시백만 본다.
+  // 카테고리·메모·결제수단·거래 후 잔액·사용처 등 다른 항목은 읽지 않는다.
+  const isTossDetail = /상세\s*내역/.test(flat) &&
+    /결제\s*방법/.test(flat) && /결제\s*일시/.test(flat);
+  if (isTossDetail) {
+    const detailDiag = (neg = 0, pos = 0, pattern = "NLAD") => ({
+      mode: "detail", dates: 1, labels: 2,
+      neg_amounts: neg, pos_amounts: pos, pattern,
+    });
+    const amountMatch = flat.match(/[-−–—]\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/);
+    if (!amountMatch) {
+      return { format: "toss-detail", items, skipped: skipped + 1,
+        diag: detailDiag(0, 0, "NLD") };
+    }
+    const amount = amtVal(amountMatch[1]);
+    // 제목은 상단 금액 바로 앞 텍스트다. 상태바·화면 제목·아이콘 글자만 걷어낸다.
+    let name = cleanOcrName(flat.slice(0, amountMatch.index)
+      .replace(/상세\s*내역|숨기기/g, " ")
+      .replace(/\bLTE\b|\b5G\b/gi, " "));
+    {
+      const toks = name.split(/\s+/).filter(Boolean);
+      if (toks.length > 1 && /^[A-Za-z]$/.test(toks[0]) &&
+          /[가-힣]/.test(toks.slice(1).join(" "))) {
+        name = toks.slice(1).join(" ");
+      }
+    }
+    // 라벨 뒤 구간만 본다. 다음 라벨이 나오면 그 앞에서 끊어 다른 항목 값을
+    // 끌어오지 않는다.
+    const segmentAfter = (labelRe, stopRe) => {
+      const lm = flat.match(labelRe);
+      if (!lm) return "";
+      const rest = flat.slice(lm.index + lm[0].length);
+      const stop = rest.search(stopRe);
+      return stop >= 0 ? rest.slice(0, stop) : rest;
+    };
+    const dateSeg = segmentAfter(/결제\s*일시/,
+      /거래\s*후\s*잔액|캐시백|사용처|더치페이/);
+    const dt = dateSeg.match(
+      /(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(\d{1,2}):(\d{2})/) ||
+      dateSeg.match(/(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(\d{1,2}):(\d{2})/);
+    const methodSeg = segmentAfter(/결제\s*방법/,
+      /결제\s*일시|거래\s*후\s*잔액|캐시백|사용처|더치페이/);
+    const method = /체크카드/.test(methodSeg) ? "계좌이체"
+      : /토스페이/.test(methodSeg) ? "토스페이"
+      : /카카오페이/.test(methodSeg) ? "카카오페이"
+      : /페이스페이/.test(methodSeg) ? "페이스페이"
+      : /페이코/.test(methodSeg) ? "페이코"
+      : /네이버페이|계좌\s*결제/.test(methodSeg) ? "계좌결제"
+      : /계좌\s*이체/.test(methodSeg) ? "계좌이체"
+      : /현금/.test(methodSeg) ? "현금"
+      : /포인트/.test(methodSeg) ? "포인트"
+      : /신용카드|카드/.test(methodSeg) ? "신용카드"
+      : null;
+    const cashbackSeg = segmentAfter(/캐시백/, /사용처|더치페이/);
+    const cashbackMatch = cashbackSeg.match(
+      /\+?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/);
+    const cashback = cashbackMatch
+      ? Math.min(amtVal(cashbackMatch[1]), amount) : 0;
+    if (!dt || !method || !validName(name) || !validAmount(amount)) {
+      return { format: "toss-detail", items, skipped: skipped + 1,
+        diag: detailDiag(1, cashback ? 1 : 0) };
+    }
+    const [y, mo, d, h, mi] = dt.slice(1, 6).map(Number);
+    const checkDate = new Date(Date.UTC(y, mo - 1, d, h, mi));
+    if (checkDate.getUTCFullYear() !== y || checkDate.getUTCMonth() !== mo - 1 ||
+        checkDate.getUTCDate() !== d || h > 23 || mi > 59) {
+      return { format: "toss-detail", items, skipped: skipped + 1,
+        diag: detailDiag(1, cashback ? 1 : 0) };
+    }
+    items.push({
+      name, amount, method, category: classifyExpense(name),
+      paid_at: `${y}-${pad(mo)}-${pad(d)}T${pad(h)}:${pad(mi)}`,
+      taxi: /택시|카카오\s*T/i.test(name), dateOnly: false,
+      prime: cashback, methodAuthoritative: true,
+    });
+    return { format: "toss-detail", items, skipped,
+      diag: detailDiag(1, cashback ? 1 : 0, cashback ? "NLADC" : "NLAD") };
+  }
 
   // --- 신한카드 카드이용내역 ---
   // 실제 OCR 순서: 가맹점 → 일시 → 본인/일시불/신용 라벨 → 금액 → 다음 가맹점 …
@@ -3903,6 +3984,18 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
           match.paid_at.slice(11, 16) === "00:00") {
         sets.push("paid_at = ?"); binds.push(item.paid_at); vals.paid_at = item.paid_at;
       }
+      // 토스 상세 내역의 결제방법·캐시백은 그 건의 확정값이다. 종류는
+      // 잠기지 않았으면 맞추고, 캐시백은 적립 칸에 한 번만 반영한다
+      // (재전송해도 더하지 않고, 기존 적립이 더 크면 내리지 않는다).
+      if (item.methodAuthoritative && !isFieldLocked(match, "method") &&
+          match.method !== item.method) {
+        sets.push("method = ?"); binds.push(item.method); vals.method = item.method;
+      }
+      if (Number(item.prime) > 0 && !isFieldLocked(match, "prime") &&
+          Number(item.prime) > Number(match.prime || 0)) {
+        sets.push("prime = ?"); binds.push(Number(item.prime));
+        vals.prime = Number(item.prime);
+      }
       if (sets.length) {
         // 단축어 수정도 version을 올려 옛 화면 저장이 충돌로 걸리게 한다.
         sets.push("version = version + 1", "updated_at = datetime('now')");
@@ -3917,17 +4010,18 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
     const rowId = await nextRowId(db, "expenses");
     const row = { id: rowId, user_id: USER_ID, name: item.name, paid_at: item.paid_at,
       amount: item.amount, actual: item.taxi ? 0 : item.amount,
-      card_discount: 0, prime: 0, category: item.category, method: item.method,
+      card_discount: 0, prime: Number(item.prime) || 0,
+      category: item.category, method: item.method,
       io: "지출", month: item.paid_at.slice(0, 7), notion_url: null,
       source: "사진입력", name_locked: 0, name_aliases: null, locked_fields: null,
       version: 1 };
     await atomicWrite(db, [{
       sql: `INSERT INTO expenses (id, user_id, name, paid_at, amount, actual, card_discount, prime,
         category, method, io, month, notion_url, source)
-       VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '사진입력')`,
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, '지출', ?, NULL, '사진입력')`,
       binds: [rowId, USER_ID, item.name, item.paid_at, item.amount,
-        item.taxi ? 0 : item.amount, item.category, item.method,
-        item.paid_at.slice(0, 7)],
+        item.taxi ? 0 : item.amount, Number(item.prime) || 0,
+        item.category, item.method, item.paid_at.slice(0, 7)],
     }], [rowChangeDesc("단축어", "expenses", null, row)]);
     consumed.add(rowId); // 같은 배치의 다음 동일 건이 방금 만든 행과 매칭되지 않게
     created++;
