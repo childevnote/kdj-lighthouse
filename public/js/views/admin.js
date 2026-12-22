@@ -883,36 +883,12 @@ export async function renderAdmin() {
       </div>
     </section>`;
 
-  // 인프라 구성도 + 전체 헬스체크 + 자동 스킬 실행 상태
-  const infraZone = (title, items) => `<div class="infra-zone">
-      <div class="infra-zone-title">${esc(title)}</div>
-      ${items.map(([t, dsc]) => `<div class="infra-box"><b>${esc(t)}</b><span>${esc(dsc)}</span></div>`).join("")}
-    </div>`;
+  // 인프라 구성도(그림 이미지 그대로) + 전체 헬스체크 + 자동 스킬 실행 상태
   const infraHtml = card("인프라 구성도", "데이터 정본은 Cloudflare D1 · 인증은 패스키(WebAuthn)", `
-    <div class="infra-grid">
-      ${infraZone("사용자 기기", [
-        ["iPhone 웹앱 · PC 브라우저", "패스키 로그인으로 Worker API 호출"],
-        ["iPhone 단축어", "승인문자·사진 OCR을 Bearer 토큰으로 전송"],
-      ])}
-      ${infraZone("Cloudflare (운영)", [
-        ["Pages 프론트 + Worker API", "인증 · 단축어 파서 · CRUD"],
-        ["D1 데이터베이스", "개인 데이터 정본"],
-        ["뉴스 크론 워커", "매시 수집 → Workers AI 정리 → D1"],
-      ])}
-      ${infraZone("외부 서비스", [
-        ["Google Calendar · Gmail", "일정 동기화(사이트→구글) · 메일 분류"],
-        ["Yahoo Finance · Open-Meteo", "시세·환율 · 날씨(실패 시 wttr.in)"],
-        ["Bing 뉴스 · jsDelivr", "뉴스 수집 · Pretendard 폰트 CDN"],
-      ])}
-      ${infraZone("Muse VM (자동화)", [
-        ["스킬 크론", "gm · ts · dq · mo · wb · cs 정기 실행"],
-        ["cs 즉시 동기화 훅", "60초 해시 감지 → 약 1분 내 구글 반영"],
-      ])}
-      ${infraZone("GitHub", [
-        ["childevnote/kdj-lighthouse", "main 푸시 → Pages 자동 배포"],
-      ])}
-    </div>
-    <p class="muted" style="margin-top:12px">흐름: 기기 → Worker API → D1 저장 · 스킬 크론은 API 토큰으로 사이트에 기록 · 코드 푸시는 자동 배포됩니다.</p>`);
+    <a class="infra-diagram" href="/infra-diagram.webp" target="_blank" rel="noopener">
+      <img src="/infra-diagram.webp" alt="KDJ Lighthouse 인프라 구성도" width="1680" height="1150" loading="lazy">
+    </a>
+    <p class="muted" style="margin-top:12px">이미지를 누르면 크게 볼 수 있습니다.</p>`);
 
   const hx = d.health_extra || {};
   const newsOk = (hx.news?.recent_26h ?? 0) > 0;
