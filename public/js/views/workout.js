@@ -1036,19 +1036,7 @@ function historyTabHtml() {
 }
 
 // ---------- 루틴 탭: 일주일 사이클 루틴 목록·현재 루틴 ----------
-function routineWeekHtml(routinePlan, monday) {
-  return `<div class="workout-week" aria-label="일주일 사이클">
-    ${Array.from({ length: 7 }, (_, i) => addDaysIso(monday, i)).map((d) => {
-      const r = workoutRoutineForDate(d, routinePlan);
-      return `<div class="workout-day workout-day-static">
-        <span class="workout-day-dow">${DOW[dowOf(d)]}</span>
-        <span class="workout-day-label">${r ? `DAY ${r.day}` : "휴식"}</span>
-        <span class="workout-day-part">${r ? esc(r.title) : ""}</span>
-      </div>`;
-    }).join("")}
-  </div>`;
-}
-function routineTabHtml(monday) {
+function routineTabHtml() {
   const n = normalizeWorkoutPlan(plan);
   if (!n.routines.length) {
     return `<div class="card stack">
@@ -1106,7 +1094,6 @@ function routineTabHtml(monday) {
       <label class="field"><span>루틴 이름</span>
         <input type="text" maxlength="40" data-workout-routine-name data-routine-id="${esc(editing.id)}" value="${esc(editing.name)}"></label>
       ${settingsHtml(editing, editing.id)}
-      ${routineWeekHtml(editing, monday)}
       <div class="workout-routine-day-seg">${daySeg}</div>
       ${exerciseCardsHtml({ day: WORKOUT_DAYS[editingDay - 1], planArg: editing,
         routineId: editing.id, mode: "routine" })}
@@ -1197,7 +1184,7 @@ function draw(el, monday) {
         <p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`)
     : `${head}<p class="workout-save-state" data-workout-state aria-live="polite"></p>${
       tab === "exercises" ? exercisesTabHtml()
-      : tab === "history" ? historyTabHtml() : routineTabHtml(monday)}`;
+      : tab === "history" ? historyTabHtml() : routineTabHtml()}`;
   bind(el, monday);
 }
 

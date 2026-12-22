@@ -2570,7 +2570,6 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-routine-row:first-child { border-top: 0; }
 .workout-routine-row .workout-ex-actions { flex-wrap: wrap; justify-content: flex-end; }
 .workout-routine-row .btn { min-height: 40px; }
-.workout-day-static { cursor: default; min-height: 76px; }
 .workout-routine-days { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); margin-top: var(--sp-4); }
 .workout-routine-day { min-width: 0; }
 .workout-routine-day-title { margin: 0 0 var(--sp-1); font-size: 13.5px; font-weight: 800; }
@@ -2589,7 +2588,6 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-routine-add-actions { display: inline-flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; }
 .workout-routine-row.editing { background: var(--muted); border-radius: var(--radius); padding-left: var(--sp-3); padding-right: var(--sp-3); }
 .workout-routine-edit .workout-settings { margin-top: var(--sp-4); }
-.workout-routine-edit .workout-week { margin-top: var(--sp-4); }
 .workout-routine-day-seg { margin-top: var(--sp-4); overflow-x: auto; }
 .workout-set-head-routine, .workout-ex-card .workout-set-routine {
   grid-template-columns: 36px minmax(0, 1fr) 24px; }

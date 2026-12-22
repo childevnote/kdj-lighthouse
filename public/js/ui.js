@@ -582,7 +582,7 @@ export function skeletonHtml(view, opts = {}) {
         return `${whead}<div class="stack">${skelRowsCard(8)}</div>`;
       }
       if (wtab === "routine") {
-        // 루틴 목록 + 수정 폼(설정·요일·DAY 선택·종목 카드) 배치
+        // 루틴 목록 + 수정 폼(설정·DAY 선택·종목 카드) 배치
         return `${whead}<div class="stack">${skelRowsCard(2)}</div>
           <div class="stack">${skelRowsCard(3)}</div>
           <div class="workout-exercises cols-2">${skelRowsCard(3).repeat(4)}</div>`;

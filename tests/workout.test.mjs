@@ -452,6 +452,10 @@ check("루틴 탭 복사·빈 루틴·수정 폼 안내", workoutTabSrc.includes
   && workoutTabSrc.includes("data-workout-routine-edit")
   && workoutTabSrc.includes("exerciseCardsHtml")
   && workoutTabSrc.includes("고치는 대로 즉시 자동 저장됩니다"));
+check("루틴 수정 폼 일주일 요일 스트립 제거", !workoutTabSrc.includes("routineWeekHtml")
+  && !workoutTabSrc.includes("workout-day-static")
+  && !styleCss.includes(".workout-day-static")
+  && !styleCss.includes(".workout-routine-edit .workout-week"));
 // 빈 루틴: 기본 종목 없이 저장되고, 목표 횟수 비우기·세트 0도 유지된다
 const blankFields = emptyWorkoutRoutineFields();
 check("빈 루틴 종목 없음", blankFields.blank === true
