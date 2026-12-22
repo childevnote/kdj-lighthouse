@@ -38,9 +38,9 @@ check("지출: 필터+남은 돈 카드+grid-4+도넛 2개+차트 grid-2",
   count(expenses, "skel-donut\"") === 2 && count(expenses, "grid-2") === 2);
 
 const admin = skeletonHtml("admin");
-check("관리: 섹션 seg+현황 탭(차트+grid-4+한도+구성도·헬스·상태코드·경로 전체너비, 에러 카드는 보안 탭)",
+check("관리: 섹션 seg+현황 탭(구성도+차트+grid-4+성능+grid-2 한도|헬스+상태코드·경로, 에러 카드는 보안 탭)",
   admin.includes("skel-seg") &&
-  count(admin, "skel-stat-card") === 4 && count(admin, "grid-2") === 0 &&
+  count(admin, "skel-stat-card") === 4 && count(admin, "grid-2") === 1 &&
   count(admin, "skel-card") >= 7);
 
 const tx = skeletonHtml("tx");

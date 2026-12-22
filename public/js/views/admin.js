@@ -313,7 +313,7 @@ const ADMIN_TABS = [
   { id: "status", label: "현황" },
   { id: "data", label: "데이터" },
   { id: "security", label: "보안" },
-  { id: "history", label: "변경기록" },
+  { id: "history", label: "변경" },
   { id: "skill", label: "스킬" },
 ];
 const adminTabFromUrl = () => {
@@ -1031,7 +1031,7 @@ export async function renderAdmin() {
   const statusTotal = r.by_status_7d.reduce((s, x) => s + x.c, 0) || 1;
   const barsCfg = adminBarOpts("건");
 
-  // Cloudflare 무료 한도 (자체 집계 근사값, UTC 자정 = KST 오전 9시 리셋)
+  // Cloudflare 한도 (자체 집계 근사값, UTC 자정 = KST 오전 9시 리셋)
   const q = d.quota || {};
   const lim = q.limits || {};
   const resetLeftMs = q.reset_at ? new Date(q.reset_at) - Date.now() : null;
@@ -1051,7 +1051,7 @@ export async function renderAdmin() {
   };
   const fmtCount = (n) => num(n, 0);
   const quotaHtml = card(
-    "Cloudflare 무료 한도",
+    "Cloudflare 한도",
     `Workers Free 플랜 · 일일 한도는 UTC 자정(KST 오전 9시) 리셋${resetLeft ? " · 다음 리셋 " + resetLeft : ""} · 자체 집계 근사값${q.d1_counting_since ? " (D1 카운팅 " + esc(q.d1_counting_since) + "부터)" : ""}`,
     `<div>
       ${quotaRow("Workers 요청 (오늘, UTC)", q.workers_requests_today_utc || 0, lim.workers_requests_day || 100000, fmtCount, "정적 파일 포함 자체 카운팅이라 실제보다 많을 수 있음")}
@@ -1254,8 +1254,7 @@ export async function renderAdmin() {
       ${statCard("응답 지연", pingMs + "ms", "관리 통계+핑 왕복 기준")}
     </div>
     <div class="stack">${perfHtml}</div>
-    <div class="stack">${quotaHtml}</div>
-    <div class="stack">${healthHtml}</div>
+    <div class="grid grid-2 stack">${quotaHtml}${healthHtml}</div>
     <div class="stack">${card("상태코드 (최근 7일)", "2xx 정상 · 3xx 리다이렉트 · 4xx/5xx 에러", `
         <div class="legend" style="gap:12px">
           ${r.by_status_7d.map((x, i) => `
@@ -1299,8 +1298,7 @@ export async function renderAdmin() {
     ${panel("security", `
     <div>${securityCardHtml()}</div>
     <div class="stack">${shortcutCardHtml()}</div>
-    <div class="stack">${errorSummaryHtml}</div>
-    <div class="stack">${errorTrendHtml}</div>
+    <div class="grid grid-2 stack">${errorSummaryHtml}${errorTrendHtml}</div>
     `)}
     ${panel("history", `
     <div>${historyCardHtml()}</div>

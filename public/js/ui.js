@@ -589,16 +589,15 @@ export function skeletonHtml(view) {
         <div class="grid grid-2 stack">${skelChartCard(200)}${skelChartCard()}</div>
         ${skelSection()}${skelFilters(skelSearch())}${skelTableCard(9)}`;
     case "admin":
-      // pageHead+섹션 seg → 현황 탭: 요청 추이 차트 → grid-4 → 성능 실측 → 한도 카드 → 구성도 → 헬스체크 → 상태코드 → 경로별 요청 (에러 카드는 보안 탭)
+      // pageHead+섹션 seg → 현황 탭: 구성도 → 요청 추이 차트 → grid-4 → 성능 실측 → grid-2(Cloudflare 한도|헬스체크) → 상태코드 → 경로별 요청 (에러 카드는 보안 탭 grid-2)
       return `${skelPageHead(skelSeg(340))}
+        <div style="margin-bottom:20px">${skelChartCard(320)}</div>
         ${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">${skelLine("90px", 16)}${skelLine("160px", 12, "margin-top:6px")}</div>${skelSeg(200)}</div>
           <div class="skel skel-chart" style="height:200px"></div>`)}
         <div style="margin-top:20px">${skeletonStats(4, "grid-4")}</div>
         <div class="stack">${skeletonCard(`${skelHead("90px")}<div class="perf-grid">${Array.from({ length: 6 }, () =>
           `<div class="skel-card">${skelLine("45%", 12)}${skelLine("65%", 28, "margin-top:12px")}${skelLine("55%", 12, "margin-top:8px")}<div class="skel skel-bar"></div></div>`).join("")}</div>`)}</div>
-        <div class="stack">${skelRowsCard(4)}</div>
-        <div class="stack">${skelRowsCard(5)}</div>
-        <div class="stack">${skelRowsCard(8)}</div>
+        <div class="grid grid-2 stack">${skelRowsCard(4)}${skelRowsCard(8)}</div>
         <div class="stack">${skelRowsCard(4)}</div>
         <div class="stack">${skelRowsCard(6)}</div>`;
     case "tx":

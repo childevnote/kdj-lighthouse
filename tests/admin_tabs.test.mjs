@@ -12,7 +12,7 @@ const components = readFileSync(new URL("../public/js/components.js", import.met
 // 섹션 탭: 기존 segTabs 컴포넌트 재사용, 5개 섹션
 check("segTabs 재사용 + 섹션 5개",
   admin.includes("segTabs(ADMIN_TABS") &&
-  ["현황", "데이터", "보안", "변경기록", "스킬"].every((l) => admin.includes(`label: "${l}"`)) &&
+  ["현황", "데이터", "보안", "변경", "스킬"].every((l) => admin.includes(`label: "${l}"`)) &&
   !admin.includes('label: "레지스트리"'));
 check("패널 5개 data-admin-panel",
   ["status", "data", "security", "history", "skill"]
@@ -65,6 +65,12 @@ check("segTabs mini 옵션", components.includes("mini = true"));
 // 스켈레톤이 새 배치(현황 탭)와 동일
 const skel = skeletonHtml("admin");
 check("스켈레톤: seg 자리 + 현황 카드 배치",
-  skel.includes("skel-seg") && skel.includes("grid-4"));
+  skel.includes("skel-seg") && skel.includes("grid-4") && skel.includes("grid grid-2 stack"));
+check("카드 이름: 변경 탭 + Cloudflare 한도 (무료 표기 없음)",
+  admin.includes('label: "변경"') && !admin.includes('label: "변경기록"') &&
+  admin.includes('"Cloudflare 한도"') && !admin.includes("Cloudflare 무료 한도"));
+check("2열 배치: 현황 한도|헬스체크, 보안 에러 원인|에러 추이 (모바일 1열은 grid-2 규칙)",
+  admin.includes('<div class="grid grid-2 stack">${quotaHtml}${healthHtml}</div>') &&
+  admin.includes('<div class="grid grid-2 stack">${errorSummaryHtml}${errorTrendHtml}</div>'));
 
 finish();
