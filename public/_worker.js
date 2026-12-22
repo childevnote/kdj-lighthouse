@@ -5224,7 +5224,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const row = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
-      let plan = { rest: true, offset: 0, extra: {} };
+      let plan = { rest: true, offset: 0, extra: {}, sets: {} };
       if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
       return json({ plan });
     }
@@ -5270,7 +5270,24 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
           return { name, sets, target, ...(muscles ? { muscles } : {}) };
         });
       }
-      const plan = { rest, offset, extra };
+      // 기본 종목 세트 수 조정: sets[DAY][종목명] = 0~10 (0이면 종목 삭제)
+      const setsIn = b.sets && typeof b.sets === "object" && !Array.isArray(b.sets) ? b.sets : {};
+      const sets = {};
+      for (const [dayKey, map] of Object.entries(setsIn)) {
+        if (!/^[1-6]$/.test(dayKey) || !map || typeof map !== "object" || Array.isArray(map)
+          || Object.keys(map).length > 30) {
+          throw new HttpError(400, "세트 수 조정 형식이 올바르지 않습니다.");
+        }
+        sets[dayKey] = {};
+        for (const [name, value] of Object.entries(map)) {
+          const count = Number(value);
+          if (!name.trim() || name.length > 80 || !Number.isInteger(count) || count < 0 || count > 10) {
+            throw new HttpError(400, "세트 수 조정 값이 올바르지 않습니다.");
+          }
+          sets[dayKey][name] = count;
+        }
+      }
+      const plan = { rest, offset, extra, sets };
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();

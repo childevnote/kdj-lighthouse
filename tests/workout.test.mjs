@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, muscleFatigue, muscleText, exercisesOfPlan } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -61,6 +61,12 @@ check("피로도 전신 앞면·뒷면 표시", workoutSrc.includes('panel("앞�
   && workoutSrc.includes('panel("뒷면"') && workoutSrc.includes("workout-body-svg"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
+check("종목 세트 수 조정·0이면 삭제", (() => {
+  const planArg = { rest: true, offset: 0, extra: {}, sets: { "1": { "바벨 벤치프레스": 2, "덤벨 레터럴 레이즈": 0 } } };
+  const list = exercisesOfPlan(WORKOUT_DAYS[0], planArg);
+  return list.find((e) => e.name === "바벨 벤치프레스").sets === 2
+    && !list.some((e) => e.name === "덤벨 레터럴 레이즈") && list.length === 6;
+})());
 
 const index = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -133,6 +139,13 @@ check("휴식 삭제·순서 이동·종목 추가 저장", r.status === 200
   && r.data.plan.extra["1"][0].name === "인클라인 덤벨 플라이");
 r = await call("GET", "/api/workouts/plan");
 check("루틴 설정 조회 반영", r.data.plan.rest === false && r.data.plan.extra["1"].length === 1);
+r = await call("PUT", "/api/workouts/plan", {
+  rest: true, offset: 0, extra: {}, sets: { "1": { "바벨 벤치프레스": 2, "덤벨 레터럴 레이즈": 0 } },
+});
+check("세트 수 조정 저장", r.status === 200 && r.data.plan.sets["1"]["바벨 벤치프레스"] === 2
+  && r.data.plan.sets["1"]["덤벨 레터럴 레이즈"] === 0);
+r = await call("PUT", "/api/workouts/plan", { rest: true, offset: 0, extra: {}, sets: { "1": { "x": 11 } } });
+check("세트 수 11이면 400", r.status === 400);
 r = await call("PUT", "/api/workouts/plan", { rest: true, offset: 0, extra: { "9": [] } });
 check("잘못된 DAY 추가 종목 400", r.status === 400);
 r = await call("PUT", "/api/workouts/plan", {

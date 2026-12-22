@@ -62,7 +62,7 @@ export const WORKOUT_DAYS = [
   ] },
 ];
 
-export const DEFAULT_WORKOUT_PLAN = { rest: true, offset: 0, extra: {} };
+export const DEFAULT_WORKOUT_PLAN = { rest: true, offset: 0, extra: {}, sets: {} };
 // 기준일: 2026-12-21(월) 휴식, 다음 날부터 DAY 1~6
 const ANCHOR = "2026-12-21";
 const mod = (n, m) => ((n % m) + m) % m;
@@ -148,7 +148,7 @@ export function muscleFatigue(logRows, planArg, asOfDate) {
 
 let selectedDate = todayIso();
 let logs = [];
-let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {} };
+let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {} };
 const saveTimers = new Map();
 
 const dowOf = (dateIso) => new Date(dateIso + "T00:00:00").getDay();
@@ -158,10 +158,14 @@ const mondayOf = (dateIso) => {
   return iso(d);
 };
 const routineOf = (dateIso) => workoutRoutineForDate(dateIso, plan);
-const exercisesOf = (routine) => [
-  ...routine.exercises,
-  ...((plan.extra?.[routine.day] || []).map((e) => ({ ...e, custom: true }))),
+// 기본 종목 세트 수 조정: plan.sets[DAY][종목명] = 세트 수 (0이면 종목 삭제)
+export const exercisesOfPlan = (routine, planArg) => [
+  ...routine.exercises
+    .map((e) => ({ ...e, sets: planArg?.sets?.[routine.day]?.[e.name] ?? e.sets }))
+    .filter((e) => e.sets > 0),
+  ...((planArg?.extra?.[routine.day] || []).map((e) => ({ ...e, custom: true }))),
 ];
+const exercisesOf = (routine) => exercisesOfPlan(routine, plan);
 const totalSetsOf = (routine) => exercisesOf(routine).reduce((s, e) => s + e.sets, 0);
 const logKey = (date, exercise, setNo) => `${date}|${exercise}|${setNo}`;
 const fmtDate = (dateIso) => {
@@ -201,7 +205,7 @@ export async function renderWorkout() {
     api("/api/workouts/plan"),
   ]);
   logs = data.workouts || [];
-  if (planData?.plan) plan = { ...DEFAULT_WORKOUT_PLAN, ...planData.plan, extra: planData.plan.extra || {} };
+  if (planData?.plan) plan = { ...DEFAULT_WORKOUT_PLAN, ...planData.plan, extra: planData.plan.extra || {}, sets: planData.plan.sets || {} };
   draw(el, monday);
 }
 
@@ -412,6 +416,13 @@ function draw(el, monday) {
             <p class="card-desc">${sets}세트 × ${esc(target)}회${exercise.muscles?.length ? ` · 자극 ${esc(muscleText(exercise.muscles))}` : ""}${prev ? ` · ${esc(prev)}` : ""}</p>
           </div>
           <span class="workout-ex-count">${doneCount}/${sets}</span>
+          <span class="workout-set-stepper" role="group" aria-label="${esc(name)} 세트 수 조정">
+            <button type="button" class="btn" data-workout-set-delta="-1" data-exercise="${esc(name)}"
+              aria-label="${esc(name)} 세트 줄이기${sets === 1 ? " (종목 삭제)" : ""}">−</button>
+            <span class="workout-set-stepper-value">${sets}세트</span>
+            <button type="button" class="btn" data-workout-set-delta="1" data-exercise="${esc(name)}"
+              aria-label="${esc(name)} 세트 늘리기" ${sets >= 10 ? "disabled" : ""}>+</button>
+          </span>
           ${exercise.custom ? `<button type="button" class="btn btn-danger workout-ex-delete"
             data-workout-delete-exercise="${esc(name)}">삭제</button>` : ""}
         </div>
@@ -471,6 +482,36 @@ function bind(el, monday) {
       savePlan(el, monday,
         { ...plan, offset: (Number(plan.offset) || 0) + delta },
         delta > 0 ? "순서를 하루 밀었습니다." : "순서를 하루 당겼습니다.");
+    }));
+
+  // 종목별 세트 수 줄이기/늘리기 (1세트에서 줄이면 종목 삭제)
+  el.querySelectorAll("[data-workout-set-delta]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const routine = routineOf(selectedDate);
+      if (!routine) return;
+      const name = b.dataset.exercise;
+      const delta = Number(b.dataset.workoutSetDelta);
+      const current = exercisesOf(routine).find((e) => e.name === name);
+      if (!current) return;
+      const nextSets = current.sets + delta;
+      if (nextSets > 10) return;
+      if (nextSets <= 0) {
+        const ok = await showConfirm(`“${name}” 종목을 DAY ${routine.day}에서 삭제할까요? 이미 기록한 세트 기록은 그대로 남습니다.`);
+        if (!ok) return;
+      }
+      if (current.custom) {
+        const extra = { ...(plan.extra || {}) };
+        extra[routine.day] = (extra[routine.day] || [])
+          .map((e) => e.name === name ? { ...e, sets: nextSets } : e)
+          .filter((e) => e.sets > 0);
+        savePlan(el, monday, { ...plan, extra },
+          nextSets <= 0 ? `“${name}” 종목을 삭제했습니다.` : `“${name}”을 ${nextSets}세트로 바꿨습니다.`);
+      } else {
+        const sets = { ...(plan.sets || {}) };
+        sets[routine.day] = { ...(sets[routine.day] || {}), [name]: Math.max(0, nextSets) };
+        savePlan(el, monday, { ...plan, sets },
+          nextSets <= 0 ? `“${name}” 종목을 삭제했습니다.` : `“${name}”을 ${nextSets}세트로 바꿨습니다.`);
+      }
     }));
 
   // 종목 추가 (기본 운동 DB 검색 포함)
