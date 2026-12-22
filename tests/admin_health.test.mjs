@@ -8,6 +8,7 @@ const { check, finish } = createChecker();
 const admin = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
 
 const sqlite = createTestDb();
+sqlite.prepare("INSERT INTO news_items (tab, title, link) VALUES ('economy', '테스트 기사', 'https://example.com/a')").run();
 const env = createEnv(sqlite, {
   ASSETS: { fetch: async () => new Response("ASSET", { status: 200 }) },
 });
@@ -24,6 +25,9 @@ const d = await res.json();
 check("admin stats 200", res.status === 200);
 check("health_extra 포함", d.health_extra && "news" in d.health_extra && "shortcut" in d.health_extra
   && typeof d.health_extra.errors_24h === "number");
+check("뉴스 크론 수집 기록 (collected_at 기준)",
+  d.health_extra.news.count === 1 && d.health_extra.news.recent_26h === 1
+  && !!d.health_extra.news.fresh);
 check("스킬 6종 상태(vc 제거)", Array.isArray(d.skills) && d.skills.length === 6 && !d.skills.some((s) => s.id === "vc")
   && d.skills.every((s) => ["ok", "late", "due", "unknown"].includes(s.status)));
 check("조회 전용 wb 확인 불가",

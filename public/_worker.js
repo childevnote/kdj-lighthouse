@@ -6120,8 +6120,8 @@ async function adminStats(env, request) {
          + (SELECT COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) FROM history)
            AS bytes`),
     sessionPayload(request, env),
-    one(`SELECT COUNT(*) AS c, MAX(created_at) AS fresh,
-           COALESCE(SUM(CASE WHEN created_at >= datetime('now', '-26 hours') THEN 1 ELSE 0 END), 0) AS recent
+    one(`SELECT COUNT(*) AS c, MAX(collected_at) AS fresh,
+           COALESCE(SUM(CASE WHEN collected_at >= datetime('now', '-26 hours') THEN 1 ELSE 0 END), 0) AS recent
          FROM news_items`),
     one(`SELECT (SELECT COUNT(*) FROM shortcut_tokens) AS tokens,
            (SELECT MAX(last_used_at) FROM shortcut_tokens) AS token_fresh,
