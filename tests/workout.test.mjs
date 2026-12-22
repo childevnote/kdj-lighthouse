@@ -166,15 +166,17 @@ check("신체도 호버 강조+마우스 옆 카드", workoutSrc.includes("data-
   && workoutSrc.includes("is-hovered") && workoutSrc.includes("workout-body-tip-name")
   && !workoutSrc.includes("data-body-label"));
 const styleCss = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
-check("오늘 루틴 부위 연두 테두리·피로도 색 유지·앞뒷면 글자 제거",
+check("오늘 루틴 부위 테두리 없이 안 함 연두·운동함 진홍·앞뒷면 글자 제거",
   routineTargetParts(WORKOUT_DAYS[0], null, null).has("대흉근 중부")
   && !routineTargetParts(WORKOUT_DAYS[0], null, null).has("광배근 상부")
   && routineTargetParts(null, null, null).size === 0
   && workoutSrc.includes('data-body-today="1"')
-  && workoutSrc.includes("연두 테두리 = 오늘 루틴")
+  && workoutSrc.includes("연두 = 아직 안 함")
+  && workoutSrc.includes("진홍 = 오늘 운동함")
+  && workoutSrc.includes('fill="#991b1b" fill-opacity="1" data-body-done="1"')
+  && workoutSrc.includes('fill="#a3e635" fill-opacity=".9"')
   && !workoutSrc.includes("workout-body-title")
-  && styleCss.includes('path[data-body-today="1"] { stroke: #84cc16')
-  && !styleCss.includes('path[data-body-today="1"] { fill:'));
+  && !styleCss.includes('path[data-body-today="1"]'));
 check("호버 근육 다른 색·카드 스타일", styleCss.includes("path[data-body-part].is-hovered")
   && styleCss.includes("fill: var(--down)")
   && styleCss.includes(".workout-body-tip-name"));
