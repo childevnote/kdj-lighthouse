@@ -942,6 +942,18 @@ export async function renderAdmin() {
     </div>` : '<p class="empty">기록된 에러가 없습니다</p>'
   );
 
+  const errorTrendHtml = card("에러 추이 (최근 14일)", "4xx + 5xx · 시간·경로·상태코드별 상세", barChart(errDaily, barsCfg) + (errDetail.length ? `
+        <div class="table-wrap resp-table err-detail-wrap${foldState.err ? "" : " folded"}" style="margin-top:12px"><table>
+          <thead><tr><th>시각</th><th>경로</th><th>메서드</th><th>상태</th><th>건수</th></tr></thead>
+          <tbody>${errDetail.map((x) => `<tr>
+            <td class="mono" data-label="시각">${esc(x.day.slice(5))} ${String(x.hour).padStart(2, "0")}시</td>
+            <td style="text-align:left" class="mono" data-label="경로">${esc(x.path_group)}</td>
+            <td data-label="메서드">${esc(x.method)}</td>
+            <td data-label="상태"><span class="badge ${x.status_class === "5xx" ? "tag-red" : "tag-yellow"}">${esc(x.status_class)}</span></td>
+            <td data-label="건수">${num(x.c, 0)}건</td></tr>`).join("")}</tbody>
+        </table></div>` + foldBtnHtml("err", errDetail.length, `전체 ${num(errDetail.length, 0)}건 보기`, 4)
+        : '<p class="empty" style="margin-top:12px">최근 14일 에러가 없습니다</p>'));
+
   const tab = adminTabFromUrl();
   const panel = (id, inner) =>
     `<div class="admin-panel${id === tab ? "" : " hidden"}" data-admin-panel="${id}">${inner}</div>`;
@@ -950,18 +962,6 @@ export async function renderAdmin() {
       `<div class="admin-tabs-wrap">${segTabs(ADMIN_TABS, tab,
         { dataAttr: "admin-tab", label: "관리 섹션", mini: false, cls: "admin-tabs" })}</div>`)}
     ${panel("status", `
-    <div class="card" style="margin-bottom:16px">
-      <div class="card-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
-        <div>
-          <h3 class="card-title">테마</h3>
-          <p class="card-desc">기본은 시스템 설정을 따라갑니다</p>
-        </div>
-        <div class="seg" id="theme-mode" role="tablist" aria-label="테마 선택">
-          ${[["system", "시스템"], ["light", "라이트"], ["dark", "다크"]].map(([id, label]) =>
-            `<button type="button" data-theme-mode="${id}" class="${(window.__kdjTheme?.get() || "system") === id ? "active" : ""}">${label}</button>`).join("")}
-        </div>
-      </div>
-    </div>
     <div class="card" style="margin-bottom:20px">
       <div class="card-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
         <div>
@@ -996,8 +996,7 @@ export async function renderAdmin() {
               <span class="pct">${((x.c / statusTotal) * 100).toFixed(1)}%</span></div>`).join("")
             || '<p class="empty">아직 데이터가 없습니다</p>'}
         </div>`)}</div>
-    <div class="stack">${errorSummaryHtml}</div>
-    <div class="grid grid-2 stack">
+    <div class="stack">
       ${card("경로별 요청 (최근 7일)", "많이 본 메뉴·API 순", `
         <div class="legend" style="gap:10px">
           ${r.by_group_7d.map((x, i) => `
@@ -1006,17 +1005,6 @@ export async function renderAdmin() {
               <span class="pct">${num(x.c, 0)}건</span></div>`).join("")
             || '<p class="empty">아직 데이터가 없습니다</p>'}
         </div>`)}
-      ${card("에러 추이 (최근 14일)", "4xx + 5xx · 시간·경로·상태코드별 상세", barChart(errDaily, barsCfg) + (errDetail.length ? `
-        <div class="table-wrap resp-table err-detail-wrap${foldState.err ? "" : " folded"}" style="margin-top:12px"><table>
-          <thead><tr><th>시각</th><th>경로</th><th>메서드</th><th>상태</th><th>건수</th></tr></thead>
-          <tbody>${errDetail.map((x) => `<tr>
-            <td class="mono" data-label="시각">${esc(x.day.slice(5))} ${String(x.hour).padStart(2, "0")}시</td>
-            <td style="text-align:left" class="mono" data-label="경로">${esc(x.path_group)}</td>
-            <td data-label="메서드">${esc(x.method)}</td>
-            <td data-label="상태"><span class="badge ${x.status_class === "5xx" ? "tag-red" : "tag-yellow"}">${esc(x.status_class)}</span></td>
-            <td data-label="건수">${num(x.c, 0)}건</td></tr>`).join("")}</tbody>
-        </table></div>` + foldBtnHtml("err", errDetail.length, `전체 ${num(errDetail.length, 0)}건 보기`, 4)
-        : '<p class="empty" style="margin-top:12px">최근 14일 에러가 없습니다</p>'))}
     </div>
     `)}
     ${panel("data", `
@@ -1042,6 +1030,8 @@ export async function renderAdmin() {
     ${panel("security", `
     <div>${securityCardHtml()}</div>
     <div class="stack">${shortcutCardHtml()}</div>
+    <div class="stack">${errorSummaryHtml}</div>
+    <div class="stack">${errorTrendHtml}</div>
     `)}
     ${panel("history", `
     <div>${historyCardHtml()}</div>
@@ -1066,11 +1056,6 @@ export async function renderAdmin() {
       paintReqChart();
     }));
   paintReqChart();
-  $$("#theme-mode button", el).forEach((b) =>
-    b.addEventListener("click", () => {
-      window.__kdjTheme?.set(b.dataset.themeMode);
-      $$("#theme-mode button", el).forEach((x) => x.classList.toggle("active", x === b));
-    }));
   el.querySelector('[data-fold="err"]')?.addEventListener("click", (e) => {
     foldState.err = !foldState.err;
     el.querySelector(".err-detail-wrap")?.classList.toggle("folded", !foldState.err);

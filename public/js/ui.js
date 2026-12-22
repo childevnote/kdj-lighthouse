@@ -589,7 +589,7 @@ export function skeletonHtml(view) {
         <div class="grid grid-2 stack">${skelChartCard(200)}${skelChartCard()}</div>
         ${skelSection()}${skelFilters(skelSearch())}${skelTableCard(9)}`;
     case "admin":
-      // pageHead+섹션 seg → 현황 탭: 요청 추이 차트 → grid-4 → 성능 실측 → 한도 카드 → 구성도 → 헬스체크 → 에러 정리 → grid-2
+      // pageHead+섹션 seg → 현황 탭: 요청 추이 차트 → grid-4 → 성능 실측 → 한도 카드 → 구성도 → 헬스체크 → 상태코드 → 경로별 요청 (에러 카드는 보안 탭)
       return `${skelPageHead(skelSeg(340))}
         ${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">${skelLine("90px", 16)}${skelLine("160px", 12, "margin-top:6px")}</div>${skelSeg(200)}</div>
           <div class="skel skel-chart" style="height:200px"></div>`)}
@@ -600,8 +600,7 @@ export function skeletonHtml(view) {
         <div class="stack">${skelRowsCard(5)}</div>
         <div class="stack">${skelRowsCard(8)}</div>
         <div class="stack">${skelRowsCard(4)}</div>
-        <div class="stack">${skelRowsCard(4)}</div>
-        <div class="grid grid-2 stack">${skelRowsCard(6)}${skelChartCard(200)}</div>`;
+        <div class="stack">${skelRowsCard(6)}</div>`;
     case "tx":
       // pageHead+탭 → 거래 추이 차트 카드 → 필터 → 표
       return `${skelPageHead(stockTabsHtml("tx"))}

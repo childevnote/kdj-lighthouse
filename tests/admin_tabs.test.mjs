@@ -17,13 +17,15 @@ check("segTabs 재사용 + 섹션 5개",
 check("패널 5개 data-admin-panel",
   ["status", "data", "security", "history", "skill"]
     .every((id) => admin.includes(`panel("${id}"`)));
-check("카드 배치: 현황=요청·한도·헬스·에러 / 데이터=메뉴·용량 / 보안=백업·단축어",
+check("카드 배치: 현황=요청·한도·헬스 / 데이터=메뉴·용량 / 보안=백업·단축어·에러",
   admin.indexOf('panel("status"') < admin.indexOf("${quotaHtml}") &&
   admin.indexOf("${quotaHtml}") < admin.indexOf('panel("data"') &&
   admin.indexOf('panel("data"') < admin.indexOf("${storageCardHtml()}") &&
   admin.indexOf("${storageCardHtml()}") < admin.indexOf('panel("security"') &&
   admin.indexOf('panel("security"') < admin.indexOf("${securityCardHtml()}") &&
-  admin.indexOf("${shortcutCardHtml()}") < admin.indexOf('panel("history"') &&
+  admin.indexOf("${shortcutCardHtml()}") < admin.indexOf("${errorSummaryHtml}") &&
+  admin.indexOf("${errorSummaryHtml}") < admin.indexOf("${errorTrendHtml}") &&
+  admin.indexOf("${errorTrendHtml}") < admin.indexOf('panel("history"') &&
   admin.indexOf("${historyCardHtml()}") < admin.indexOf('panel("skill"') &&
   admin.indexOf('panel("skill"') < admin.indexOf("${skillsHtml}") &&
   admin.indexOf("${skillsHtml}") < admin.indexOf("${registryCardHtml()}"));
