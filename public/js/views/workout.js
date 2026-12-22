@@ -1159,13 +1159,16 @@ function routineTabHtml() {
         <h3 class="card-title">${esc(r.name)}${active ? ` <span class="workout-custom-badge">현재 루틴</span>` : ""}${r.blank && exCount === 0 ? ` <span class="workout-custom-badge">빈 루틴</span>` : ""}</h3>
         <p class="card-desc">${workoutRestDows(r).length === 0 ? "휴식 없음" : `${restDaysLabel(r)} 휴식`} · 종목 ${exCount}개 · 주 ${setCount}세트</p>
       </div>
-      <span class="workout-ex-actions">
-        ${active ? "" : `<button type="button" class="btn" data-workout-routine-use="${esc(r.id)}">이 루틴 사용</button>`}
-        <button type="button" class="btn${isEditing ? " btn-primary" : ""}" data-workout-routine-edit="${esc(r.id)}">${isEditing ? "수정완료" : "수정"}</button>
-        <button type="button" class="btn" data-workout-routine-copy="${esc(r.id)}">복사</button>
-        <button type="button" class="btn" data-workout-routine-rename="${esc(r.id)}">이름 변경</button>
-        <button type="button" class="btn btn-danger" data-workout-routine-delete="${esc(r.id)}">삭제</button>
-      </span>
+      <div class="workout-routine-actions">
+        <div class="workout-routine-actions-main${active ? "" : " has-use"}">
+          ${active ? "" : `<button type="button" class="btn" data-workout-routine-use="${esc(r.id)}">이 루틴 사용</button>`}
+          <button type="button" class="btn${isEditing ? " btn-primary" : ""}" data-workout-routine-edit="${esc(r.id)}">${isEditing ? "수정완료" : "수정"}</button>
+        </div>
+        <div class="workout-routine-actions-sub">
+          <button type="button" class="btn" data-workout-routine-copy="${esc(r.id)}">복제</button>
+          <button type="button" class="btn btn-danger" data-workout-routine-delete="${esc(r.id)}">삭제</button>
+        </div>
+      </div>
     </div>`;
   }).join("");
   const editCard = !editing
@@ -1195,10 +1198,9 @@ function routineTabHtml() {
         <h3 class="card-title">루틴</h3>
         <p class="card-desc">루틴은 일주일 사이클 하나입니다. 수정 버튼을 눌러 오른쪽 편집 폼에서 고친 뒤 수정완료로 저장합니다.</p>
       </div>
-      <span class="workout-routine-add-actions">
-        <button type="button" class="btn" data-workout-routine-add-copy>+ 복사해서 추가</button>
+      <div class="workout-routine-add-actions">
         <button type="button" class="btn" data-workout-routine-add-empty>+ 빈 루틴 추가</button>
-      </span></div>
+      </div></div>
       <div class="workout-routine-list">${list}</div>
     </div>
     ${editCard}
@@ -1550,13 +1552,8 @@ function bind(el, monday) {
   };
   const copyRoutine = (source) => addRoutine({
     fields: cloneRoutineFields(source),
-    defaultName: `${source.name} 복사`.slice(0, 40),
-    message: (name) => `“${name}” 루틴을 복사해서 추가했습니다. 수정 버튼으로 고칠 수 있습니다.`,
-  });
-  el.querySelector("[data-workout-routine-add-copy]")?.addEventListener("click", () => {
-    const n = normalizeWorkoutPlan(plan);
-    const source = n.routines.find((r) => r.id === n.activeRoutineId);
-    if (source) copyRoutine(source);
+    defaultName: `${source.name} 복제`.slice(0, 40),
+    message: (name) => `“${name}” 루틴을 복제해서 추가했습니다. 수정 버튼으로 고칠 수 있습니다.`,
   });
   el.querySelectorAll("[data-workout-routine-copy]").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -1622,23 +1619,6 @@ function bind(el, monday) {
       savePlan(el, monday, { ...n, ...cloneRoutineFields(target), name: target.name,
         activeRoutineId: target.id, routines: n.routines },
         `“${target.name}” 루틴으로 바꿨습니다.`);
-    }));
-  el.querySelectorAll("[data-workout-routine-rename]").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      const target = normalizeWorkoutPlan(plan).routines
-        .find((r) => r.id === btn.dataset.workoutRoutineRename);
-      if (!target) return;
-      const name = await showPrompt("루틴 이름", target.name);
-      if (!name?.trim() || name.trim() === target.name) return;
-      const prevName = target.name;
-      const nextName = name.trim().slice(0, 40);
-      updateRoutine(target.id, { name: nextName }, "루틴 이름을 바꿨습니다.", {
-        onCommit: () => {
-          if (editingRoutineId === target.id && editingDraft && editingDraft.name === prevName) {
-            editingDraft = { ...editingDraft, name: nextName };
-          }
-        },
-      });
     }));
   el.querySelectorAll("[data-workout-routine-delete]").forEach((btn) =>
     btn.addEventListener("click", async () => {

@@ -459,9 +459,13 @@ const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", impo
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
-check("루틴 탭 2열(1:3)·수정/수정완료·임시 편집 안내", workoutTabSrc.includes("data-workout-routine-add-copy")
+check("루틴 탭 2열(1:3)·수정/수정완료·임시 편집 안내", !workoutTabSrc.includes("data-workout-routine-add-copy")
+  && !workoutTabSrc.includes("data-workout-routine-rename")
+  && workoutTabSrc.includes(">복제</button>")
   && workoutTabSrc.includes("data-workout-routine-add-empty")
   && workoutTabSrc.includes("data-workout-routine-edit")
+  && workoutTabSrc.includes("workout-routine-actions-main")
+  && workoutTabSrc.includes("workout-routine-actions-sub")
   && workoutTabSrc.includes("exerciseCardsHtml")
   && workoutTabSrc.includes("workout-routine-layout")
   && workoutTabSrc.includes("수정할 루틴을 선택해 주세요.")
@@ -473,6 +477,7 @@ check("루틴 탭 2열(1:3)·수정/수정완료·임시 편집 안내", workout
   && workoutTabSrc.includes('mode === "routine" ? "" : `<span class="workout-cols-toggle">')
   && !workoutTabSrc.includes("고치는 대로 즉시 자동 저장됩니다")
   && styleCss.includes(".workout-routine-layout { grid-template-columns: minmax(250px, 1fr) minmax(0, 3fr); align-items: start; }")
+  && styleCss.includes(".workout-routine-actions-main, .workout-routine-actions-sub { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }")
   && styleCss.includes(".workout-routine-edit { container-type: inline-size; }")
   && styleCss.includes("@container (max-width: 620px)")
   && skeletonHtml("workout", { workoutTab: "routine" }).includes("workout-routine-layout"));
