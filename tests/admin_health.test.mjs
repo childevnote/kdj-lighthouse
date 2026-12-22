@@ -58,6 +58,10 @@ check("노드 안 우측 상단 헬스 상태 점(크게) + 정상 펄스",
   admin.includes("const cx = x + w - 18, cy = y + 18") && admin.includes('infra-status-dot" cx="${cx}" cy="${cy}" r="8"') && admin.includes("infra-status-pulse") && admin.includes("infraStatuses")
   && admin.includes("bindInfra(el, infraStatuses,") && admin.includes("computeInfraStatuses")
   && readFileSync(new URL("../public/style.css", import.meta.url), "utf8").includes("@keyframes infra-pulse"));
+check("긴 노드 이름은 상태 점 영역을 피해 압축",
+  admin.includes("const textCx = x + (w - 32) / 2, textMaxW = w - 44")
+  && admin.includes('textLength="${maxW}" lengthAdjust="spacingAndGlyphs"')
+  && admin.includes("fitAttr(n.title, textMaxW"));
 check("구성도 수동 헬스체크 새로고침·체크 중 표시",
   admin.includes("infra-refresh-btn") && admin.includes("헬스체크 진행 중")
   && admin.includes('checking: "체크 중"') && admin.includes("infra-dot-checking")
