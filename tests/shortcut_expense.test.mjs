@@ -743,4 +743,35 @@ check("토스 상세 결제방법 불명 422·미기록", r.status === 422 &&
   sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === detailCountBefore,
   JSON.stringify(r.data));
 
+
+// OCR 열 순서: 라벨 전부 먼저, 값 전부 뒤 (합성 텍스트)
+const tossDetailColumn = [
+  "상세 내역 숨기기", "가짜열순서", "-9,900원",
+  "카테고리 설정 메모 지출 합계에 포함 결제수단 결제방법 결제일시 거래 후 잔액 캐시백 사용처",
+  "다른분류 메모를 남겨보세요 가짜뱅크 체크카드 체크카드 국내",
+  "2026년 12월 20일 13:40 888,888원 222원 전혀다른이름 더치페이 하기",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense",
+  { body: { text: tossDetailColumn }, headers: auth3 });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜열순서'").get();
+check("토스 상세 열 순서(라벨→값 분리) 기록", r.status === 200 &&
+  r.data.created === 1 && !!exp && exp.amount === 9900 &&
+  exp.method === "계좌이체" && exp.prime === 222 &&
+  exp.paid_at === "2026-12-20T13:40", JSON.stringify(r.data) + JSON.stringify(exp));
+
+// OCR 값→라벨 순서 + 라벨·시간 띄어쓰기 (합성 텍스트)
+const tossDetailReversed = [
+  "상 세 내 역 숨기기", "가짜역순서", "-7,700원",
+  "토스페이 국내 결 제 방 법",
+  "2026 년 12 월 20 일 오후 2 : 05 결 제 일 시",
+  "777,777원 거래 후 잔액", "111원 캐 시 백", "전혀다른이름 사용처",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense",
+  { body: { text: tossDetailReversed }, headers: auth3 });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜역순서'").get();
+check("토스 상세 값→라벨 순서·띄어쓰기 기록", r.status === 200 &&
+  r.data.created === 1 && !!exp && exp.amount === 7700 &&
+  exp.method === "토스페이" && exp.prime === 111 &&
+  exp.paid_at === "2026-12-20T14:05", JSON.stringify(r.data) + JSON.stringify(exp));
+
 finish();

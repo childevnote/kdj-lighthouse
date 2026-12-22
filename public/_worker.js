@@ -3137,8 +3137,8 @@ function parsePhotoExpenseOcr(text) {
   // --- 토스 상세 내역 (개별 건) ---
   // 제목(사용처 이름)·상단 음수 금액·결제방법·결제일시·캐시백만 본다.
   // 카테고리·메모·결제수단·거래 후 잔액·사용처 등 다른 항목은 읽지 않는다.
-  const isTossDetail = /상세\s*내역/.test(flat) &&
-    /결제\s*방법/.test(flat) && /결제\s*일시/.test(flat);
+  const isTossDetail = /상\s*세\s*내\s*역/.test(flat) &&
+    /결\s*제\s*방\s*법/.test(flat) && /결\s*제\s*일\s*시/.test(flat);
   if (isTossDetail) {
     const detailDiag = (neg = 0, pos = 0, pattern = "NLAD") => ({
       mode: "detail", dates: 1, labels: 2,
@@ -3152,7 +3152,7 @@ function parsePhotoExpenseOcr(text) {
     const amount = amtVal(amountMatch[1]);
     // 제목은 상단 금액 바로 앞 텍스트다. 상태바·화면 제목·아이콘 글자만 걷어낸다.
     let name = cleanOcrName(flat.slice(0, amountMatch.index)
-      .replace(/상세\s*내역|숨기기/g, " ")
+      .replace(/상\s*세\s*내\s*역|숨\s*기\s*기/g, " ")
       .replace(/\bLTE\b|\b5G\b/gi, " "));
     {
       const toks = name.split(/\s+/).filter(Boolean);
@@ -3170,34 +3170,76 @@ function parsePhotoExpenseOcr(text) {
       const stop = rest.search(stopRe);
       return stop >= 0 ? rest.slice(0, stop) : rest;
     };
-    const dateSeg = segmentAfter(/결제\s*일시/,
-      /거래\s*후\s*잔액|캐시백|사용처|더치페이/);
-    const dt = dateSeg.match(
-      /(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(\d{1,2}):(\d{2})/) ||
-      dateSeg.match(/(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(\d{1,2}):(\d{2})/);
-    const methodSeg = segmentAfter(/결제\s*방법/,
-      /결제\s*일시|거래\s*후\s*잔액|캐시백|사용처|더치페이/);
-    const method = /체크카드/.test(methodSeg) ? "계좌이체"
-      : /토스페이/.test(methodSeg) ? "토스페이"
-      : /카카오페이/.test(methodSeg) ? "카카오페이"
-      : /페이스페이/.test(methodSeg) ? "페이스페이"
-      : /페이코/.test(methodSeg) ? "페이코"
-      : /네이버페이|계좌\s*결제/.test(methodSeg) ? "계좌결제"
-      : /계좌\s*이체/.test(methodSeg) ? "계좌이체"
-      : /현금/.test(methodSeg) ? "현금"
-      : /포인트/.test(methodSeg) ? "포인트"
-      : /신용카드|카드/.test(methodSeg) ? "신용카드"
+    // iOS OCR은 행 순서(라벨→값)가 아니라 열 순서(라벨 전부→값 전부,
+    // 또는 값→라벨)로 읽을 수 있다. 라벨 뒤 구간이 비면 값들의 상대
+    // 순서(결제방법→결제일시→잔액→캐시백)를 앵커로 찾는다. 다른 항목
+    // 값(잔액 등)은 앵커로만 세고 기록에는 쓰지 않는다.
+    const stopLabels =
+      /거래\s*후\s*잔액|캐\s*시\s*백|사\s*용\s*처|더\s*치\s*페\s*이/;
+    const dateSeg = segmentAfter(/결\s*제\s*일\s*시/, stopLabels);
+    const dtRe =
+      /(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(오전|오후)?\s*(\d{1,2})\s*[:：]\s*(\d{2})/;
+    const dtNumRe =
+      /(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(오전|오후)?\s*(\d{1,2})\s*[:：]\s*(\d{2})/;
+    const dt = dateSeg.match(dtRe) || dateSeg.match(dtNumRe) ||
+      flat.match(dtRe) || flat.match(dtNumRe);
+    const methodOf = (seg) => /체크\s*카드/.test(seg) ? "계좌이체"
+      : /토스\s*페이/.test(seg) ? "토스페이"
+      : /카카오\s*페이/.test(seg) ? "카카오페이"
+      : /페이스\s*페이/.test(seg) ? "페이스페이"
+      : /페이코/.test(seg) ? "페이코"
+      : /네이버\s*페이|계좌\s*결제/.test(seg) ? "계좌결제"
+      : /계좌\s*이체/.test(seg) ? "계좌이체"
+      : /현금/.test(seg) ? "현금"
+      : /포인트/.test(seg) ? "포인트"
+      : /신용\s*카드|카드/.test(seg) ? "신용카드"
       : null;
-    const cashbackSeg = segmentAfter(/캐시백/, /사용처|더치페이/);
-    const cashbackMatch = cashbackSeg.match(
+    const methodSeg = segmentAfter(/결\s*제\s*방\s*법/,
+      new RegExp("결\\s*제\\s*일\\s*시|" + stopLabels.source));
+    let method = methodOf(methodSeg);
+    if (!method && dt) {
+      // 결제방법 값은 값 순서상 결제일시 값 바로 앞이다. 일시 앞 구간에서
+      // 가장 뒤에 나오는 방법 키워드가 결제수단이 아니라 결제방법 값이다.
+      const before = flat.slice(Math.max(0, dt.index - 80), dt.index);
+      const kw = [...before.matchAll(
+        /체크\s*카드|토스\s*페이|카카오\s*페이|페이스\s*페이|페이코|네이버\s*페이|계좌\s*결제|계좌\s*이체|현금|포인트|신용\s*카드/g)];
+      if (kw.length) method = methodOf(kw[kw.length - 1][0]);
+    }
+    const cashbackSeg = segmentAfter(/캐\s*시\s*백/,
+      /사\s*용\s*처|더\s*치\s*페\s*이/);
+    let cashbackMatch = cashbackSeg.match(
       /\+?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/);
+    if (!cashbackMatch) {
+      // 값→라벨 순서: 캐시백 라벨 바로 앞 금액이 캐시백 값이다.
+      const lm = flat.match(/캐\s*시\s*백/);
+      if (lm) {
+        const before = flat.slice(Math.max(0, lm.index - 24), lm.index);
+        const am = [...before.matchAll(
+          /\+?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원\s*$/g)];
+        if (am.length) cashbackMatch = am[am.length - 1];
+      }
+    }
+    if (!cashbackMatch && dt && /캐\s*시\s*백/.test(flat)) {
+      // 라벨 전부→값 전부 순서: 일시 뒤 양수 금액은 잔액, 그다음이 캐시백.
+      // 하나뿐이면 잔액으로 보고 캐시백으로 쓰지 않는다 (안전 모드).
+      const after = flat.slice(dt.index + dt[0].length);
+      const positives = [...after.matchAll(
+        /(?<![-−–—])\+?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/g)]
+      if (positives.length >= 2) cashbackMatch = positives[1];
+    }
     const cashback = cashbackMatch
       ? Math.min(amtVal(cashbackMatch[1]), amount) : 0;
     if (!dt || !method || !validName(name) || !validAmount(amount)) {
+      const miss = [!validName(name) && "name", !validAmount(amount) && "amount",
+        !dt && "date", !method && "method"].filter(Boolean).join(",");
       return { format: "toss-detail", items, skipped: skipped + 1,
-        diag: detailDiag(1, cashback ? 1 : 0) };
+        diag: detailDiag(1, cashback ? 1 : 0, `miss:${miss}`) };
     }
-    const [y, mo, d, h, mi] = dt.slice(1, 6).map(Number);
+    const [y, mo, d] = dt.slice(1, 4).map(Number);
+    let h = Number(dt[5]);
+    const mi = Number(dt[6]);
+    if (dt[4] === "오후" && h < 12) h += 12;
+    if (dt[4] === "오전" && h === 12) h = 0;
     const checkDate = new Date(Date.UTC(y, mo - 1, d, h, mi));
     if (checkDate.getUTCFullYear() !== y || checkDate.getUTCMonth() !== mo - 1 ||
         checkDate.getUTCDate() !== d || h > 23 || mi > 59) {
