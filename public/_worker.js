@@ -930,7 +930,7 @@ const ENTITY_COLUMNS = {
     "balance_qty", "balance_krw", "balance_usd", "row_hash"],
   assets: ["id", "user_id", "name", "kind", "balance", "monthly", "base_date",
     "maturity", "memo", "sort", "created_at", "updated_at", "version"],
-  workout_logs: ["id", "user_id", "date", "exercise", "set_no", "weight", "reps",
+  workout_logs: ["id", "user_id", "date", "exercise", "exercise_id", "set_no", "weight", "reps",
     "to_failure", "done", "created_at", "updated_at"],
   registry: ["id", "user_id", "menu", "name", "data_desc", "add_method", "skill",
     "skill_path", "schedule", "cron_id", "content", "status", "created_at",
@@ -5570,6 +5570,7 @@ const WORKOUT_DDL = `CREATE TABLE IF NOT EXISTS workout_logs (
   user_id INTEGER NOT NULL,
   date TEXT NOT NULL,
   exercise TEXT NOT NULL,
+  exercise_id TEXT,
   set_no INTEGER NOT NULL,
   weight REAL,
   reps INTEGER,
@@ -5604,6 +5605,38 @@ function ensureWorkouts(db) {
       await db.prepare(
         "CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date)"
       ).run();
+      // 종목 고정 ID(exercise_id) 마이그레이션: db:<targets.id> / custom:<uuid>.
+      // 기존 기록은 종목명·별칭으로 DB ID를 찾아 채우고, DB에 없으면 custom:<이름>.
+      try {
+        await db.prepare("ALTER TABLE workout_logs ADD COLUMN exercise_id TEXT").run();
+      } catch { /* 이미 있음 */ }
+      await db.prepare(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
+         ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`
+      ).run();
+      const targetCount = (await db.prepare(
+        "SELECT COUNT(*) AS c FROM exercise_muscle_targets").first())?.c || 0;
+      if (targetCount > 0) {
+        await db.prepare(
+          `UPDATE workout_logs SET exercise_id = 'db:' || (
+             SELECT id FROM exercise_muscle_targets
+             WHERE exercise = workout_logs.exercise)
+           WHERE exercise_id IS NULL AND EXISTS (
+             SELECT 1 FROM exercise_muscle_targets
+             WHERE exercise = workout_logs.exercise)`).run();
+        await db.prepare(
+          `UPDATE workout_logs SET exercise_id = 'db:' || (
+             SELECT t.id FROM exercise_target_aliases a
+             JOIN exercise_muscle_targets t ON t.exercise = a.exercise
+             WHERE a.alias = workout_logs.exercise)
+           WHERE exercise_id IS NULL AND EXISTS (
+             SELECT 1 FROM exercise_target_aliases a
+             JOIN exercise_muscle_targets t ON t.exercise = a.exercise
+             WHERE a.alias = workout_logs.exercise)`).run();
+        await db.prepare(
+          "UPDATE workout_logs SET exercise_id = 'custom:' || exercise WHERE exercise_id IS NULL"
+        ).run();
+      }
     })().catch((e) => { workoutReadyByDb.delete(cacheKey); throw e; });
     workoutReadyByDb.set(cacheKey, ready);
   }
@@ -5618,15 +5651,17 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
   // 종목 타깃 비율: 종목명과 별칭(루틴 표기) 모두 같은 비율로 내려준다
   if (segs.length === 2 && segs[1] === "targets" && request.method === "GET") {
     const rows = (await db.prepare(
-      "SELECT exercise, status, targets FROM exercise_muscle_targets ORDER BY id"
+      "SELECT id, exercise, status, targets FROM exercise_muscle_targets ORDER BY id"
     ).all()).results;
     const aliases = (await db.prepare(
       "SELECT alias, exercise FROM exercise_target_aliases"
     ).all()).results;
     const targets = {};
     const status = {};
+    const ids = {};
     for (const row of rows) {
       status[row.exercise] = row.status;
+      ids[row.exercise] = row.id;
       try {
         targets[row.exercise] = JSON.parse(row.targets)
           .map((t) => [t.muscle, t.percentage]);
@@ -5636,12 +5671,13 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     for (const a of aliases) {
       aliasMap[a.alias] = a.exercise;
       if (targets[a.exercise]) targets[a.alias] = targets[a.exercise];
+      if (ids[a.exercise] != null) ids[a.alias] = ids[a.exercise];
     }
     return json({
       count: rows.length,
       mapped: rows.filter((r) => r.status === "mapped").length,
       excluded: rows.filter((r) => r.status !== "mapped").length,
-      targets, aliases: aliasMap, status,
+      targets, aliases: aliasMap, status, ids,
     });
   }
   // 루틴 설정: 휴식 여부·순서 이동(offset)·DAY별 추가 종목. settings.workout_plan이 정본.
@@ -5696,11 +5732,17 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
               }
               return [part, pct];
             });
-            if (muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
+            // 빈 배열은 DB에 없는 종목(피로도 제외)을 뜻한다
+            if (muscles.length && muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
               throw new HttpError(400, "자극 비율 합계는 100%여야 합니다.");
             }
           }
-          return { name, sets, target, ...(muscles ? { muscles } : {}) };
+          const exId = item?.id == null ? null : String(item.id).trim();
+          if (exId != null && !/^(db:\d+|custom:[^\s]{1,80})$/.test(exId)) {
+            throw new HttpError(400, "종목 ID 형식이 올바르지 않습니다.");
+          }
+          return { name, sets, target, ...(exId ? { id: exId } : {}),
+            ...(muscles ? { muscles } : {}) };
         });
       }
       // 기본 종목 세트 수 조정: sets[DAY][종목명] = 0~10 (0이면 종목 삭제)
@@ -5749,11 +5791,17 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
               }
               return [part, pct];
             });
-            if (muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
+            // 빈 배열은 DB에 없는 종목(피로도 제외)을 뜻한다
+            if (muscles.length && muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
               throw new HttpError(400, "자극 비율 합계는 100%여야 합니다.");
             }
           }
-          replace[dayKey][origName] = { name, target, ...(muscles ? { muscles } : {}) };
+          const exId = item?.id == null ? null : String(item.id).trim();
+          if (exId != null && !/^(db:\d+|custom:[^\s]{1,80})$/.test(exId)) {
+            throw new HttpError(400, "종목 ID 형식이 올바르지 않습니다.");
+          }
+          replace[dayKey][origName] = { name, target, ...(exId ? { id: exId } : {}),
+            ...(muscles ? { muscles } : {}) };
         }
       }
       if (!rest) restDow = null;
@@ -5779,7 +5827,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       throw new HttpError(400, "조회 기간이 올바르지 않습니다.");
     }
     const rows = (await db.prepare(
-      `SELECT id, date, exercise, set_no, weight, reps, to_failure, done, updated_at
+      `SELECT id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, updated_at
        FROM workout_logs WHERE user_id = ? AND date BETWEEN ? AND ?
        ORDER BY date, exercise, set_no`
     ).bind(USER_ID, from, to).all()).results;
@@ -5789,11 +5837,15 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     const b = await parseJsonBody(request);
     const date = String(b.date || "");
     const exercise = String(b.exercise || "").trim();
+    const exerciseId = b.exercise_id == null ? null : String(b.exercise_id).trim();
     const setNo = Number(b.set_no);
     const weight = b.weight == null || b.weight === "" ? null : Number(b.weight);
     const reps = b.reps == null || b.reps === "" ? null : Number(b.reps);
     if (!isValidDateStr(date)) throw new HttpError(400, "날짜가 올바르지 않습니다.");
     if (!exercise || exercise.length > 80) throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
+    if (exerciseId != null && !/^(db:\d+|custom:[^\s]{1,80}|routine:[^\s]{1,80})$/.test(exerciseId)) {
+      throw new HttpError(400, "종목 ID 형식이 올바르지 않습니다.");
+    }
     if (!Number.isInteger(setNo) || setNo < 1 || setNo > 10) {
       throw new HttpError(400, "세트 번호가 올바르지 않습니다.");
     }
@@ -5805,24 +5857,31 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     }
     const toFailure = b.to_failure ? 1 : 0;
     const done = b.done ? 1 : 0;
-    const before = await db.prepare(
-      "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
-    ).bind(USER_ID, date, exercise, setNo).first();
+    // 기록 연결은 종목 고정 ID 기준 (구버전 클라이언트는 종목명 폴백)
+    const before = exerciseId
+      ? await db.prepare(
+        "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise_id = ? AND set_no = ?"
+      ).bind(USER_ID, date, exerciseId, setNo).first()
+      : await db.prepare(
+        "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
+      ).bind(USER_ID, date, exercise, setNo).first();
     const now = new Date().toISOString();
     const rowId = before?.id ?? await nextRowId(db, "workout_logs");
     const after = { ...before, id: rowId, user_id: USER_ID, date, exercise,
+      exercise_id: exerciseId ?? before?.exercise_id ?? null,
       set_no: setNo, weight, reps, to_failure: toFailure, done,
       created_at: before?.created_at || now, updated_at: now };
     await atomicWrite(db, [{
       sql: `INSERT INTO workout_logs
-         (id, user_id, date, exercise, set_no, weight, reps, to_failure, done, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, date, exercise, set_no) DO UPDATE SET
+         (id, user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         exercise = excluded.exercise, exercise_id = excluded.exercise_id,
          weight = excluded.weight, reps = excluded.reps,
          to_failure = excluded.to_failure, done = excluded.done,
          updated_at = excluded.updated_at`,
-      binds: [rowId, USER_ID, date, exercise, setNo, weight, reps, toFailure, done,
-        after.created_at, now],
+      binds: [rowId, USER_ID, date, exercise, after.exercise_id, setNo, weight, reps,
+        toFailure, done, after.created_at, now],
     }], [rowChangeDesc(actor, "workout_logs", before, after)]);
     return json({ ok: true, item: after });
   }

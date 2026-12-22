@@ -305,6 +305,7 @@ CREATE TABLE IF NOT EXISTS workout_logs (
   user_id INTEGER NOT NULL,
   date TEXT NOT NULL,
   exercise TEXT NOT NULL,
+  exercise_id TEXT,
   set_no INTEGER NOT NULL,
   weight REAL,
   reps INTEGER,
@@ -315,6 +316,8 @@ CREATE TABLE IF NOT EXISTS workout_logs (
   UNIQUE(user_id, date, exercise, set_no)
 );
 CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
+  ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS exercise_muscle_targets (
   id INTEGER PRIMARY KEY,

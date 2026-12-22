@@ -140,9 +140,21 @@ check("종목 교체 순서·세트 유지",
     return list[0].name === "덤벨 벤치프레스" && list[0].sets === 5
       && list[0].replacedFrom === "바벨 벤치프레스" && list[1].name === "인클라인 덤벨 프레스"
       && workoutSrc.includes("data-workout-replace-exercise"); })());
-check("종목 카드 최대 5열·남은 카드 열 정렬",
+check("DB 없는 종목 자극 비움·피로도 제외", (() => {
+  const planArg = { replace: { "1": { "바벨 벤치프레스":
+    { name: "없는종목", target: "10", id: "custom:abc-123", muscles: [] } } },
+    extra: { "1": [{ name: "없는추가", sets: 3, target: "10", id: "custom:def-456", muscles: [] }] } };
+  const list = exercisesOfPlan(WORKOUT_DAYS[0], planArg);
+  const logsCustom = [1,2,3].map((set_no)=>({date:"2026-12-22",exercise:"없는종목",
+    exercise_id:"custom:abc-123",set_no,reps:10,done:1,to_failure:1}));
+  const f = muscleFatigue(logsCustom, planArg, "2026-12-22", {});
+  return list[0].id === "custom:abc-123" && list[0].muscles.length === 0
+    && exerciseMuscles("없는종목", planArg, {}, "custom:abc-123").length === 0
+    && f.every((r) => r.fatigue === 0 && r.daysAgo === null);
+})());
+check("종목 카드 최대 4열·남은 카드 열 정렬",
   workoutSrc.includes('class="workout-exercises"')
-  && styleCss.includes("grid-template-columns: repeat(5, minmax(0, 1fr))"));
+  && styleCss.includes("grid-template-columns: repeat(4, minmax(0, 1fr))"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
 check("종목 세트 수 조정·0이면 삭제", (() => {
@@ -268,11 +280,35 @@ INSERT INTO exercise_target_aliases VALUES ('바벨 벤치프레스', '벤치 �
 r = await call("GET", "/api/workouts/targets", null, { session: false });
 check("비로그인 타깃 비율 차단", r.status === 401 || r.status === 403);
 r = await call("GET", "/api/workouts/targets");
+check("타깃 비율 고정 ID·별칭 연결", r.data.ids?.["벤치 프레스"] === 4
+  && r.data.ids?.["바벨 벤치프레스"] === 4);
 check("타깃 비율 DB 조회·별칭 연결", r.status === 200 && r.data.count === 2
   && r.data.mapped === 1 && r.data.excluded === 1
   && r.data.targets["벤치 프레스"][0][0] === "가슴 중부(대흉근)"
   && r.data.targets["바벨 벤치프레스"][0][1] === 55
   && r.data.aliases["바벨 벤치프레스"] === "벤치 프레스");
+
+r = await call("PUT", "/api/workouts", {
+  date: "2026-12-23", exercise: "벤치 프레스", exercise_id: "db:4", set_no: 1,
+  weight: 70, reps: 5, done: 1,
+});
+const r2 = await call("PUT", "/api/workouts", {
+  date: "2026-12-23", exercise: "바벨 벤치프레스", exercise_id: "db:4", set_no: 1,
+  weight: 72.5, reps: 5, done: 1,
+});
+check("고정 ID 기록 연결(이름 달라도 같은 행)", r.status === 200 && r2.status === 200
+  && sqlite.prepare("SELECT COUNT(*) AS c FROM workout_logs WHERE exercise_id = 'db:4'").get().c === 1
+  && sqlite.prepare("SELECT weight FROM workout_logs WHERE exercise_id = 'db:4'").get().weight === 72.5);
+r = await call("PUT", "/api/workouts/plan", {
+  rest: true, restDow: 1, offset: 0, sets: {},
+  extra: { "1": [{ name: "없는추가", sets: 3, target: "10", id: "custom:def-456", muscles: [] }] },
+  replace: { "1": { "바벨 벤치프레스": { name: "없는종목", target: "10", id: "custom:abc-123", muscles: [] } } },
+});
+check("DB 없는 종목 ID·빈 자극 비율 저장", r.status === 200
+  && r.data.plan.extra["1"][0].id === "custom:def-456"
+  && r.data.plan.extra["1"][0].muscles.length === 0
+  && r.data.plan.replace["1"]["바벨 벤치프레스"].id === "custom:abc-123"
+  && r.data.plan.replace["1"]["바벨 벤치프레스"].muscles.length === 0);
 
 const hist = sqlite.prepare(
   "SELECT menu FROM history WHERE entity = 'workout_logs'").all();

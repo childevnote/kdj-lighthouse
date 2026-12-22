@@ -230,20 +230,20 @@ export const expandMuscleParts = (muscles) => (muscles || []).flatMap(([part, pc
       : [[part, pct]]);
 // 자극 비율 정본은 D1 exercise_muscle_targets (API /api/workouts/targets).
 // targets: { 종목명: [[근육, %], ...] } (별칭은 서버가 종목명으로 함께 내려준다)
-// DB에 없으면 추가 종목 저장분, 그다음 루틴 기본값 순으로 폴백한다.
-export function exerciseMuscles(name, planArg, targets) {
+// 기록은 종목명 문자열이 아니라 고정 ID로 연결한다: DB 종목은 db:<targets.id>,
+// DB에 없는 종목은 추가·교체 시 발급해 plan에 저장한 custom:<uuid>.
+// DB에 없는 종목(custom:)은 자극 비율을 비워 피로도 계산에서 제외한다
+// (원래 종목 비율을 물려받지 않는다). 루틴 기본 종목만 DB 조회 실패 시
+// 하드코딩 비율로 폴백한다 (routine:).
+export function exerciseMuscles(name, planArg, targets, exerciseId) {
+  if (exerciseId?.startsWith("custom:")) return [];
   if (targets?.[name]?.length) return targets[name];
-  for (const list of Object.values(planArg?.extra || {})) {
-    const found = list.find((e) => e.name === name);
-    if (found?.muscles?.length) return found.muscles;
-  }
-  for (const map of Object.values(planArg?.replace || {})) {
-    const found = Object.values(map || {}).find((e) => e.name === name);
-    if (found?.muscles?.length) return found.muscles;
-  }
-  for (const r of WORKOUT_DAYS) {
-    const found = r.exercises.find((e) => e.name === name);
-    if (found) return found.muscles;
+  if (exerciseId?.startsWith("db:")) return [];
+  if (!exerciseId || exerciseId.startsWith("routine:")) {
+    for (const r of WORKOUT_DAYS) {
+      const found = r.exercises.find((e) => e.name === name);
+      if (found) return found.muscles;
+    }
   }
   return [];
 }
@@ -257,7 +257,7 @@ export function muscleFatigue(logRows, planArg, asOfDate, targets) {
     const decay = Math.exp(-ageDays / 2);
     const intensity = l.to_failure ? 1.25 : 1.0;
     const repFactor = Math.min(1.3, Math.max(0.7, (Number(l.reps) || 10) / 10));
-    for (const [part, pct] of expandMuscleParts(exerciseMuscles(l.exercise, planArg, targets))) {
+    for (const [part, pct] of expandMuscleParts(exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
       const row = acc.get(part);
       if (!row) continue;
       row.residual += (pct / 100) * intensity * repFactor * decay;
@@ -279,7 +279,8 @@ export function routineTargetParts(routine, planArg, targets) {
   let total = 0;
   for (const e of exercisesOfPlan(routine, planArg)) {
     total += e.sets * 100;
-    for (const [part, pct] of expandMuscleParts(exerciseMuscles(e.name, planArg, targets))) {
+    const eid = e.id || (e.custom || e.replacedFrom ? `custom:${e.name}` : `routine:${e.name}`);
+    for (const [part, pct] of expandMuscleParts(exerciseMuscles(e.name, planArg, targets, eid))) {
       acc.set(part, (acc.get(part) || 0) + e.sets * pct);
     }
   }
@@ -292,6 +293,7 @@ let fatigueListOpen = false;
 let logs = [];
 let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {} };
 let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육, %], ...])
+let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 const saveTimers = new Map();
 
 const dowOf = (dateIso) => new Date(dateIso + "T00:00:00").getDay();
@@ -302,23 +304,34 @@ const mondayOf = (dateIso) => {
 };
 const routineOf = (dateIso) => workoutRoutineForDate(dateIso, plan);
 // 기본 종목 세트 수 조정: plan.sets[DAY][종목명] = 세트 수 (0이면 종목 삭제)
-// 종목 교체: plan.replace[DAY][원래 종목명] = { name, target?, muscles? }.
-// 순서·세트 수는 원래 자리 그대로 두고 종목만 바꾼다.
+// 종목 교체: plan.replace[DAY][원래 종목명] = { name, target?, id?, muscles? }.
+// 순서·세트 수는 원래 자리 그대로 두고 종목만 바꾼다. 교체 종목의 기록은
+// 그 종목의 고정 ID(db:<id> 또는 custom:<uuid>)로 연결되며, DB에 없는
+// 종목은 muscles가 빈 배열이라 피로도에서 제외된다 (원래 비율 미상속).
 export const exercisesOfPlan = (routine, planArg) => [
   ...routine.exercises
     .map((e) => {
       const rep = planArg?.replace?.[routine.day]?.[e.name];
-      return { ...e, key: e.name,
+      return { ...e, key: e.name, id: rep?.id || null,
         ...(rep ? { name: rep.name, target: rep.target || e.target,
-          muscles: rep.muscles || e.muscles, replacedFrom: e.name } : {}),
+          muscles: rep.muscles || [], replacedFrom: e.name } : {}),
         sets: planArg?.sets?.[routine.day]?.[e.name] ?? e.sets };
     })
     .filter((e) => e.sets > 0),
-  ...((planArg?.extra?.[routine.day] || []).map((e) => ({ ...e, custom: true, key: e.name }))),
+  ...((planArg?.extra?.[routine.day] || []).map((e) =>
+    ({ ...e, custom: true, key: e.name, id: e.id || null }))),
 ];
+// 종목 고정 ID 확정: 저장된 ID > DB ID > (추가·교체 종목은 custom:<이름> 레거시,
+// 루틴 기본 종목은 routine:<이름>). 기록 조회·저장은 이 ID 기준이다.
+const exerciseIdOf = (exercise) => exercise.id
+  || (targetIds[exercise.name] != null ? `db:${targetIds[exercise.name]}`
+    : exercise.custom || exercise.replacedFrom ? `custom:${exercise.name}`
+    : `routine:${exercise.name}`);
+const logExerciseId = (l) => l.exercise_id
+  || (targetIds[l.exercise] != null ? `db:${targetIds[l.exercise]}` : `custom:${l.exercise}`);
 const exercisesOf = (routine) => exercisesOfPlan(routine, plan);
 const totalSetsOf = (routine) => exercisesOf(routine).reduce((s, e) => s + e.sets, 0);
-const logKey = (date, exercise, setNo) => `${date}|${exercise}|${setNo}`;
+const logKey = (date, exerciseId, setNo) => `${date}|${exerciseId}|${setNo}`;
 const fmtDate = (dateIso) => {
   const d = new Date(dateIso + "T00:00:00");
   return `${d.getMonth() + 1}월 ${d.getDate()}일 ${DOW[d.getDay()]}요일`;
@@ -337,7 +350,8 @@ function dayStats(dateIso) {
 }
 
 function prevSummary(exercise, beforeDate) {
-  const rows = logs.filter((l) => l.exercise === exercise && l.date < beforeDate && l.done);
+  const eid = exerciseIdOf(exercise);
+  const rows = logs.filter((l) => logExerciseId(l) === eid && l.date < beforeDate && l.done);
   if (!rows.length) return "";
   const lastDate = rows.map((l) => l.date).sort().at(-1);
   const day = rows.filter((l) => l.date === lastDate).sort((a, b) => a.set_no - b.set_no);
@@ -357,6 +371,7 @@ export async function renderWorkout() {
     api("/api/workouts/targets").catch(() => null),
   ]);
   if (targetData?.targets) targetMuscles = targetData.targets;
+  if (targetData?.ids) targetIds = targetData.ids;
   logs = data.workouts || [];
   if (planData?.plan) plan = normalizeWorkoutPlan(planData.plan);
   draw(el, monday);
@@ -541,17 +556,23 @@ function draw(el, monday) {
       <p class="card-desc">${DOW[restDow]}요일은 휴식입니다. 위 요일을 눌러 다른 날 기록을 확인하거나 미리 볼 수 있습니다.</p>
     </div></div>`;
   } else {
-    const byKey = new Map(logs.filter((l) => l.date === selectedDate)
-      .map((l) => [logKey(l.date, l.exercise, l.set_no), l]));
+    const dayLogs = logs.filter((l) => l.date === selectedDate);
+    const byKey = new Map(dayLogs.map((l) => [logKey(l.date, logExerciseId(l), l.set_no), l]));
+    // 타깃 DB 조회 실패 등으로 ID를 확정 못 한 경우의 이름 폴백
+    const byName = new Map(dayLogs.map((l) => [logKey(l.date, l.exercise, l.set_no), l]));
+    const getLog = (eid, name, setNo) =>
+      byKey.get(logKey(selectedDate, eid, setNo)) || byName.get(logKey(selectedDate, name, setNo));
     body = `<div class="workout-exercises">${exercisesOf(routine).map((exercise) => {
       const { name, sets, target } = exercise;
+      const eid = exerciseIdOf(exercise);
+      const muscles = exerciseMuscles(name, plan, targetMuscles, eid);
       const doneCount = Array.from({ length: sets }, (_, i) =>
-        byKey.get(logKey(selectedDate, name, i + 1))?.done).filter(Boolean).length;
-      const prev = prevSummary(name, selectedDate);
+        getLog(eid, name, i + 1)?.done).filter(Boolean).length;
+      const prev = prevSummary(exercise, selectedDate);
       const rows = Array.from({ length: sets }, (_, i) => {
         const setNo = i + 1;
-        const l = byKey.get(logKey(selectedDate, name, setNo)) || {};
-        return `<div class="workout-set ${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-set="${setNo}">
+        const l = getLog(eid, name, setNo) || {};
+        return `<div class="workout-set ${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}">
           <span class="workout-set-no">${setNo}세트</span>
           <label class="workout-field"><span>무게</span>
             <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="kg"
@@ -568,7 +589,7 @@ function draw(el, monday) {
       return `<div class="card workout-ex-card"><div class="workout-ex-head">
           <div class="workout-ex-main">
             <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}${exercise.replacedFrom ? ` <span class="workout-custom-badge">교체 · 원래 ${esc(exercise.replacedFrom)}</span>` : ""}</h3>
-            <p class="card-desc">${sets}세트 × ${esc(target)}회${(targetMuscles[name]?.length || exercise.muscles?.length) ? ` · 자극 ${esc(muscleText(targetMuscles[name]?.length ? targetMuscles[name] : exercise.muscles))}` : ""}${prev ? ` · ${esc(prev)}` : ""}</p>
+            <p class="card-desc">${sets}세트 × ${esc(target)}회${muscles.length ? ` · 자극 ${esc(muscleText(muscles))}` : ""}${prev ? ` · ${esc(prev)}` : ""}</p>
           </div>
           <span class="workout-ex-actions"><span class="workout-ex-count">${doneCount}/${sets}</span>
           <span class="workout-set-stepper" role="group" aria-label="${esc(name)} 세트 수 조정">
@@ -738,7 +759,6 @@ function bind(el, monday) {
       shoulders: "측면 삼각근", biceps: "이두근", triceps: "삼두근 외측두", core: "중복근",
       forearms: "전완 굴곡근", fullBody: "광배근 상부", cardio: "중복근",
       stretching: "중복근", other: "중복근" };
-    let pickedMuscles = null;
     openGenericModal({
       title,
       bodyHtml: `
@@ -785,23 +805,21 @@ function bind(el, monday) {
             btn.addEventListener("click", () => {
               const name = btn.dataset.targetName;
               $("#wo-ex-name").value = name;
-              pickedMuscles = targetMuscles[name] || null;
-              results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(name)} · 자극 ${esc(muscleText(pickedMuscles))}</p>`;
+              results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(name)} · 자극 ${esc(muscleText(targetMuscles[name]))}</p>`;
             }));
           results.querySelectorAll("[data-catalog-code]").forEach((btn) =>
             btn.addEventListener("click", () => {
               const item = catalog.find((c) => c.code === btn.dataset.catalogCode);
               if (!item) return;
               $("#wo-ex-name").value = item.names?.ko || item.code;
-              const part = BODY_PART_KO[item.bodyPart];
-              pickedMuscles = targetMuscles[item.names?.ko]?.length ? targetMuscles[item.names.ko] : part ? [[part, 100]] : null;
-              results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(item.names?.ko || "")}${part ? ` · 자극 ${esc(part)} 100%` : ""}</p>`;
+              const inDb = targetMuscles[item.names?.ko]?.length;
+              results.innerHTML = `<p class="muted" style="font-size:13px">선택했습니다: ${esc(item.names?.ko || "")}${inDb ? ` · 자극 ${esc(muscleText(targetMuscles[item.names.ko]))}` : " · 타깃 비율 DB에 없어 피로도 계산에서 제외됩니다."}</p>`;
             }));
           results.querySelectorAll("[data-raw-name]").forEach((btn) =>
             btn.addEventListener("click", () => {
               $("#wo-ex-name").value = btn.dataset.rawName;
-              pickedMuscles = targetMuscles[btn.dataset.rawName]?.length ? targetMuscles[btn.dataset.rawName] : null;
-              results.innerHTML = "";
+              results.innerHTML = targetMuscles[btn.dataset.rawName]?.length ? ""
+                : `<p class="muted" style="font-size:13px">타깃 비율 DB에 없어 피로도 계산에서 제외됩니다.</p>`;
             }));
         };
         search.addEventListener("input", renderResults);
@@ -814,7 +832,12 @@ function bind(el, monday) {
         if (showSets && (!Number.isInteger(sets) || sets < 1 || sets > 10)) {
           throw new Error("세트 수는 1부터 10 사이로 입력해 주세요.");
         }
-        await onSave({ name, sets, target, pickedMuscles });
+        // 고정 ID: DB 종목은 db:<id>, DB에 없는 종목은 custom:<uuid>를 발급해
+        // plan에 저장한다. 자극 비율은 DB에 있을 때만, 없으면 빈 배열(피로도 제외).
+        const id = targetIds[name] != null ? `db:${targetIds[name]}`
+          : `custom:${crypto.randomUUID()}`;
+        const muscles = targetMuscles[name]?.length ? targetMuscles[name] : [];
+        await onSave({ name, sets, target, id, muscles });
       },
     });
   };
@@ -824,14 +847,14 @@ function bind(el, monday) {
     if (!routine) return;
     openExercisePicker({
       routine, title: `DAY ${routine.day} 종목 추가`,
-      note: `추가한 종목은 DAY ${routine.day}이 돌아올 때마다 함께 표시됩니다. DB에서 고른 종목은 부위 자극 비율도 함께 저장됩니다.`,
-      onSave: async ({ name, sets, target, pickedMuscles }) => {
+      note: `추가한 종목은 DAY ${routine.day}이 돌아올 때마다 함께 표시됩니다. 타깃 비율 DB에 있는 종목만 자극 비율이 저장되고, 없는 종목은 피로도 계산에서 제외됩니다.`,
+      onSave: async ({ name, sets, target, id, muscles }) => {
         if (exercisesOf(routine).some((e) => e.name === name)) {
           throw new Error("이미 DAY " + routine.day + "에 있는 종목입니다.");
         }
         const extra = { ...(plan.extra || {}) };
         extra[routine.day] = [...(extra[routine.day] || []),
-          { name, sets, target, ...(pickedMuscles ? { muscles: pickedMuscles } : {}) }];
+          { name, sets, target, id, muscles }];
         await savePlan(el, monday, { ...plan, extra }, `“${name}” 종목을 추가했습니다.`);
       },
     });
@@ -861,26 +884,25 @@ function bind(el, monday) {
         routine, title: `DAY ${routine.day} 종목 교체`,
         initialName: current.name, initialTarget: current.target,
         initialSets: current.sets, showSets: false,
-        note: `순서와 세트 수(${current.sets}세트)는 그대로 두고 종목만 바꿉니다. 이미 기록한 세트 기록은 원래 종목명으로 그대로 남습니다.`,
-        onSave: async ({ name, target, pickedMuscles }) => {
+        note: `순서와 세트 수(${current.sets}세트)는 그대로 두고 종목만 바꿉니다. 기록은 종목 고정 ID로 연결되어 원래 종목 기록은 그대로 남고, 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외됩니다.`,
+        onSave: async ({ name, target, id, muscles }) => {
           if (name === current.name && target === current.target) {
             throw new Error("바뀐 내용이 없습니다.");
           }
           if (exercisesOf(routine).some((e) => e.name === name && (e.key || e.name) !== key)) {
             throw new Error("이미 DAY " + routine.day + "에 있는 종목입니다.");
           }
-          const muscles = pickedMuscles || targetMuscles[name] || null;
           if (current.custom) {
             const extra = { ...(plan.extra || {}) };
             extra[routine.day] = (extra[routine.day] || []).map((e) =>
-              e.name === key ? { ...e, name, target, ...(muscles ? { muscles } : {}) } : e);
+              e.name === key ? { ...e, name, target, id, muscles } : e);
             await savePlan(el, monday, { ...plan, extra },
               `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`);
           } else {
             const replace = { ...(plan.replace || {}) };
             replace[routine.day] = { ...(replace[routine.day] || {}) };
             if (name === key) delete replace[routine.day][key];
-            else replace[routine.day][key] = { name, target, ...(muscles ? { muscles } : {}) };
+            else replace[routine.day][key] = { name, target, id, muscles };
             await savePlan(el, monday, { ...plan, replace },
               `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`);
           }
@@ -903,6 +925,7 @@ function bind(el, monday) {
 
   el.querySelectorAll(".workout-set").forEach((row) => {
     const exercise = row.dataset.exercise;
+    const exerciseId = row.dataset.exerciseId;
     const setNo = Number(row.dataset.set);
     const collect = () => {
       const num = (f) => {
@@ -910,7 +933,7 @@ function bind(el, monday) {
         return v === "" ? null : Number(v);
       };
       return {
-        date: selectedDate, exercise, set_no: setNo,
+        date: selectedDate, exercise, exercise_id: exerciseId, set_no: setNo,
         weight: num("weight"), reps: num("reps"),
         to_failure: row.querySelector('[data-field="to_failure"]').checked ? 1 : 0,
         done: row.querySelector('[data-field="done"]').checked ? 1 : 0,
@@ -918,8 +941,8 @@ function bind(el, monday) {
     };
     const save = async () => {
       const payload = collect();
-      const key = logKey(payload.date, payload.exercise, payload.set_no);
-      const idx = logs.findIndex((l) => logKey(l.date, l.exercise, l.set_no) === key);
+      const key = logKey(payload.date, payload.exercise_id, payload.set_no);
+      const idx = logs.findIndex((l) => logKey(l.date, logExerciseId(l), l.set_no) === key);
       const before = idx >= 0 ? logs[idx] : null;
       if (idx >= 0) logs[idx] = { ...logs[idx], ...payload };
       else logs.push({ ...payload });
@@ -933,7 +956,7 @@ function bind(el, monday) {
         refreshSummary(el, monday);
       } catch (e) {
         if (before) logs[idx] = before;
-        else logs = logs.filter((l) => logKey(l.date, l.exercise, l.set_no) !== key);
+        else logs = logs.filter((l) => logKey(l.date, logExerciseId(l), l.set_no) !== key);
         setSaveState(el, friendlyErrorMessage(e, "저장하지 못했습니다. 다시 시도해 주세요."));
         draw(el, monday);
       }
@@ -942,7 +965,7 @@ function bind(el, monday) {
       input.addEventListener("change", save);
       if (input.type === "number") {
         input.addEventListener("input", () => {
-          const key = logKey(selectedDate, exercise, setNo);
+          const key = logKey(selectedDate, exerciseId, setNo);
           clearTimeout(saveTimers.get(key));
           saveTimers.set(key, setTimeout(save, 700));
         });
@@ -954,15 +977,15 @@ function bind(el, monday) {
 function refreshSummary(el, monday) {
   const active = document.activeElement;
   const activeKey = active?.closest?.(".workout-set")
-    ? `${active.closest(".workout-set").dataset.exercise}|${active.closest(".workout-set").dataset.set}|${active.dataset.field}`
+    ? `${active.closest(".workout-set").dataset.exerciseId}|${active.closest(".workout-set").dataset.set}|${active.dataset.field}`
     : null;
   const scrollY = window.scrollY;
   draw(el, monday);
   window.scrollTo({ top: scrollY });
   if (activeKey) {
-    const [exercise, setNo, field] = activeKey.split("|");
+    const [exerciseId, setNo, field] = activeKey.split("|");
     const input = el.querySelector(
-      `.workout-set[data-exercise="${CSS.escape(exercise)}"][data-set="${setNo}"] [data-field="${field}"]`);
+      `.workout-set[data-exercise-id="${CSS.escape(exerciseId)}"][data-set="${setNo}"] [data-field="${field}"]`);
     input?.focus({ preventScroll: true });
   }
   setSaveState(el, "저장했습니다.");

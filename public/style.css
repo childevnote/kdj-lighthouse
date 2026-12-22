@@ -2314,8 +2314,8 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-setting-row { flex-direction: column; gap: var(--sp-2); }
   .workout-setting-label { padding-top: 0; }
 }
-/* 종목 카드: 최대 5열, 남은 카드는 5열 그리드 위치에 맞춰 왼쪽부터 정렬 */
-.workout-exercises { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+/* 종목 카드: 최대 4열, 남은 카드는 4열 그리드 위치에 맞춰 왼쪽부터 정렬 */
+.workout-exercises { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--sp-3); margin-top: var(--sp-4); align-items: start; }
 .workout-ex-card { min-width: 0; padding: var(--sp-3); }
 .workout-ex-card .workout-ex-head { flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-3); }
