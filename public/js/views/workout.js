@@ -912,8 +912,8 @@ function draw(el, monday) {
       <div class="workout-routine-controls">
         <button type="button" class="btn" data-workout-muscle-detail aria-expanded="${muscleDetailOpen}">
           자극 상세 ${muscleDetailOpen ? "접기" : "펼치기"}</button>
-        ${segTabs([{ id: 4, label: "4열 보기" }, { id: 2, label: "2열 보기" }], exerciseCols,
-          { dataAttr: "workout-cols", label: "종목 카드 열 수" })}
+        <span class="workout-cols-toggle">${segTabs([{ id: 4, label: "4열 보기" }, { id: 2, label: "2열 보기" }], exerciseCols,
+          { dataAttr: "workout-cols", label: "종목 카드 열 수" })}</span>
       </div>
     </div>`;
     body = `${routineHead}<div class="workout-exercises cols-${exerciseCols}">${exercisesOf(routine).map((exercise) => {

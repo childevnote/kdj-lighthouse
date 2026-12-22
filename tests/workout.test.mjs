@@ -158,6 +158,8 @@ check("종목 카드 2열/4열 보기·자극 막대·아이콘 토글",
   && workoutSrc.includes("workout-muscle-bar") && workoutSrc.includes("workout-failure-check")
   && workoutSrc.includes("− 세트 삭제") && workoutSrc.includes("+ 세트 추가")
   && styleCss.includes(".workout-exercises.cols-4")
+  && workoutSrc.includes("workout-cols-toggle")
+  && styleCss.includes("@media (max-width: 768px) { .workout-cols-toggle { display: none; } }")
   && styleCss.includes("grid-template-columns: repeat(2, minmax(0, 1fr))"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
   && !workoutSrc.includes("기본 순서입니다"));
