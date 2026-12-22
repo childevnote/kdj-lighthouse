@@ -69,8 +69,8 @@ check("스켈레톤: seg 자리 + 현황 카드 배치",
 check("카드 이름: 변경 탭 + Cloudflare 한도 (무료 표기 없음)",
   admin.includes('label: "변경"') && !admin.includes('label: "변경기록"') &&
   admin.includes('"Cloudflare 한도"') && !admin.includes("Cloudflare 무료 한도"));
-check("2열 배치: 현황 한도|헬스체크, 보안 에러 원인|에러 추이 (모바일 1열은 grid-2 규칙)",
-  admin.includes('<div class="grid grid-2 stack">${quotaHtml}${healthHtml}</div>') &&
+check("2열 배치: 현황 한도|헬스체크+상태코드(같은 열 바로 밑), 보안 에러 원인|에러 추이 (모바일 1열은 grid-2 규칙)",
+  admin.includes('<div class="grid grid-2 stack">${quotaHtml}<div>${healthHtml}<div class="stack">${statusHtml}</div></div></div>') &&
   admin.includes('<div class="grid grid-2 stack">${errorSummaryHtml}${errorTrendHtml}</div>'));
 
 check("한도 카드: Pages 빌드·파일 수 사용량 행 (하단 설명만 아님)",

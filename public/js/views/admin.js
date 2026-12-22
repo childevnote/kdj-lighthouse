@@ -1233,6 +1233,16 @@ export async function renderAdmin() {
         </table></div>` + foldBtnHtml("err", errDetail.length, `전체 ${num(errDetail.length, 0)}건 보기`, 4)
         : '<p class="empty" style="margin-top:12px">최근 14일 에러가 없습니다</p>'));
 
+  const statusHtml = card("상태코드 (최근 7일)", "2xx 정상 · 3xx 리다이렉트 · 4xx/5xx 에러", `
+        <div class="legend" style="gap:12px">
+          ${r.by_status_7d.map((x, i) => `
+            <div class="legend-row"><span class="dot" style="background:${colorOf(i + 1)}"></span>
+              <span class="name">${esc(x.status_class)}</span>
+              <span class="amt">${num(x.c, 0)}건</span>
+              <span class="pct">${((x.c / statusTotal) * 100).toFixed(1)}%</span></div>`).join("")
+            || '<p class="empty">아직 데이터가 없습니다</p>'}
+        </div>`);
+
   const tab = adminTabFromUrl();
   const panel = (id, inner) =>
     `<div class="admin-panel${id === tab ? "" : " hidden"}" data-admin-panel="${id}">${inner}</div>`;
@@ -1264,16 +1274,7 @@ export async function renderAdmin() {
       ${statCard("응답 지연", pingMs + "ms", "관리 통계+핑 왕복 기준")}
     </div>
     <div class="stack">${perfHtml}</div>
-    <div class="grid grid-2 stack">${quotaHtml}${healthHtml}</div>
-    <div class="stack">${card("상태코드 (최근 7일)", "2xx 정상 · 3xx 리다이렉트 · 4xx/5xx 에러", `
-        <div class="legend" style="gap:12px">
-          ${r.by_status_7d.map((x, i) => `
-            <div class="legend-row"><span class="dot" style="background:${colorOf(i + 1)}"></span>
-              <span class="name">${esc(x.status_class)}</span>
-              <span class="amt">${num(x.c, 0)}건</span>
-              <span class="pct">${((x.c / statusTotal) * 100).toFixed(1)}%</span></div>`).join("")
-            || '<p class="empty">아직 데이터가 없습니다</p>'}
-        </div>`)}</div>
+    <div class="grid grid-2 stack">${quotaHtml}<div>${healthHtml}<div class="stack">${statusHtml}</div></div></div>
     <div class="stack">
       ${card("경로별 요청 (최근 7일)", "많이 본 메뉴·API 순", `
         <div class="legend" style="gap:10px">
