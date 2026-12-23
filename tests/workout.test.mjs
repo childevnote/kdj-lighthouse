@@ -166,7 +166,7 @@ check("신체도 호버 강조+마우스 옆 카드", workoutSrc.includes("data-
   && workoutSrc.includes("is-hovered") && workoutSrc.includes("workout-body-tip-name")
   && !workoutSrc.includes("data-body-label"));
 const styleCss = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
-check("오늘 루틴 부위 테두리 없이 안 함 연두·운동함 피로도 비례 진홍·앞뒷면 글자 제거",
+check("신체도 피로도 진홍 단일색·피로도 우선(회복 중 오늘 부위 연두 제거)·앞뒷면 글자 제거",
   routineTargetParts(WORKOUT_DAYS[0], null, null).has("대흉근 중부")
   && !routineTargetParts(WORKOUT_DAYS[0], null, null).has("광배근 상부")
   && routineTargetParts(null, null, null).size === 0
@@ -174,10 +174,15 @@ check("오늘 루틴 부위 테두리 없이 안 함 연두·운동함 피로도
   && !workoutSrc.includes("workout-today-legend")
   && !workoutSrc.includes("완료한 세트의 세부 부위 자극 비율·실패지점 여부·횟수를 유효세트로 환산")
   && !styleCss.includes(".workout-today-swatch")
-  && workoutSrc.includes('fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}" data-body-done="1"')
+  && workoutSrc.includes('fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}"${done}')
+  && workoutSrc.includes("row.daysAgo != null && row.fatigue > 0")
+  && workoutSrc.indexOf("row.fatigue > 0") < workoutSrc.indexOf('fill="#a3e635"')
+  && !workoutSrc.includes("#166534") && !workoutSrc.includes("#9a3412")
   && workoutSrc.includes("0.25 + 0.75 * Math.min(100, Math.max(0, fatigue || 0)) / 100")
   && !workoutSrc.includes('fill="#991b1b" fill-opacity="1"')
   && workoutSrc.includes('fill="#a3e635" fill-opacity=".9"')
+  && styleCss.includes(".workout-body-dot.low, .workout-body-dot.mid, .workout-body-dot.high { background: var(--up); }")
+  && styleCss.includes(".workout-fatigue-pct.low, .workout-fatigue-pct.mid, .workout-fatigue-pct.high { color: var(--up); }")
   && !workoutSrc.includes("workout-body-title")
   && !styleCss.includes('path[data-body-today="1"]'));
 check("호버 근육 다른 색·카드 스타일", styleCss.includes("path[data-body-part].is-hovered")

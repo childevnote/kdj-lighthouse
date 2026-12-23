@@ -1707,7 +1707,7 @@ function fatigueHtml() {
   const todayParts = routineTargetParts(routine, plan, targetMuscles);
   const rows = muscleFatigue(logs, plan, selectedDate, targetMuscles);
   const byPart = new Map(rows.map((row) => [row.part, row]));
-  const levelOf = (row) => !row || row.daysAgo == null ? "none"
+  const levelOf = (row) => !row || row.daysAgo == null || row.fatigue <= 0 ? "none"
     : row.fatigue >= 60 ? "high" : row.fatigue >= 30 ? "mid" : "low";
   // 그림 구획이 세부 부위 하나로 나뉘지 않는 영역은 세부 부위 중 가장 높은
   // 피로도로 색을 입힌다 (전완=굴곡·신전, 광배근 상·하부 등).
@@ -1737,17 +1737,15 @@ function fatigueHtml() {
     const row = rowOf(part);
     // 진하기는 피로도 %에 비례한다: 0%면 옅게, 100%면 가장 진하게.
     const opacityOf = (fatigue) => (0.25 + 0.75 * Math.min(100, Math.max(0, fatigue || 0)) / 100).toFixed(2);
-    // 오늘 루틴 부위는 테두리 없이 채우기 색만으로 구분한다:
-    // 오늘 이미 운동한 부위는 피로도만큼 진해지는 진홍, 아직 안 한 부위는 연두.
-    if (isTodayPart(part)) {
-      return row?.daysAgo === 0
-        ? `fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}" data-body-done="1"`
-        : 'fill="#a3e635" fill-opacity=".9"';
+    // 피로도는 무조건 진홍 한 색으로만 표시하고, 회복될수록 옅어진다.
+    // 피로도가 우선이라 오늘 루틴 부위라도 회복 중(피로도 > 0)이면
+    // 연두를 지우고 진홍을 보여준다. 연두는 피로도 없는 오늘 부위만 쓴다.
+    if (row && row.daysAgo != null && row.fatigue > 0) {
+      const done = isTodayPart(part) && row.daysAgo === 0 ? ' data-body-done="1"' : "";
+      return `fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}"${done}`;
     }
-    const level = levelOf(row);
-    if (level === "none") return 'fill="#d6d3d1" fill-opacity=".55"';
-    const color = level === "high" ? "#991b1b" : level === "mid" ? "#9a3412" : "#166534";
-    return `fill="${color}" fill-opacity="${opacityOf(row.fatigue)}"`;
+    if (isTodayPart(part)) return 'fill="#a3e635" fill-opacity=".9"';
+    return 'fill="#d6d3d1" fill-opacity=".55"';
   };
   const agoOf = (row) => row.daysAgo == null ? "기록 없음"
     : row.daysAgo === 0 ? "오늘 자극" : `${row.daysAgo}일 전`;
@@ -1767,7 +1765,7 @@ function fatigueHtml() {
     ? `<path d="${d}" class="workout-body-base"/>`
     : `<path d="${d}" ${fillOf(part)} data-body-part="${esc(part)}" data-body-group="${esc(muscleGroupOfPart((SHAPE_GROUPS[part] || [part])[0]) || "")}"${isTodayPart(part) ? ' data-body-today="1"' : ""}
         data-body-name="${esc(SHAPE_GROUPS[part] ? `${part} (${SHAPE_GROUPS[part].join("·")})` : part)}"
-        data-body-fatigue="피로도 ${rowOf(part)?.fatigue ?? 0}% · 회복 ${100 - (rowOf(part)?.fatigue ?? 0)}%${isTodayPart(part) ? (rowOf(part)?.daysAgo === 0 ? " · 오늘 운동한 부위" : " · 오늘 루틴 부위(아직 안 함)") : ""}"></path>`).join("");
+        data-body-fatigue="피로도 ${rowOf(part)?.fatigue ?? 0}% · 회복 ${100 - (rowOf(part)?.fatigue ?? 0)}%${isTodayPart(part) ? (rowOf(part)?.daysAgo === 0 ? " · 오늘 운동한 부위" : (rowOf(part)?.fatigue > 0 ? " · 오늘 루틴 부위 · 회복 중" : " · 오늘 루틴 부위(아직 안 함)")) : ""}"></path>`).join("");
   const panel = (title, shapes, groups) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
       <div class="workout-body-figure">
         <svg class="workout-body-svg" viewBox="${title === "앞면" ? "150 0 620 1024" : "785 0 620 1024"}" role="img" aria-label="전신 ${title} 세부 부위별 피로도 그림">

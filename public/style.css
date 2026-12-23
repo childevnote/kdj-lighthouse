@@ -2594,9 +2594,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
 .workout-fatigue-part { font-size: 13px; font-weight: 750; }
 .workout-fatigue-pct { font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; }
-.workout-fatigue-pct.low { color: var(--ok); }
-.workout-fatigue-pct.mid { color: #9a3412; }
-.workout-fatigue-pct.high { color: var(--up); }
+.workout-fatigue-pct.low, .workout-fatigue-pct.mid, .workout-fatigue-pct.high { color: var(--up); }
 .workout-fatigue-ago { font-size: 12px; color: var(--muted-foreground); }
 .workout-fatigue-basis { margin-top: var(--sp-4); }
 .workout-catalog-results { position: relative; display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; min-width: 0; }
@@ -2612,7 +2610,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-body-svg { display: block; width: min(100%, 300px); height: auto; margin: 0 auto; }
 .workout-body-figure { position: relative; }
 .workout-body-svg path[data-body-part] { cursor: pointer; transition: fill .12s ease, fill-opacity .12s ease; }
-/* 오늘 루틴 주요 부위는 테두리 없이 채우기 색만으로 구분한다 (안 함 연두·운동함 진홍, workout.js fillOf) */
+/* 피로도는 진홍 단일색·피로도 우선 (회복 중이면 오늘 부위 연두 대신 진홍, workout.js fillOf) */
 /* 호버한 근육은 피로도 색과 다른 진한 파랑으로 칠한다 (같은 부위 구획 전부) */
 .workout-body-svg path[data-body-part].is-hovered { fill: var(--down); fill-opacity: 1;
   stroke: var(--card); stroke-width: 2.5; }
@@ -2637,9 +2635,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   column-gap: var(--sp-2); padding: var(--sp-1) 0; border-top: 1px solid var(--border); }
 .workout-body-label:first-child { border-top: 0; }
 .workout-body-dot { width: 10px; height: 10px; border-radius: 999px; background: #d6d3d1; }
-.workout-body-dot.low { background: var(--ok); }
-.workout-body-dot.mid { background: #9a3412; }
-.workout-body-dot.high { background: var(--up); }
+.workout-body-dot.low, .workout-body-dot.mid, .workout-body-dot.high { background: var(--up); }
 .workout-body-part { font-size: 13px; font-weight: 750; min-width: 0; }
 .workout-body-label .workout-fatigue-pct { font-size: 15px; }
 .workout-body-label .workout-fatigue-ago { grid-column: 2 / -1; }
