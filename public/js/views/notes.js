@@ -817,28 +817,28 @@ export async function renderNotes(kind) {
   const selectHtml = (role, label, options, cur, cls = "") => `<label class="note-filter-select ${cls}">
       <span class="note-filter-label">${label}</span><select data-note-filter="${role}" aria-label="${label} 필터"
         class="${cur ? "active" : ""}">${options}</select></label>`;
-  const monthOpts = opt("", `연월 전체${st.totalAll != null ? ` (${num(st.totalAll, 0)})` : ""}`, st.month)
-    + (st.months || []).map((m) => opt(m.month, `${m.month} (${num(m.c, 0)})`, st.month)).join("")
+  const monthOpts = opt("", `전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`, st.month)
+    + (st.months || []).map((m) => opt(m.month, `${m.month} (${num(m.c, 0)}건)`, st.month)).join("")
     + (st.month && !(st.months || []).some((m) => m.month === st.month)
       ? opt(st.month, `${st.month} (0)`, st.month) : "");
   const ds = st.dateStates || {};
-  const dateOpts = opt("", "날짜 전체", st.dateState)
+  const dateOpts = opt("", "전체", st.dateState)
     + opt("has", `날짜 있음 (${num(ds.has_date || 0, 0)})`, st.dateState)
     + opt("none", `날짜 없음 (${num(ds.no_date || 0, 0)})`, st.dateState);
   const sortValue = st.sort ? `${st.sort}:${st.sortDir}` : "";
-  const sortOpts = opt("", "정렬·기본 날짜순", sortValue)
+  const sortOpts = opt("", "기본 날짜순", sortValue)
     + noteSortOptions(kind).flatMap(([key, label]) => ["asc", "desc"].map((dir) =>
-      opt(`${key}:${dir}`, `정렬·${label} ${dir === "asc" ? "오름차순" : "내림차순"}`, sortValue))).join("");
+      opt(`${key}:${dir}`, `${label} ${dir === "asc" ? "오름차순" : "내림차순"}`, sortValue))).join("");
   let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select")
     + selectHtml("dateState", "날짜", dateOpts, st.dateState, "note-date-select");
   if (kind === "sermon") {
-    const preOpts = opt("", "설교자 전체", st.preacher)
+    const preOpts = opt("", "전체", st.preacher)
       + (st.preachers || []).map((x) => opt(x.preacher,
         `${x.preacher === "__none__" ? "설교자 없음" : x.preacher} (${num(x.c, 0)})`, st.preacher)).join("");
     toolbar += selectHtml("preacher", "설교자", preOpts, st.preacher, "note-preacher-select");
   }
   if (["sermon", "qt"].includes(kind) && (st.passages?.length || st.passage)) {
-    const passOpts = opt("", "본문 전체", st.passage)
+    const passOpts = opt("", "전체", st.passage)
       + (st.passages || []).map((x) => opt(x.passage,
         `${x.passage} (${num(x.c, 0)})`, st.passage)).join("")
       + (st.passage && !(st.passages || []).some((x) => x.passage === st.passage)

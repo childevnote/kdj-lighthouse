@@ -1650,7 +1650,7 @@ html.dark .skel::after {
 .skel-donut { width: 160px; height: 160px; border-radius: 50%; flex-shrink: 0; }
 .skel-legend { flex: 1; min-width: 0; }
 .skel-trow { height: 40px; border-radius: 8px; margin-bottom: 8px; }
-.skel-note-row { height: 46px; border-radius: 8px; margin-bottom: 8px; }
+.skel-note-row { height: 72px; border-radius: 8px; margin-bottom: 8px; }
 @media (prefers-reduced-motion: reduce) {
   .skel::after { animation: none; }
 }
@@ -2240,63 +2240,102 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .page-head-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto; }
 .page-head-right .stock-tabs { margin-bottom: 0; }
 
-/* ---------- 노트 목록 컬럼 헤더 + 정렬 ---------- */
-.note-list-card { padding-top: 8px; padding-bottom: 8px; }
+/* ---------- 노트 목록 (스크린샷 스타일: 툴바 카드 + 라벨 내장 필터 박스 + 큰 행) ---------- */
+.note-list-card { border-radius: 16px; padding: 12px 20px; }
 .note-list-head, .note-item {
   display: grid; align-items: center; column-gap: 14px;
   grid-template-columns: 76px minmax(0, 1fr) 96px 96px 96px 84px;
 }
 .note-list-head {
-  padding: 8px 6px; border-bottom: 1px solid var(--border);
-  color: var(--muted-foreground); font-size: 12.5px; font-weight: 700;
+  padding: 12px 6px; border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground); font-size: 13px; font-weight: 700;
 }
-.note-item { padding: 12px 6px; border-bottom: 1px solid var(--border); cursor: pointer; border-radius: 8px; }
+.note-item { padding: 16px 6px; border-bottom: 1px solid var(--border); cursor: pointer; border-radius: 10px; }
 .note-item:last-child { border-bottom: 0; }
 .note-item .event-main { min-width: 0; }
-.note-item .note-badges { justify-content: flex-start; margin-top: 4px; }
-.note-col-date { color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.note-col-len { color: var(--muted-foreground); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.note-item .event-title { font-size: 16.5px; font-weight: 750; letter-spacing: -0.015em; }
+.note-item .note-badges { justify-content: flex-start; margin-top: 6px; }
+.note-item .badge, .note-table-tags .badge { padding: 3px 10px; font-size: 12.5px; }
+.note-col-date { color: var(--muted-foreground); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.note-col-len { color: var(--muted-foreground); font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .note-sort-btn {
   font: inherit; color: inherit; background: none; border: 0; padding: 2px 0;
   cursor: pointer; font-weight: 700; white-space: nowrap;
 }
 .note-sort-btn:hover { color: var(--foreground); text-decoration: underline; }
 .note-sort-btn.active { color: var(--foreground); }
-.note-table th .note-sort-btn { font-size: 12.5px; }
+.note-table th .note-sort-btn { font-size: 13px; }
 .note-table th.note-table-len { text-align: right; }
-/* 노트 목록 상단 한 줄: 검색 + 연월·날짜·종류별 필터·정렬 폼 + 문서 추가(우측 끝) */
-.note-list-controls { flex-wrap: nowrap; min-width: 0; }
-.note-search-input { flex: 1 1 220px; max-width: 340px; min-width: 150px; }
+.note-table-wrap { border-radius: 16px; padding: 8px 20px 12px; }
+.note-table { font-size: 14px; }
+.note-table tbody td { padding: 16px 10px; }
+.note-table-title { font-size: 15.5px; font-weight: 700; }
+/* 상단 툴바 카드: 검색(돋보기) + 라벨 내장 필터 박스 + 정렬 + 문서 추가(우측 끝) 한 줄 */
+.note-list-controls {
+  flex-wrap: nowrap; min-width: 0; gap: var(--sp-3);
+  background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+  padding: var(--sp-4); margin-bottom: var(--sp-4);
+}
+.note-search-input {
+  flex: 1 1 220px; min-width: 150px; height: 48px; border-radius: 10px;
+  padding: 0 16px 0 42px; font-size: 14.5px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%238a9199' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: 15px center;
+}
 .note-filter-toolbar {
   display: flex; gap: var(--sp-3); flex-wrap: nowrap; align-items: center;
   flex: 0 0 auto; min-width: 0;
 }
-.note-filter-select { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.note-filter-select {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+  height: 48px; padding: 0 12px 0 14px; cursor: pointer;
+  border: 1px solid var(--input); border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 45%, var(--card));
+}
+.note-filter-select:focus-within {
+  border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground);
+}
 .note-filter-label {
-  font-size: 12.5px; font-weight: 700; color: var(--muted-foreground); white-space: nowrap;
+  font-size: 13px; font-weight: 600; color: var(--muted-foreground); white-space: nowrap;
 }
-.note-filter-select .csel-btn { height: 36px; min-height: 36px; font-size: 13px; }
-.note-month-select .csel-btn, .note-month-select .note-filter-skel { width: 118px; }
-.note-date-select .csel-btn, .note-date-select .note-filter-skel { width: 100px; }
-.note-preacher-select .csel-btn, .note-preacher-select .note-filter-skel { width: 110px; }
-.note-passage-select .csel-btn, .note-passage-select .note-filter-skel { width: 120px; }
-.note-sort-select .csel-btn, .note-sort-select .note-filter-skel { width: 150px; }
-.note-filter-skel { height: 36px; flex: 0 0 auto; }
-.note-add-btn, .note-add-skel { margin-left: auto; flex: 0 0 auto; }
-.note-add-skel { width: 110px; }
-.note-filter-select .csel:has(> select.active) .csel-btn {
-  border-color: var(--foreground); background: var(--accent); font-weight: 700;
+.note-filter-select .csel { flex: 1 1 auto; min-width: 0; }
+.note-filter-select .csel-btn {
+  height: 46px; min-height: 46px; padding: 0; border: 0; border-radius: 0;
+  background: transparent; font-size: 14px; font-weight: 600;
 }
+.note-filter-select .csel-btn:hover { background: transparent; }
+.note-filter-select .csel-btn:focus-visible, .note-filter-select .csel.open .csel-btn {
+  border-color: transparent; box-shadow: none;
+}
+.note-month-select { width: 172px; }
+.note-date-select { width: 116px; }
+.note-preacher-select { width: 132px; }
+.note-passage-select { width: 120px; }
+.note-sort-select { width: 156px; }
+.note-filter-skel { height: 20px; flex: 1 1 auto; min-width: 0; }
+.note-add-btn, .note-add-skel {
+  margin-left: auto; flex: 0 0 auto; height: 48px; min-height: 48px;
+  padding: 0 20px; border-radius: 10px; font-size: 14.5px; font-weight: 700;
+}
+.note-add-skel { width: 128px; }
+.note-filter-select:has(> .csel > select.active) {
+  border-color: var(--foreground); background: var(--accent);
+}
+.note-filter-select:has(> .csel > select.active) .csel-btn { font-weight: 750; }
 @media (max-width: 1100px) {
-  /* 중간 너비도 한 줄 유지: 옵션 문구가 항목명을 포함하므로 라벨만 숨기고 폼 폭을 줄인다 */
-  .note-search-input { min-width: 112px; }
+  /* 중간 너비도 한 줄 유지: 카드 패딩·간격·폼 폭만 줄이고 라벨은 박스 안에 유지 */
+  .note-list-controls { gap: var(--sp-2); padding: var(--sp-3); }
+  .note-search-input { min-width: 96px; padding-left: 38px; background-position: 12px center; }
   .note-filter-toolbar { gap: var(--sp-2); }
-  .note-filter-label { display: none; }
-  .note-month-select .csel-btn, .note-month-select .note-filter-skel { width: 104px; }
-  .note-date-select .csel-btn, .note-date-select .note-filter-skel { width: 96px; }
-  .note-preacher-select .csel-btn, .note-preacher-select .note-filter-skel { width: 104px; }
-  .note-passage-select .csel-btn, .note-passage-select .note-filter-skel { width: 112px; }
-  .note-sort-select .csel-btn, .note-sort-select .note-filter-skel { width: 140px; }
+  .note-filter-select { gap: 6px; padding: 0 8px 0 10px; }
+  .note-filter-label { font-size: 12px; }
+  .note-filter-select .csel-btn { font-size: 13px; }
+  .note-month-select { width: 140px; }
+  .note-date-select { width: 92px; }
+  .note-preacher-select { width: 102px; }
+  .note-passage-select { width: 94px; }
+  .note-sort-select { width: 126px; }
+  .note-add-btn, .note-add-skel { padding: 0 12px; font-size: 13.5px; }
 }
 /* 전역 검색 종류 칩 */
 .sr-kind-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 6px 8px; }
@@ -2309,21 +2348,22 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
 }
 @media (max-width: 768px) {
-  /* 모바일은 검색 한 줄 아래 폼·추가 버튼을 3열로 묶어 상단 영역을 한 덩어리로 둔다 */
+  /* 모바일: 툴바 카드 안에서 검색 한 줄, 라벨 내장 필터 2열, 추가 버튼 한 줄 */
   .note-list-controls {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--sp-2); align-items: center;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-2); align-items: center; padding: var(--sp-3); border-radius: 14px;
   }
   .note-search-input { grid-column: 1 / -1; width: 100%; max-width: none; min-width: 0; }
   .note-filter-toolbar { display: contents; }
-  .note-filter-select { display: block; min-width: 0; }
-  .note-filter-select .csel { width: 100%; min-width: 0; }
-  .note-filter-select .csel-btn, .note-filter-select .note-filter-skel {
-    height: 42px; min-height: 42px; font-size: 16px; width: 100%;
-  }
+  .note-filter-select { width: auto; min-width: 0; }
+  .note-filter-select .csel-btn { height: 46px; min-height: 46px; font-size: 14px; }
   .note-add-btn, .note-add-skel {
-    grid-column: 3; justify-self: stretch; margin-left: 0; width: 100%;
+    grid-column: 1 / -1; justify-self: stretch; margin-left: 0; width: 100%;
   }
+  .note-list-card { padding: 8px 14px; border-radius: 14px; }
+  .note-table-wrap { padding: 4px 14px 10px; border-radius: 14px; }
+  .note-item { padding: 14px 4px; }
+  .note-item .event-title { font-size: 15.5px; }
   .search-results .sr-kind-chip { min-height: 40px; }
 }
 

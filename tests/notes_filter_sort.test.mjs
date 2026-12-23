@@ -109,7 +109,7 @@ check("업무 다중선택 칩", notesJs.includes("data-worklog-tag") && notesJs
 check("전역검색 종류 칩", notesJs.includes("data-gs-kind") && notesJs.includes("kind_counts"));
 check("스켈레톤 툴바 자리", uiJs.includes('"sermon", "project", "worklog", "mail"')
   && uiJs.includes('noteToolbarSkel') && uiJs.includes('note-filter-skel'));
-check("모바일 상단 폼 3열·날짜 열 유지", css.includes(".note-list-controls {\n    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));")
+check("모바일 상단 폼 2열·날짜 열 유지", css.includes(".note-list-controls {\n    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));")
   && css.includes(".note-filter-toolbar { display: contents; }")
   && css.includes(".col-created { display: none; }"));
 check("PC 상단 폼 한 줄·추가 버튼 우측 끝",
@@ -120,9 +120,17 @@ check("PC 상단 폼 한 줄·추가 버튼 우측 끝",
   && notesJs.includes('note-sort-select')
   && !notesJs.includes('data-role="note-month-slot"')
   && !notesJs.includes('chipsBox.innerHTML = tabs\n    + `<div class="note-filter-toolbar"')
-  && css.includes(".note-list-controls { flex-wrap: nowrap; min-width: 0; }")
+  && css.includes(".note-list-controls {\n  flex-wrap: nowrap; min-width: 0; gap: var(--sp-3);")
   && css.includes(".note-filter-toolbar {\n  display: flex; gap: var(--sp-3); flex-wrap: nowrap;")
-  && css.includes(".note-add-btn, .note-add-skel { margin-left: auto; flex: 0 0 auto; }")
+  && css.includes(".note-add-btn, .note-add-skel {\n  margin-left: auto; flex: 0 0 auto; height: 48px;")
   && uiJs.includes('note-add-skel'));
+
+check("노트류 스크린샷 스타일 통일 (툴바 카드·라벨 내장 박스·값 라벨 중복 없음)",
+  css.includes("border-radius: 16px;\n  padding: var(--sp-4); margin-bottom: var(--sp-4);")
+  && css.includes(".note-filter-select {\n  display: inline-flex; align-items: center; gap: 8px; min-width: 0;\n  height: 48px;")
+  && css.includes(".note-item .event-title { font-size: 16.5px;")
+  && notesJs.includes('`전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`')
+  && notesJs.includes('opt("", "기본 날짜순", sortValue)')
+  && !notesJs.includes('"날짜 전체"') && !notesJs.includes('"설교자 전체"'));
 
 finish();
