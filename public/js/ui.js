@@ -87,7 +87,7 @@ function mountPending(root, selector) {
 }
 
 // ---------- 라인 차트 (영역 + hover 크로스헤어) ----------
-export function lineChart(points, { fmt = (v) => num(v), color = "var(--primary)", height = 220, zeroLine = false } = {}) {
+export function lineChart(points, { fmt = (v) => num(v), color = "var(--primary)", height = 220, zeroLine = false, onPointClick = null } = {}) {
   const pts = points.filter((p) => p.y != null && Number.isFinite(p.y));
   if (pts.length < 2) return '<p class="empty">데이터가 부족합니다</p>';
   const id = "lc" + (++chartSeq);
@@ -131,10 +131,23 @@ export function lineChart(points, { fmt = (v) => num(v), color = "var(--primary)
     const svg = $("svg", wrap);
     const hl = $(".hover-line", wrap);
     const hd = $(".hover-dot", wrap);
-    svg.addEventListener("mousemove", (e) => {
+    // 호버로 표시되는 지점과 클릭으로 선택되는 지점이 어긋나지 않게 같은 계산을 쓴다.
+    const indexAt = (e) => {
       const rect = svg.getBoundingClientRect();
       const ratio = (e.clientX - rect.left) / rect.width;
-      const i = Math.max(0, Math.min(pts.length - 1, Math.round(ratio * (pts.length - 1))));
+      return Math.max(0, Math.min(pts.length - 1, Math.round(ratio * (pts.length - 1))));
+    };
+    if (onPointClick) {
+      svg.style.cursor = "pointer";
+      svg.addEventListener("click", (e) => {
+        const i = indexAt(e);
+        hideTip();
+        onPointClick(pts[i], i);
+      });
+    }
+    svg.addEventListener("mousemove", (e) => {
+      const rect = svg.getBoundingClientRect();
+      const i = indexAt(e);
       const p = pts[i];
       hl.setAttribute("x1", X(i));
       hl.setAttribute("x2", X(i));
@@ -1267,17 +1280,19 @@ function enhanceSelect(sel) {
       btn.focus();
       if (changed) sel.dispatchEvent(new Event("change", { bubbles: true }));
     };
-    placePanel(panel, btn, btn.getBoundingClientRect().width);
+    const place = () => placePanel(panel, btn, btn.getBoundingClientRect().width);
+    place();
     wrap.classList.add("open");
     btn.setAttribute("aria-expanded", "true");
-    cselOpen = { wrap, panel, btn };
+    cselOpen = { wrap, panel, btn, place };
     setActive(active);
     panel._choose = choose;
     panel._setActive = setActive;
     panel._active = () => active;
   };
 
-  btn.addEventListener("click", open);
+  // label 안에 있는 버튼은 클릭이 라벨 활성화로 숨은 원본을 눌러 패널이 즉시 닫히므로 막는다.
+  btn.addEventListener("click", (e) => { e.preventDefault(); open(); });
   btn.addEventListener("keydown", (e) => {
     if (!cselOpen || cselOpen.wrap !== wrap) {
       if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) { e.preventDefault(); open(); }
@@ -1479,13 +1494,15 @@ function enhancePicker(input) {
       panel.appendChild(done);
     }
 
-    placePanel(panel, btn, Math.max(btn.getBoundingClientRect().width, 260));
+    const place = () => placePanel(panel, btn, Math.max(btn.getBoundingClientRect().width, 260));
+    place();
     wrap.classList.add("open");
     btn.setAttribute("aria-expanded", "true");
-    cselOpen = { wrap, panel, btn };
+    cselOpen = { wrap, panel, btn, place };
   };
 
-  btn.addEventListener("click", open);
+  // label 안에 있는 버튼은 클릭이 라벨 활성화로 숨은 원본을 눌러 패널이 즉시 닫히므로 막는다.
+  btn.addEventListener("click", (e) => { e.preventDefault(); open(); });
   btn.addEventListener("keydown", (e) => {
     if (["ArrowDown", "Enter", " "].includes(e.key) && !(cselOpen?.wrap === wrap)) {
       e.preventDefault(); open();
@@ -1514,7 +1531,10 @@ export function initCustomSelects() {
     if (cselOpen && !cselOpen.wrap.contains(e.target) && !cselOpen.panel.contains(e.target)) closeCsel();
   });
   addEventListener("resize", closeCsel);
+  // 스크롤로 닫으면 포커스·프로그램 스크롤(막대 클릭 이동 등)이 겹칠 때
+  // 패널이 열리자마자 사라져 클릭해도 아무것도 안 나오는 것처럼 보인다.
+  // 닫는 대신 트리거 버튼 위치로 패널을 따라 붙인다.
   addEventListener("scroll", (e) => {
-    if (cselOpen && !cselOpen.panel.contains(e.target)) closeCsel();
+    if (cselOpen && !cselOpen.panel.contains(e.target)) cselOpen.place?.();
   }, true);
 }

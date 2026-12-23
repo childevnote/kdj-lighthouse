@@ -305,7 +305,18 @@ export async function renderExpenses() {
         ariaLabelFn: (d) => `${d.date} 결제 내역 보기`,
         onBarClick: (d) => applyExpenseDate(d.date, { scroll: true }),
       }))}
-      ${card("월별 총실지출 추이", monthBudget == null ? "혜택 차감 후" : "혜택 차감 후 · 예산 " + wonShort(monthBudget) + "원", lineChart(monthlyNet, { fmt: (v) => wonShort(v) + "원", color: "#9f1239" }))}
+      ${card("월별 총실지출 추이", (monthBudget == null ? "혜택 차감 후" : "혜택 차감 후 · 예산 " + wonShort(monthBudget) + "원") + " · 월을 누르면 그 월로 이동", lineChart(monthlyNet, {
+        fmt: (v) => wonShort(v) + "원",
+        color: "#9f1239",
+        onPointClick: async (p) => {
+          if (!p?.x || p.x === expenseMonth) return;
+          expenseScrollAnchor = null;
+          expenseMonth = p.x; expenseDate = "";
+          expensePage = 1; setPageUrl(1);
+          await renderExpenses();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        },
+      }))}
     </div>
     <h2 class="section-title" id="exp-table-title"></h2>
     <div class="filters exp-search-filters">
@@ -313,7 +324,6 @@ export async function renderExpenses() {
       <label class="exp-date-filter"><span>결제일</span>
         <input type="date" id="exp-date" value="${esc(expenseDate)}" data-placeholder="날짜 선택" aria-label="결제일 검색"></label>
       <button type="button" class="btn" id="exp-date-clear" ${expenseDate ? "" : "disabled"}>날짜 해제</button>
-      <span class="muted" id="exp-count"></span>
     </div>
     <div id="exp-table"></div>
     `;
@@ -393,7 +403,6 @@ export async function renderExpenses() {
       lastHead = "총실지출 누적";
       title = `${expenseMonth.slice(0, 4)}년 ${+expenseMonth.slice(5, 7)}월 내역`;
     }
-    $("#exp-count", el).textContent = "행 클릭해서 수정";
     $("#exp-table-title", el).textContent = title;
     const baseList = list;
     // 컬럼 선택 필터: 세 필터 모두 만족하는 행만 (AND)
@@ -550,6 +559,12 @@ export async function renderExpenses() {
     applyExpenseDate(date);
   });
   $("#exp-date-clear", el).addEventListener("click", () => applyExpenseDate(""));
+  // 「결제일」 글자 부분을 눌러도 날짜 선택 폼과 같이 데이트피커가 열린다.
+  $(".exp-date-filter", el)?.addEventListener("click", (e) => {
+    if (e.target.closest(".csel-btn, input")) return;
+    e.preventDefault();
+    $(".exp-date-filter .csel-btn", el)?.click();
+  });
   $("#exp-month", el).addEventListener("change", (e) => {
     expenseScrollAnchor = null;
     expenseMonth = e.target.value; expenseDate = "";

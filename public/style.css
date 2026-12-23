@@ -482,6 +482,8 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .bar-hit.selected { fill: var(--accent); }
 .bar-hit:focus-visible { stroke: var(--foreground); stroke-width: 2; }
 .bar-rect.selected { stroke: var(--foreground); stroke-width: 2; }
+/* 클릭 가능한 막대는 막대 자체가 히트 영역 위에 얹혀 중앙 클릭·호버를 가로채지 않게 통과시킨다 */
+.bar-rect[data-bar-value] { pointer-events: none; }
 .chart-grid { stroke: var(--border); stroke-width: 1; }
 .tooltip {
   position: fixed; z-index: 50; pointer-events: none;
