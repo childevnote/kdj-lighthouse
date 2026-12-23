@@ -5547,6 +5547,33 @@ function noteColumnExpr(col) {
     : `$.custom_columns."${col.id}"`;
   return `CASE WHEN json_valid(meta) THEN json_extract(meta, '${path}') END`;
 }
+// 필터 방식 사용자 컬럼은 다중 배지 배열(과거 단일 문자열·숫자 호환)로 다룬다
+function noteFilterValuesSql(col) {
+  const path = `$.custom_columns."${col.id}"`;
+  return `CASE WHEN json_valid(meta) THEN
+    CASE json_type(meta, '${path}')
+      WHEN 'array' THEN json_extract(meta, '${path}')
+      WHEN 'text' THEN CASE WHEN trim(json_extract(meta, '${path}')) <> ''
+        THEN json_array(trim(json_extract(meta, '${path}'))) ELSE '[]' END
+      WHEN 'integer' THEN json_array(CAST(json_extract(meta, '${path}') AS TEXT))
+      WHEN 'real' THEN json_array(CAST(json_extract(meta, '${path}') AS TEXT))
+      ELSE '[]' END
+  ELSE '[]' END`;
+}
+const NOTE_FILTER_BADGE_MAX = 20;
+const normalizeFilterBadges = (raw) => {
+  const arr = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
+  const seen = new Set();
+  const out = [];
+  for (const item of arr) {
+    const t = String(item ?? "").trim().slice(0, 100);
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+    if (out.length >= NOTE_FILTER_BADGE_MAX) break;
+  }
+  return out;
+};
 async function writeNoteColumnsSetting(db, actor, all) {
   const before = await db.prepare(
     "SELECT key, value FROM settings WHERE user_id = ? AND key = 'note_columns'")
@@ -5623,7 +5650,32 @@ async function handleNotes(request, db, url, segs, actor) {
     if (!meta || typeof meta !== "object" || Array.isArray(meta)) meta = {};
     const custom = { ...(meta.custom_columns && typeof meta.custom_columns === "object"
       ? meta.custom_columns : {}) };
-    const value = parseColumnValue(b?.value);
+    let value;
+    if (col.mode === "filter") {
+      const current = normalizeFilterBadges(custom[col.id]);
+      const action = b?.action;
+      if (action === "add") {
+        const badge = String(b?.value ?? "").trim().slice(0, 100);
+        if (!badge) return json({ error: "추가할 배지 값을 입력해 주세요." }, 400);
+        if (!current.includes(badge) && current.length >= NOTE_FILTER_BADGE_MAX)
+          return json({ error: `배지는 최대 ${NOTE_FILTER_BADGE_MAX}개까지 추가할 수 있습니다.` }, 400);
+        const next = current.includes(badge) ? current : [...current, badge];
+        value = next.length ? next : null;
+      } else if (action === "remove") {
+        const badge = String(b?.value ?? "").trim().slice(0, 100);
+        const next = current.filter((x) => x !== badge);
+        value = next.length ? next : null;
+      } else if (action !== undefined) {
+        return json({ error: "필터 컬럼은 배지 추가 또는 삭제만 가능합니다." }, 400);
+      } else {
+        const next = normalizeFilterBadges(b?.values !== undefined ? b.values : b?.value);
+        value = next.length ? next : null;
+      }
+    } else {
+      if (b?.action !== undefined)
+        return json({ error: "배지 추가·삭제는 필터 컬럼에서만 가능합니다." }, 400);
+      value = parseColumnValue(b?.value);
+    }
     if (value == null) delete custom[col.id]; else custom[col.id] = value;
     meta.custom_columns = custom;
     const after = { ...before, meta: JSON.stringify(meta), version: (before.version ?? 1) + 1 };
@@ -5720,11 +5772,21 @@ async function handleNotes(request, db, url, segs, actor) {
       if (col.mode !== "filter") continue;
       const v = (url.searchParams.get("cf_" + col.id) || "").trim();
       if (!v) continue;
-      if (v === "__none__") {
-        sql += ` AND COALESCE(CAST(${noteColumnExpr(col)} AS TEXT), '') = ''`;
+      if (col.system) {
+        if (v === "__none__") {
+          sql += ` AND COALESCE(CAST(${noteColumnExpr(col)} AS TEXT), '') = ''`;
+        } else {
+          sql += ` AND CAST(${noteColumnExpr(col)} AS TEXT) = ?`;
+          binds.push(v);
+        }
       } else {
-        sql += ` AND CAST(${noteColumnExpr(col)} AS TEXT) = ?`;
-        binds.push(v);
+        const arrSql = noteFilterValuesSql(col);
+        if (v === "__none__") {
+          sql += ` AND NOT EXISTS (SELECT 1 FROM json_each(${arrSql}) je WHERE trim(CAST(je.value AS TEXT)) <> '')`;
+        } else {
+          sql += ` AND EXISTS (SELECT 1 FROM json_each(${arrSql}) je WHERE trim(CAST(je.value AS TEXT)) = ?)`;
+          binds.push(v);
+        }
       }
     }
     const countSql = sql.replace(/^SELECT [\s\S]*? FROM notes/, "SELECT COUNT(*) AS c FROM notes");
@@ -5823,11 +5885,31 @@ async function handleNotes(request, db, url, segs, actor) {
     const filterCols = noteColumns.filter((c) => c.mode === "filter");
     if (filterCols.length) {
       facetQueries.column_facets = Promise.all(filterCols.map(async (col) => {
-        const expr = noteColumnExpr(col);
+        if (col.system) {
+          const expr = noteColumnExpr(col);
+          const rows = (await db.prepare(
+            `SELECT COALESCE(NULLIF(CAST(${expr} AS TEXT), ''), '__none__') AS value, COUNT(*) AS c
+             FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
+             GROUP BY value ORDER BY c DESC, value`).bind(uidOf(db), kind).all()).results;
+          return [col.id, rows];
+        }
+        const arrSql = noteFilterValuesSql(col);
         const rows = (await db.prepare(
-          `SELECT COALESCE(NULLIF(CAST(${expr} AS TEXT), ''), '__none__') AS value, COUNT(*) AS c
-           FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
-           GROUP BY value ORDER BY c DESC, value`).bind(uidOf(db), kind).all()).results;
+          `SELECT value, COUNT(*) AS c FROM (
+             SELECT DISTINCT notes.id AS nid, trim(CAST(je.value AS TEXT)) AS value
+               FROM notes, json_each(${arrSql}) je
+              WHERE notes.user_id = ? AND notes.kind = ?${facetExcl}
+                AND trim(CAST(je.value AS TEXT)) <> ''
+             UNION ALL
+             SELECT notes.id AS nid, '__none__' AS value
+               FROM notes
+              WHERE notes.user_id = ? AND notes.kind = ?${facetExcl}
+                AND NOT EXISTS (
+                  SELECT 1 FROM json_each(${arrSql}) je
+                   WHERE trim(CAST(je.value AS TEXT)) <> ''
+                )
+           ) GROUP BY value ORDER BY c DESC, value`)
+          .bind(uidOf(db), kind, uidOf(db), kind).all()).results;
         return [col.id, rows];
       })).then((entries) => Object.fromEntries(entries));
     }

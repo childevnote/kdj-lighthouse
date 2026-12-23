@@ -74,6 +74,54 @@ check("필터 컬럼 값 선택",
 r = await call("GET", `/api/notes?kind=qt&cf_${scoreId}=30`);
 check("정렬 컬럼 필터 무시", r.data.total === 3, String(r.data.total));
 
+// 필터 컬럼 다중 배지: 추가·중복 방지·삭제·잘못된 수정 액션 차단
+r = await call("PATCH", `/api/notes/${a.data.id}/column`, { column_id: stateId, action: "add", value: "긴급" });
+check("필터 다중 배지 추가", r.status === 200 && JSON.stringify(r.data.value) === JSON.stringify(["완료", "긴급"]), JSON.stringify(r.data));
+r = await call("PATCH", `/api/notes/${a.data.id}/column`, { column_id: stateId, action: "add", value: "긴급" });
+check("필터 동일 배지 중복 방지", r.status === 200 && r.data.value.length === 2, JSON.stringify(r.data));
+r = await call("PATCH", `/api/notes/${a.data.id}/column`, { column_id: stateId, action: "add", value: "   " });
+check("필터 빈 배지 추가 거부 400", r.status === 400, String(r.status));
+r = await call("PATCH", `/api/notes/${a.data.id}/column`, { column_id: stateId, action: "edit", value: "수정불가" });
+check("필터 배지 수정 액션 거부 400", r.status === 400, String(r.status));
+r = await call("PATCH", `/api/notes/${a.data.id}/column`, { column_id: scoreId, action: "add", value: "x" });
+check("정렬 컬럼 배지 액션 거부 400", r.status === 400, String(r.status));
+
+// 구 단일 문자열 값 호환 (직접 SQL로 스칼라 문자열 삽입)
+const d = await add("qt", "문서D", "2026-12-04", { custom_columns: { [stateId]: "보류" } });
+r = await call("GET", `/api/notes?kind=qt&cf_${stateId}=${encodeURIComponent("긴급")}`);
+check("다중 배지 필터링(긴급)", r.data.total === 1 && r.data.notes[0].title === "문서A", JSON.stringify(r.data.notes.map((n) => n.title)));
+r = await call("GET", `/api/notes?kind=qt&cf_${stateId}=${encodeURIComponent("보류")}`);
+check("구 단일 문자열 필터 호환", r.data.total === 1 && r.data.notes[0].title === "문서D", JSON.stringify(r.data.notes.map((n) => n.title)));
+r = await call("GET", "/api/notes?kind=qt");
+check("다중 배지 facet 건수",
+  r.data.column_facets?.[stateId]?.find((f) => f.value === "완료")?.c === 2
+  && r.data.column_facets?.[stateId]?.find((f) => f.value === "긴급")?.c === 1
+  && r.data.column_facets?.[stateId]?.find((f) => f.value === "보류")?.c === 1,
+  JSON.stringify(r.data.column_facets?.[stateId]));
+
+// 배지 삭제 → 마지막 배지 삭제 시 __none__ 집계
+r = await call("PATCH", `/api/notes/${a.data.id}/column`, { column_id: stateId, action: "remove", value: "긴급" });
+check("필터 배지 개별 삭제", r.status === 200 && JSON.stringify(r.data.value) === JSON.stringify(["완료"]), JSON.stringify(r.data));
+r = await call("PATCH", `/api/notes/${d.data.id}/column`, { column_id: stateId, action: "remove", value: "보류" });
+check("필터 마지막 배지 삭제 시 null", r.status === 200 && r.data.value === null, JSON.stringify(r.data));
+r = await call("GET", `/api/notes?kind=qt&cf_${stateId}=__none__`);
+check("배지 모두 삭제된 문서 __none__ 필터", r.data.total === 1 && r.data.notes[0].title === "문서D");
+
+// 정렬 컬럼 값 입력 후 빈 값 저장(PATCH + PUT)
+r = await call("PATCH", `/api/notes/${a.data.id}/column`, { column_id: scoreId, value: "" });
+check("정렬 컬럼 빈 값 PATCH 저장", r.status === 200 && r.data.value === null, JSON.stringify(r.data));
+let aFull = await call("GET", `/api/notes/${a.data.id}`);
+check("정렬 컬럼 빈 값 DB 반영", JSON.parse(aFull.data.meta).custom_columns?.[scoreId] === undefined, aFull.data.meta);
+r = await call("PATCH", `/api/notes/${a.data.id}/column`, { column_id: scoreId, value: "77" });
+check("정렬 컬럼 재입력 저장", r.status === 200 && r.data.value === 77);
+r = await call("PUT", `/api/notes/${a.data.id}`, { meta: { custom_columns: { [stateId]: ["완료"] } } });
+aFull = await call("GET", `/api/notes/${a.data.id}`);
+check("정렬 컬럼 빈 값 PUT 저장(필터 배지 유지)",
+  r.status === 200
+  && JSON.parse(aFull.data.meta).custom_columns?.[scoreId] === undefined
+  && JSON.stringify(JSON.parse(aFull.data.meta).custom_columns?.[stateId]) === JSON.stringify(["완료"]),
+  aFull.data.meta);
+
 // 다른 목록에는 컬럼이 섞이지 않는다
 r = await call("GET", "/api/notes?kind=briefing");
 check("목록별 컬럼 분리", (r.data.columns || []).length === 0);
@@ -136,6 +184,15 @@ const uiJs = readFileSync(new URL("../public/js/ui.js", import.meta.url), "utf8"
 check("컬럼 추가 UI(방식 선택·추가 시점 고정 안내)",
   notesJs.includes("openAddColumnDialog") && notesJs.includes("추가할 때만 정할 수 있습니다")
   && notesJs.includes('value="sort"') && notesJs.includes('value="filter"'));
+check("컬럼 헤더 삭제 버튼·필터 다중 배지 UI·confirm z-index",
+  notesJs.includes("data-header-delete-col")
+  && notesJs.includes("note-col-badge")
+  && notesJs.includes("data-badge-add")
+  && notesJs.includes("data-badge-remove")
+  && notesJs.includes("data-detail-badge-add")
+  && notesJs.includes("openAddBadgeDialog")
+  && notesJs.includes('if (e.key === "Enter")')
+  && readFileSync(new URL("../public/style.css", import.meta.url), "utf8").includes("#app-dialog { z-index: 70; }"));
 const styleCss = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
 const uiRules = readFileSync(new URL("../UI_RULES.md", import.meta.url), "utf8");
 check("목록추가 버튼 이름(옛 + 컬럼 아님)",

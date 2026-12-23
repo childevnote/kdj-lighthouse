@@ -3085,6 +3085,50 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .note-list-card.has-custom-cols .note-list-head,
 .note-list-card.has-custom-cols .note-item { min-width: var(--note-minw, 0); }
 .note-col-custom { min-width: 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+.note-col-head-wrap { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.note-col-head-wrap > .note-col-filter,
+.note-col-head-wrap > .note-sort-btn { flex: 1 1 auto; min-width: 0; }
+.note-col-del-btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted-foreground); font-size: 14px; line-height: 1;
+  cursor: pointer; opacity: 0.6; transition: opacity .12s, background .12s, color .12s;
+}
+.note-col-del-btn:hover, .note-col-del-btn:focus-visible {
+  opacity: 1; background: color-mix(in srgb, var(--up) 12%, transparent); color: var(--up);
+}
+.note-badge-cell {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0;
+}
+.note-badge-cell--detail { padding: 6px 0; min-height: 36px; }
+.note-col-badge {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%;
+  padding: 2px 6px 2px 8px; font-size: 12px; line-height: 1.3;
+}
+.note-col-badge-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-badge-del {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; padding: 0; border: 0; border-radius: 999px;
+  background: transparent; color: currentColor; font-size: 13px; line-height: 1;
+  cursor: pointer; opacity: 0.65;
+}
+.note-badge-del:hover, .note-badge-del:focus-visible {
+  opacity: 1; background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.note-badge-add {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; height: 22px; padding: 0 6px; border: 1px dashed var(--border);
+  border-radius: 999px; background: transparent; color: var(--muted-foreground);
+  font-size: 13px; font-weight: 600; line-height: 1; cursor: pointer;
+}
+.note-badge-add:hover, .note-badge-add:focus-visible {
+  border-color: var(--foreground); color: var(--foreground); background: var(--accent);
+}
+.note-badge-add--detail { height: 26px; padding: 0 10px; font-size: 12px; }
+.note-badge-suggest { display: flex; flex-wrap: wrap; gap: 6px; }
+.note-badge-pick { border: 0; cursor: pointer; font: inherit; font-size: 12.5px; padding: 4px 10px; }
+.note-badge-pick:hover { filter: brightness(0.94); }
+#app-dialog { z-index: 70; }
 .note-custom-input {
   width: 100%; min-width: 0; height: 36px; padding: 0 8px;
   border: 1px solid transparent; border-radius: 8px; background: transparent;
@@ -3118,4 +3162,5 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .note-list-controls .note-add-btn { grid-column: 3; grid-row: 2; width: 100%; }
   .note-table th.note-table-len, .note-table td.note-table-len { display: none; }
   .note-custom-input { height: 40px; }
+  .note-col-del-btn { opacity: 0.85; width: 24px; height: 24px; }
 }
