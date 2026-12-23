@@ -2,9 +2,10 @@
 import {
   $, $$, esc, won, wonShort, pct, api, showView,
   loadReports, reportSeries, loadExpenses, loadSettings, DOW, todayIso, expenseNet,
+  cardPerfRows, cardPerfTotal, downloadCardPerfMarkdown,
 } from "../core.js";
 import { card, lineChart, mountLineCharts, skeletonRows, weatherIcon, moonPhaseName, openInfoModal } from "../ui.js";
-import { statBlock, segTabs, pageHead } from "../components.js";
+import { statBlock, segTabs, pageHead, cardPerfExportButton } from "../components.js";
 import { createCalendar, dayListHtml, upcomingHtml } from "./calendar.js";
 
 // ---------- 날씨 (설정 장소 현재 + 주간, 1:3) ----------
@@ -251,12 +252,11 @@ async function mountBudget(el) {
     const monthBudget = Number.isFinite(budgetSetting) && budgetSetting > 0 ? budgetSetting : null;
     const curMonth = todayIso().slice(0, 7);
     let totalNet = 0;
-    let perf = 0;
     for (const e of all) {
       if (String(e.paid_at || "").slice(0, 7) !== curMonth) continue;
       totalNet += expenseNet(e);
-      if (["신용카드", "토스페이", "페이스페이"].includes(e.method)) perf += e.amount || 0;
     }
+    const perf = cardPerfTotal(cardPerfRows(all, curMonth));
     const remain = monthBudget == null ? null : monthBudget - totalNet;
     const now = new Date();
     const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -284,8 +284,13 @@ async function mountBudget(el) {
           value: won(perf),
           sub: nextTier ? `다음 구간(${tierLabel(nextTier)})까지 ${won(nextTier - perf)}` : "최고 구간(100만) 달성",
           bar: { ratio: perfRatio, fillCls: "home-perf-fill", trackCls: "home-budget-track" },
+          actionHtml: cardPerfExportButton(),
         })}
       </div>`;
+    $("[data-card-perf-export]", body)?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      downloadCardPerfMarkdown(all, curMonth);
+    });
   } catch {
     if (body.isConnected) body.innerHTML = `<div class="stat-sub">지출 데이터를 불러오지 못했습니다</div>`;
   }
@@ -338,8 +343,12 @@ export async function renderHome() {
   mountNews(el);
   mountBudget(el);
   const budgetCard = $("#home-budget-card", el);
-  budgetCard?.addEventListener("click", () => showView("expenses"));
+  budgetCard?.addEventListener("click", (e) => {
+    if (e.target.closest?.("[data-card-perf-export]")) return;
+    showView("expenses");
+  });
   budgetCard?.addEventListener("keydown", (e) => {
+    if (e.target.closest?.("[data-card-perf-export]")) return;
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showView("expenses"); }
   });
   const weatherDone = api("/api/weather").catch(() => null).then((weather) => {

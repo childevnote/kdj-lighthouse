@@ -6,12 +6,13 @@ import {
   includesCI, bindSearchInput, PAGE_SIZE, pagerHtml, bindPager,
   pageFromUrl, setPageUrl, clampPage, pageSlice, listCountHtml,
   friendlyErrorMessage, expenseNet, showView, getCurrentView,
+  cardPerfRows, cardPerfTotal, downloadCardPerfMarkdown,
 } from "../core.js";
 import {
   card, statCard, lineChart, mountLineCharts, donutChart, barChart,
   bindTips, openGenericModal, openInfoModal, closeInfoModal, showAlert, viewShellHtml, skeletonHtml,
 } from "../ui.js";
-import { detailRow, detailList, pageHead } from "../components.js";
+import { detailRow, detailList, pageHead, cardPerfExportButton } from "../components.js";
 
 const EXPENSE_CATEGORIES = {
   "커피전문점": "orange", "주점": "red", "베이커리": "blue", "편의점": "brown",
@@ -156,7 +157,6 @@ export async function renderExpenses() {
   let cumSpend = 0;
   let totalDiscount = 0;
   let totalPrime = 0;
-  let perf = 0;
   const byCategory = {};
   const byMethod = {};
 
@@ -175,7 +175,6 @@ export async function renderExpenses() {
     totalPrime += prm;
     e._cumNet = cumNet;
     e._cumSpend = cumSpend;
-    if (["신용카드", "토스페이", "페이스페이"].includes(e.method)) perf += amt;
     if (e.io !== "수익") {
       byCategory[e.category || "기타"] = (byCategory[e.category || "기타"] || 0) + net;
     }
@@ -184,6 +183,7 @@ export async function renderExpenses() {
     if (d >= 1 && d <= daysInMonth) daily[d - 1].value += net;
   }
 
+  const perf = cardPerfTotal(cardPerfRows(rows, expenseMonth));
   const totalSpend = cumSpend;
   const totalBenefit = totalDiscount + totalPrime;
   const totalNet = cumNet;
@@ -247,7 +247,7 @@ export async function renderExpenses() {
       ${statCard("총 지출", won(totalSpend), `${rows.length}건`)}
       ${statCard("실지출 합계", won(totalNet), "")}
       ${statCard("받은 혜택", won(totalBenefit), `할인 ${won(totalDiscount)} · 적립 ${won(totalPrime)}`)}
-      ${statCard("카드 실적", won(perf), "신용카드·토스페이·페이스페이")}
+      ${statCard("카드 실적", won(perf), "신용카드·토스페이·페이스페이", "", "", cardPerfExportButton())}
     </div>
     <div class="grid grid-2 stack">
       ${card("유형별 지출", "실지출 기준 · 클릭하면 내역", donutChart(catItems, { centerLabel: "실지출", centerValue: wonShort(catDonutTotal) + "원", clickKey: "category" }))}
@@ -266,6 +266,8 @@ export async function renderExpenses() {
     `;
   mountLineCharts(el);
   bindTips(el);
+  $("[data-card-perf-export]", el)?.addEventListener("click", () =>
+    downloadCardPerfMarkdown(rows, expenseMonth));
 
   // 도넛 조각·범례 클릭 → 해당 비중 내역 팝업 (금액 큰 순, 현재 달 기준)
   const openDonutDetail = (kind, label) => {

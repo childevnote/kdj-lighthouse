@@ -17,9 +17,11 @@ export function progressBar(ratio, { fillCls = "", trackCls = "" } = {}) {
 }
 
 // stat 블록: 라벨 / 큰 숫자 / 설명 / (선택) 진행 바 — 같은 행 카드끼리 구조 대칭 유지
-export function statBlock({ label, value, sub = "", valueCls = "", bar = null }) {
+export function statBlock({ label, value, sub = "", valueCls = "", bar = null, actionHtml = "" }) {
   return `<div class="stat-block">
-    <div class="stat-label">${esc(label)}</div>
+    ${actionHtml
+      ? `<div class="stat-head"><div class="stat-label">${esc(label)}</div>${actionHtml}</div>`
+      : `<div class="stat-label">${esc(label)}</div>`}
     <div class="stat-value ${valueCls}">${value}</div>
     ${sub ? `<div class="stat-sub">${sub}</div>` : ""}
     ${bar == null ? "" : progressBar(bar.ratio, bar)}
@@ -69,3 +71,7 @@ export function detailRow({ name, sub = "", amount = "", dataAttrs = "" }) {
 
 export const detailList = (rowsHtml, emptyText = "내역이 없습니다") =>
   `<div class="detail-list">${rowsHtml || emptyState(emptyText)}</div>`;
+
+// 카드 실적 MD 내보내기 버튼 (홈·지출 카드 우상단 공용)
+export const cardPerfExportButton = () =>
+  `<button type="button" class="btn card-perf-export-btn" data-card-perf-export aria-label="카드 실적 내역을 MD 파일로 내보내기">MD 내보내기</button>`;

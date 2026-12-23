@@ -355,9 +355,11 @@ export function card(title, desc, body) {
   </div>${body}</div>`;
 }
 
-export function statCard(label, value, sub, valueCls = "", extra = "") {
+export function statCard(label, value, sub, valueCls = "", extra = "", actionHtml = "") {
   return `<div class="card stat-card">
-    <div class="stat-label">${esc(label)}</div>
+    ${actionHtml
+      ? `<div class="stat-head"><div class="stat-label">${esc(label)}</div>${actionHtml}</div>`
+      : `<div class="stat-label">${esc(label)}</div>`}
     <div class="stat-value ${valueCls}">${value}</div>
     ${sub ? `<div class="stat-sub">${sub}</div>` : ""}
     ${extra}
@@ -484,9 +486,11 @@ export const skeletonRows = (n = 5) =>
 // stack·section-title·page-head 간격을 그대로 재사용해 로딩→실화면 전환 시 배치가 튀지 않게 한다.
 const skelLine = (w, h = 14, extra = "") =>
   `<div class="skel skel-line" style="width:${w};height:${h}px;${extra}"></div>`;
-const skeletonStats = (n = 4, cls = "grid-4") =>
-  `<div class="grid ${cls}">${Array.from({ length: n }, () =>
-    `<div class="skel-card skel-stat-card">${skelLine("45%", 12)}${skelLine("70%", 26, "margin-top:8px")}${skelLine("55%", 12, "margin-top:8px")}</div>`).join("")}</div>`;
+const skeletonStats = (n = 4, cls = "grid-4", { actionIndex = -1 } = {}) =>
+  `<div class="grid ${cls}">${Array.from({ length: n }, (_, i) =>
+    `<div class="skel-card skel-stat-card">${i === actionIndex
+      ? `<div class="stat-head">${skelLine("45%", 12)}<div class="skel skel-export-btn"></div></div>`
+      : skelLine("45%", 12)}${skelLine("70%", 26, "margin-top:8px")}${skelLine("55%", 12, "margin-top:8px")}</div>`).join("")}</div>`;
 const skeletonCard = (inner, cls = "") => `<div class="skel-card ${cls}">${inner}</div>`;
 const skelHead = (titleW = "38%") =>
   `<div class="card-head">${skelLine(titleW, 16)}${skelLine("55%", 12, "margin-top:6px")}</div>`;
@@ -554,7 +558,7 @@ export function skeletonHtml(view, opts = {}) {
             ${Array.from({ length: 7 }, () => '<div class="skel skel-news-row"></div>').join("")}`)}
           ${skeletonCard(`${skelLine("60%", 12)}${skelLine("45%", 28, "margin-top:8px")}
             ${skelLine("75%", 12, "margin-top:8px")}<div class="skel skel-bar"></div>
-            <div class="home-perf">${skelLine("50%", 12)}${skelLine("45%", 28, "margin-top:8px")}
+            <div class="home-perf"><div class="stat-head">${skelLine("50%", 12)}<div class="skel skel-export-btn"></div></div>${skelLine("45%", 28, "margin-top:8px")}
             ${skelLine("65%", 12, "margin-top:8px")}<div class="skel skel-bar"></div></div>`)}
         </div>
         <div class="grid grid-main stack">
@@ -681,7 +685,7 @@ export function skeletonHtml(view, opts = {}) {
             ${skelLine("260px", 12, "margin-top:8px")}
           </div><div class="budget-side">${skelLine("80px", 24)}${skelBtn(92)}</div></div>
           <div class="skel skel-bar" style="margin-top:16px"></div>`)}
-        <div class="stack">${skeletonStats(4, "grid-4")}</div>
+        <div class="stack">${skeletonStats(4, "grid-4", { actionIndex: 3 })}</div>
         <div class="grid grid-2 stack">${skelDonutCard()}${skelDonutCard()}</div>
         <div class="grid grid-2 stack">${skelChartCard(200)}${skelChartCard()}</div>
         ${skelSection()}${skelFilters(skelSearch())}${skelTableCard(9)}`;

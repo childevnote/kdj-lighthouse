@@ -291,6 +291,58 @@ export function reportSeries(reports, field) {
 export const expenseNet = (e) =>
   (e?.actual ?? e?.amount ?? 0) - (e?.card_discount || 0) - (e?.prime || 0);
 
+// 카드 실적: 해당 월 신용카드·토스페이·페이스페이 행의 결제 금액(amount) 합계.
+// 할인·적립은 빼지 않는다. 홈·지출 카드 합계와 MD 내보내기가 같은 행을 쓰도록
+// 행 선별을 여기 하나로 둔다.
+export const CARD_PERF_METHODS = ["신용카드", "토스페이", "페이스페이"];
+export function cardPerfRows(expenses, month) {
+  return (expenses || [])
+    .filter((e) => String(e?.paid_at || "").slice(0, 7) === month
+      && CARD_PERF_METHODS.includes(e?.method))
+    .sort((a, b) => {
+      const ka = String(a.paid_at || ""), kb = String(b.paid_at || "");
+      return ka < kb ? -1 : ka > kb ? 1 : (a.id || 0) - (b.id || 0);
+    });
+}
+export const cardPerfTotal = (rows) =>
+  (rows || []).reduce((sum, e) => sum + (e.amount || 0), 0);
+
+const mdCell = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+export function cardPerfMarkdown(expenses, month) {
+  const rows = cardPerfRows(expenses, month);
+  const total = cardPerfTotal(rows);
+  const monthLabel = /^\d{4}-\d{2}$/.test(month || "")
+    ? `${month.slice(0, 4)}년 ${+month.slice(5, 7)}월` : String(month || "");
+  const lines = [
+    `# ${monthLabel} 카드 실적 내역`,
+    "",
+    `- 합계: ${won(total)} (${rows.length}건)`,
+    `- 포함 종류: ${CARD_PERF_METHODS.join(" · ")}`,
+    "- 산식: 해당 월 포함 종류 행의 결제 금액 합계입니다. 할인·적립은 차감하지 않습니다.",
+    "",
+    "| 결제일시 | 이름 | 종류 | 유형 | 금액 | 할인 | 적립 | 실지출 | 기록 출처 |",
+    "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+    ...rows.map((e) => `| ${mdCell(String(e.paid_at || "").slice(0, 16).replace("T", " "))} | ${mdCell(e.name)} | ${mdCell(e.method)} | ${mdCell(e.category)} | ${won(e.amount)} | ${e.card_discount ? won(e.card_discount) : "-"} | ${e.prime ? won(e.prime) : "-"} | ${won(expenseNet(e))} | ${mdCell(e.source)} |`),
+    "",
+    `| 합계 | ${rows.length}건 |  |  | ${won(total)} |  |  |  |  |`,
+    "",
+  ];
+  return lines.join("\n");
+}
+
+export function downloadCardPerfMarkdown(expenses, month) {
+  const blob = new Blob([cardPerfMarkdown(expenses, month)],
+    { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `카드실적-${month}.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 // 부호 붙인 원화 (전일대비 증감 표시용)
 export const signedWon = (n) => (n == null ? "-" : (n > 0 ? "+" : "") + won(n));
 
