@@ -258,8 +258,24 @@ export function loadExpenses() {
     .then((d) => d.expenses)
     .catch((e) => { cache.expenses = null; throw e; }));
 }
+// 월별 지출 조회 (홈·지출 화면이 전체 목록 대신 해당 월만 받는다).
+// includeSummary면 {expenses, months, month} 객체, 아니면 행 배열을 돌려준다.
+// 같은 월·같은 형태는 캐시하고, invalidateExpenses가 전부 비운다.
+const expensesMonthCache = new Map();
+export function loadExpensesMonth(month, { includeSummary = false } = {}) {
+  const key = `${month}|${includeSummary ? "summary" : "rows"}`;
+  if (!expensesMonthCache.has(key)) {
+    const qs = new URLSearchParams({ month: String(month || "") });
+    if (includeSummary) qs.set("include_summary", "1");
+    expensesMonthCache.set(key, api(`/api/expenses?${qs}`)
+      .then((d) => (includeSummary ? d : (d.expenses || [])))
+      .catch((e) => { expensesMonthCache.delete(key); throw e; }));
+  }
+  return expensesMonthCache.get(key);
+}
 export function invalidateExpenses() {
   cache.expenses = null;
+  expensesMonthCache.clear();
 }
 export function loadSettings() {
   return (cache.settings ??= api("/api/settings")

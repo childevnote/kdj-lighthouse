@@ -5029,6 +5029,39 @@ async function handleExpenses(request, db, url, segs, actor) {
   await ensureVersionColumns(db);
   await ensureExpenseSource(db);
   if (request.method === "GET" && segs.length === 1) {
+    // 단건 조회 (전역 검색에서 지출 행으로 이동할 때)
+    const idParam = url.searchParams.get("id");
+    if (idParam != null) {
+      const id = parsePositiveInt(idParam);
+      if (!id) return json({ error: "bad id" }, 400);
+      const row = await db.prepare("SELECT * FROM expenses WHERE user_id = ? AND id = ?")
+        .bind(USER_ID, id).first();
+      return json({ expenses: row ? [row] : [], total: row ? 1 : 0 });
+    }
+    // 월별 조회 (홈·지출 화면): 해당 월 행만 내려주고, include_summary면
+    // 월별 순지출 요약(months)도 함께 준다. 요약 모드에서 빈 월을 요청하면
+    // 최신 월로 폴백한다 (월 목록에 없는 달을 고른 경우 화면이 비지 않게).
+    const monthParam = url.searchParams.get("month");
+    if (monthParam != null) {
+      if (!/^\d{4}-\d{2}$/.test(monthParam)) return json({ error: "bad month" }, 400);
+      const includeSummary = url.searchParams.get("include_summary") === "1";
+      let month = monthParam;
+      let months = null;
+      if (includeSummary) {
+        months = await db.prepare(
+          `SELECT substr(paid_at, 1, 7) AS m,
+                  SUM(COALESCE(actual, amount, 0) - COALESCE(card_discount, 0) - COALESCE(prime, 0)) AS net
+           FROM expenses WHERE user_id = ? AND paid_at IS NOT NULL
+           GROUP BY m ORDER BY m`).bind(USER_ID).all().then((r) => r.results);
+        if (months.length && !months.some((x) => x.m === month)) {
+          month = months[months.length - 1].m;
+        }
+      }
+      const rows = await db.prepare(
+        "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 7) = ? ORDER BY paid_at, id")
+        .bind(USER_ID, month).all().then((r) => r.results);
+      return json({ expenses: rows, month, ...(months ? { months } : {}) });
+    }
     const pg = pageParams(url, 5000, 5000);
     const [rows, countRes] = await Promise.all([
       db.prepare("SELECT * FROM expenses WHERE user_id = ? ORDER BY paid_at, id LIMIT ? OFFSET ?")
@@ -7332,8 +7365,8 @@ async function handleAdminStorage(db) {
                   length(COALESCE(data, '')) AS stored_bytes
            FROM files WHERE user_id = ?
            ORDER BY length(COALESCE(data, '')) DESC, id DESC LIMIT 30`, USER_ID),
-      all("SELECT id, kind, title, body FROM notes WHERE user_id = ?", USER_ID),
-      all("SELECT id, date, kind, body FROM reports WHERE user_id = ?", USER_ID),
+      all("SELECT id, kind, title, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'", USER_ID),
+      all("SELECT id, date, kind, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'", USER_ID),
     ]);
 
   // 테이블별 용량: dbstat(페이지 실측) 우선, 불가하면 텍스트 바이트 합산 추정
