@@ -596,6 +596,26 @@ check("루틴 수정 임시 상태 변경 감지", (() => {
     && normalizeRoutineDraft(padded).name === "푸시풀하체"
     && normalizeRoutineDraft(padded).targets["1"]["바벨 벤치프레스"] === "6~8";
 })());
+// DAY 이름: 수정 화면 제목 옆 입력칸으로 고치고 DAY 라벨은 유지한다
+check("DAY 이름 입력칸·변경 감지·기본 이름 복원", (() => {
+  const base = normalizeWorkoutPlan({ activeRoutineId: "r1", routines: [
+    { id: "r1", name: "주5일", rest: true, restDows: [3, 0], offset: -1,
+      extra: {}, sets: {}, replace: {}, targets: {}, blank: true,
+      cycleDays: 5, dayTitles: ["상체", "하체", "밀기", "당기기", "하체"] },
+  ] }).routines[0];
+  const renamedDay = { ...base, dayTitles: ["상체", "하체", "밀기", "당기기", "하체·복근"] };
+  const clearedDay = { ...base, dayTitles: ["상체", "하체", "밀기", "당기기", ""] };
+  return workoutTabSrc.includes("data-routine-day-title")
+    && workoutTabSrc.includes('maxlength="20"')
+    && workoutTabSrc.includes("DAY ${day.day} 루틴 수정")
+    && workoutTabSrc.includes('label: `DAY ${d.day}`')
+    && isRoutineDraftDirty(base, renamedDay)
+    && normalizeRoutineDraft(renamedDay).dayTitles[4] === "하체·복근"
+    && workoutDaysOf(renamedDay)[4].day === 5
+    && workoutDaysOf(renamedDay)[4].title === "하체·복근"
+    && normalizeRoutineDraft(clearedDay).dayTitles[4] === "풀"
+    && styleCss.includes(".workout-day-title-field input");
+})());
 check("루틴 수정 폼 일주일 요일 스트립 제거", !workoutTabSrc.includes("routineWeekHtml")
   && !workoutTabSrc.includes("workout-day-static")
   && !styleCss.includes(".workout-day-static")

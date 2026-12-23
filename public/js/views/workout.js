@@ -2171,8 +2171,16 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
   };
   const headTitle = mode === "routine" ? `DAY ${day.day} 루틴 수정`
     : isToday ? "오늘의 루틴" : `${fmtDate(selectedDate)} 루틴`;
+  // 루틴 수정 화면에서는 DAY 이름(dayTitles)을 글자 입력칸으로 고칠 수 있다.
+  // DAY 1 같은 라벨은 그대로 두고 이름만 바꾼다 (최대 20자, 비우면 기본 이름).
+  const dayTitleHtml = mode === "routine"
+    ? `<label class="workout-day-title-field"><span class="sr-only">DAY ${day.day} 이름</span>
+        <input type="text" maxlength="20" placeholder="DAY 이름" data-routine-day-title
+          data-day="${day.day}" data-routine-id="${esc(routineId || "")}"
+          value="${esc(day.title)}" aria-label="DAY ${day.day} 이름"></label>`
+    : esc(day.title);
   const routineHead = `<div class="workout-routine-head">
-    <div class="workout-routine-title"><h2>${esc(headTitle)} <span aria-hidden="true">·</span> ${esc(day.title)}</h2>
+    <div class="workout-routine-title"><h2>${esc(headTitle)} <span aria-hidden="true">·</span></h2> ${dayTitleHtml}
       <span class="workout-routine-done">${mode === "routine"
         ? `종목 ${exercises.length}개 · 총 ${totalSets}세트`
         : `완료 ${stats.done} / ${stats.total} 세트`}</span></div>
@@ -2901,6 +2909,19 @@ function bind(el, monday) {
       const nextName = nameInput.value.slice(0, 40);
       if (nextName !== editingDraft.name) editingDraft = { ...editingDraft, name: nextName };
     }
+    const dayTitleInput = el.querySelector("[data-routine-day-title]");
+    if (dayTitleInput) {
+      const dayNo = Number(dayTitleInput.dataset.day) || editingDay;
+      const cycleDays = normalizeCycleDays(editingDraft.cycleDays);
+      if (dayNo >= 1 && dayNo <= cycleDays) {
+        const dayTitles = normalizeDayTitles(editingDraft.dayTitles, cycleDays);
+        const nextTitle = dayTitleInput.value.slice(0, 20);
+        if (nextTitle !== dayTitles[dayNo - 1]) {
+          dayTitles[dayNo - 1] = nextTitle;
+          editingDraft = { ...editingDraft, dayTitles };
+        }
+      }
+    }
     const targetInputs = el.querySelectorAll("[data-routine-target]");
     if (targetInputs.length) {
       let targets = null;
@@ -3103,6 +3124,17 @@ function bind(el, monday) {
   el.querySelector("[data-workout-routine-name]")?.addEventListener("input", (e) => {
     if (!editingDraft) return;
     editingDraft = { ...editingDraft, name: e.target.value.slice(0, 40) };
+    syncRoutineEditButton();
+  });
+  // DAY 이름: 입력 중 화면을 다시 그리지 않아 커서가 풀리지 않는다.
+  el.querySelector("[data-routine-day-title]")?.addEventListener("input", (e) => {
+    if (!editingDraft) return;
+    const dayNo = Number(e.target.dataset.day) || editingDay;
+    const cycleDays = normalizeCycleDays(editingDraft.cycleDays);
+    if (dayNo < 1 || dayNo > cycleDays) return;
+    const dayTitles = normalizeDayTitles(editingDraft.dayTitles, cycleDays);
+    dayTitles[dayNo - 1] = e.target.value.slice(0, 20);
+    editingDraft = { ...editingDraft, dayTitles };
     syncRoutineEditButton();
   });
   const updateRoutineCardSummary = (card, dayNo, key) => {
