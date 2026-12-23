@@ -439,7 +439,7 @@ const adminTabFromUrl = () => {
   return ADMIN_TABS.some((x) => x.id === t) ? t : "status";
 };
 
-function bindAdminTabs(el) {
+function bindAdminTabs(el, onTab) {
   const wrap = $(".admin-tabs-wrap", el);
   if (!wrap) return;
   // 탭 줄이 넘칠 때만 끝 페이드 힌트 (모바일 가로 스크롤)
@@ -467,6 +467,7 @@ function bindAdminTabs(el) {
       // 같은 화면 가드에 걸려 옛 ?tab=가 URL에 남아, 새로고침하면
       // 화면과 다른 탭(예: 데이터)이 다시 열렸다.
       navigateTo(`/admin?tab=${id}`);
+      onTab?.(id);
       window.scrollTo({ top: 0 });
       fade();
     }));
@@ -571,7 +572,9 @@ function renderHistList() {
   }
 }
 
+let histLoaded = false;
 async function loadHistory(reset = true) {
+  if (!histLoaded) return;
   if (reset) histState.page = 1;
   try {
     const d = await api(histQuery());
@@ -643,6 +646,7 @@ function bindHistory() {
   bindSearchInput(q, (v) => { histState.q = v; loadHistory(); });
   from.addEventListener("change", () => { histState.from = from.value; loadHistory(); });
   to.addEventListener("change", () => { histState.to = to.value; loadHistory(); });
+  histLoaded = true;
   loadHistory(false);
 }
 
@@ -1118,6 +1122,7 @@ function bindStorage() {
 }
 
 export async function renderAdmin() {
+  histLoaded = false;
   const el = $("#view-admin");
   if (!el.querySelector("[data-admin-panel]")) el.innerHTML = viewShellHtml("admin");
   const t0 = performance.now();
@@ -1581,7 +1586,30 @@ export async function renderAdmin() {
     e.currentTarget.setAttribute("aria-expanded", String(foldState.paths));
     e.currentTarget.textContent = foldState.paths ? "접기" : `펼치기 · 전체 ${num(r.by_group_7d.length, 0)}건 보기`;
   });
-  bindAdminTabs(el);
+  // 탭 지연 로딩: 활성 탭 데이터만 불러온다. 숨은 탭(데이터 용량·스킬 목록·
+  // 주간 문서·변경 기록·패스키·단축어 토큰)은 처음 열 때 1회만 로딩해
+  // 현황 새로고침 요청이 11건에서 5건(문서·설정·통계·핑·실측 적재)으로 준다.
+  const loadedTabs = new Set();
+  const loadAdminTab = (id) => {
+    if (loadedTabs.has(id)) return;
+    loadedTabs.add(id);
+    if (id === "data") bindStorage();
+    else if (id === "security") { bindSecurity(); bindShortcut(); }
+    else if (id === "history") bindHistory();
+    else if (id === "skill") bindRegistry();
+    else if (id === "docs") {
+      // 주간 문서: 문서 탭을 처음 열 때 이번 주 문서가 없으면 자동 생성(멱등).
+      // md 크론이 월요일에 이미 생성하므로 안전망 역할은 유지된다.
+      const weeklyEnsure = apiWrite("/api/admin/weekly-doc", "POST", {}, { silent: true })
+        .catch(() => null);
+      (async () => {
+        await weeklyEnsure;
+        const { renderAdminDoc } = await import("./notes.js");
+        if (el.isConnected && $("#view-admindoc", el)) await renderAdminDoc();
+      })();
+    }
+  };
+  bindAdminTabs(el, loadAdminTab);
   bindInfra(el, infraStatuses, async () => {
     const t1 = performance.now();
     const [d2, ping2] = await Promise.all([
@@ -1591,18 +1619,6 @@ export async function renderAdmin() {
     return computeInfraStatuses(d2, ping2, Math.round(performance.now() - t1), fontRes.length > 0);
   });
   bindTips(el);
-  bindStorage();
-  bindRegistry();
-  // 주간 문서: 관리 화면을 열 때 이번 주 문서가 없으면 자동 생성(멱등).
-  // 문서 탭이면 공통 노트 폼으로 목록을 렌더한다.
-  const weeklyEnsure = apiWrite("/api/admin/weekly-doc", "POST", {}, { silent: true })
-    .catch(() => null);
-  const renderDocs = async () => {
-    await weeklyEnsure;
-    const { renderAdminDoc } = await import("./notes.js");
-    if (el.isConnected && $("#view-admindoc", el)) await renderAdminDoc();
-  };
-  if (tab === "docs") renderDocs();
   $('[data-role="weekly-doc-refresh"]', el)?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
@@ -1616,12 +1632,5 @@ export async function renderAdmin() {
       showAlert("주간 문서 갱신에 실패했습니다: " + friendlyErrorMessage(err));
     } finally { btn.disabled = false; }
   });
-  // 탭 전환으로 문서 탭에 처음 들어올 때도 목록을 그린다
-  $$(".admin-tabs button", el).forEach((b) => b.addEventListener("click", () => {
-    if (b.dataset.adminTab === "docs" && !$("#view-admindoc .note-list-controls", el)
-        && !$("#view-admindoc .note-head", el)) renderDocs();
-  }));
-  bindHistory();
-  bindSecurity();
-  bindShortcut();
+  loadAdminTab(tab);
 }

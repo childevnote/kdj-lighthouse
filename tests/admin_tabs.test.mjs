@@ -84,4 +84,24 @@ check("한도 카드: Pages 빌드·파일 수 사용량 행 (하단 설명만 �
   admin.includes('quotaRow("Pages 파일 수 (프로젝트당)", q.pages_files_used') &&
   !admin.includes("자체 집계 불가 항목은 한도만 표기") && !admin.includes("파일당 최대 25MiB"));
 
+
+// 탭 지연 로딩: 숨은 탭 데이터는 처음 열 때 1회만, 현황 새로고침 11건→5건
+check("지연 로딩: loadAdminTab 가드 + 탭별 바인딩",
+  admin.includes("const loadedTabs = new Set()") &&
+  admin.includes("if (loadedTabs.has(id)) return;") &&
+  admin.includes('if (id === "data") bindStorage();') &&
+  admin.includes('else if (id === "security") { bindSecurity(); bindShortcut(); }') &&
+  admin.includes('else if (id === "history") bindHistory();') &&
+  admin.includes('else if (id === "skill") bindRegistry();') &&
+  admin.includes("bindAdminTabs(el, loadAdminTab)") &&
+  admin.includes("loadAdminTab(tab);"));
+check("지연 로딩: 무조건 바인딩·주간 문서 보장 제거",
+  !admin.includes("  bindStorage();\n  bindRegistry();") &&
+  !admin.includes("  bindHistory();\n  bindSecurity();") &&
+  admin.indexOf('else if (id === "docs")') < admin.indexOf('apiWrite("/api/admin/weekly-doc", "POST", {}, { silent: true })'));
+check("지연 로딩: 변경 탭 열기 전 다른 탭 액션이 history를 미리 불러오지 않음",
+  admin.includes("let histLoaded = false;") &&
+  admin.includes("if (!histLoaded) return;") &&
+  admin.includes("histLoaded = true;"));
+
 finish();
