@@ -309,8 +309,44 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
     wSrc.includes("async function ensureOnce(doneSet, db, fn)")
     && wSrc.includes("isDuplicateColErr"));
 
-  // 첫 요청의 PRAGMA가 미완료(중단/실패) 상태여도 동시·후속 요청이 같은 Promise를 공유하지 않아야 한다.
+  // 1) 정상 스키마의 콜드 isolate에서 GET 조회는 PRAGMA/ALTER TABLE을 0회 실행해야 한다.
+  const coldSqlite = createTestDb();
+  let coldDdlCount = 0;
+  const coldDb = {
+    prepare(sql) {
+      const base = coldSqlite.prepare(sql);
+      let binds = [];
+      const stmt = {
+        bind(...a) { binds = a; return stmt; },
+        async all() {
+          if (/^\s*(PRAGMA|ALTER TABLE|CREATE TABLE|CREATE INDEX)/i.test(sql)) coldDdlCount++;
+          return { results: base.all(...binds), meta: { rows_read: 1, rows_written: 0 } };
+        },
+        async first() { return (await stmt.all()).results[0] ?? null; },
+        async run() {
+          if (/^\s*(PRAGMA|ALTER TABLE|CREATE TABLE|CREATE INDEX)/i.test(sql)) coldDdlCount++;
+          const r = base.run(...binds);
+          return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid), rows_written: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+  };
+  const coldEnv = { ...env, DB: coldDb };
+  const c2 = makeCookie(2);
+  const coldGets = await Promise.all([
+    worker.fetch(new Request(HOST + "/api/expenses?month=2026-12", { headers: c2 }), coldEnv, { waitUntil() {} }),
+    worker.fetch(new Request(HOST + "/api/events?from=2026-12-01&to=2026-12-31", { headers: c2 }), coldEnv, { waitUntil() {} }),
+    worker.fetch(new Request(HOST + "/api/notes?kind=qt", { headers: c2 }), coldEnv, { waitUntil() {} }),
+    worker.fetch(new Request(HOST + "/api/holdings", { headers: c2 }), coldEnv, { waitUntil() {} }),
+  ]);
+  check("콜드 GET 4종 200 응답 + PRAGMA/DDL 0회",
+    coldGets.every((r) => r.status === 200) && coldDdlCount === 0,
+    `statuses=${coldGets.map((r) => r.status).join(",")}, ddl=${coldDdlCount}`);
+
+  // 2) 구 스키마(version 컬럼 누락)에서도 첫 요청 실패가 동시 요청을 전염시키지 않고 자동 보정한다.
   const isolatedSqlite = createTestDb();
+  isolatedSqlite.exec("ALTER TABLE events DROP COLUMN version");
   let firstPragma = true;
   const flakyDb = {
     prepare(sql) {
@@ -335,7 +371,6 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
     },
   };
   const flakyEnv = { ...env, DB: flakyDb };
-  const c2 = makeCookie(2);
   const [res1, res2] = await Promise.all([
     worker.fetch(new Request(HOST + "/api/events", { headers: c2 }), flakyEnv, { waitUntil() {} }),
     worker.fetch(new Request(HOST + "/api/holdings", { headers: c2 }), flakyEnv, { waitUntil() {} }),
@@ -344,7 +379,7 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
     res1.status === 500 && res2.status === 200,
     `res1=${res1.status}, res2=${res2.status}`);
   const res3 = await worker.fetch(new Request(HOST + "/api/events", { headers: c2 }), flakyEnv, { waitUntil() {} });
-  check("이후 재요청 정상 복구", res3.status === 200, `res3=${res3.status}`);
+  check("구 스키마 자동 보정 후 재요청 정상 복구", res3.status === 200, `res3=${res3.status}`);
 }
 
 finish("audit fixes");

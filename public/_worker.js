@@ -465,6 +465,18 @@ async function ensureOnce(doneSet, db, fn) {
   doneSet.add(cacheKey);
 }
 const isDuplicateColErr = (e) => /duplicate column/i.test(String(e?.message || e));
+const isMissingSchemaErr = (e) => /no such (?:column|table)/i.test(String(e?.message || e));
+// 읽기(GET) 경로는 이미 존재하는 스키마를 전제로 PRAGMA/DDL 왕복 없이 바로 조회한다.
+// 구 스키마·빈 DB에서 컬럼/테이블 누락 오류가 난 경우에만 1회 ensure 후 재시도한다.
+async function readWithSchemaFallback(queryFn, ensureFn) {
+  try {
+    return await queryFn();
+  } catch (e) {
+    if (!isMissingSchemaErr(e)) throw e;
+    await ensureFn();
+    return queryFn();
+  }
+}
 
 const authAttemptsReadyByDb = new WeakSet();
 function ensureAuthAttempts(db) {
@@ -1194,8 +1206,10 @@ const VERSIONED_TABLES = ["notes", "expenses", "events", "assets", "holdings"];
 const versionReadyByDb = new WeakSet();
 function ensureVersionColumns(db) {
   return ensureOnce(versionReadyByDb, db, async () => {
-    for (const t of VERSIONED_TABLES) {
-      const cols = (await db.prepare(`PRAGMA table_info(${t})`).all()).results;
+    const infos = await Promise.all(VERSIONED_TABLES.map((t) =>
+      db.prepare(`PRAGMA table_info(${t})`).all().then((r) => [t, r.results])
+    ));
+    for (const [t, cols] of infos) {
       if (cols.length && !cols.some((c) => c.name === "version")) {
         try {
           await db.prepare(`ALTER TABLE ${t} ADD COLUMN version INTEGER NOT NULL DEFAULT 1`).run();
@@ -2619,7 +2633,7 @@ async function getNews(tab, { ctx = null, origin = "https://kdj-lighthouse.pages
 // ---- Portfolio / Transactions / Reports ----
 
 async function handleHoldings(request, env, db, segs, actor) {
-  await ensureVersionColumns(db);
+  if (request.method !== "GET") await ensureVersionColumns(db);
   if (request.method === "GET" && segs.length === 1) {
     const rows = (await db.prepare(
       "SELECT * FROM holdings WHERE user_id = ? ORDER BY eval_krw DESC"
@@ -2974,7 +2988,7 @@ async function handleReports(request, env, db, url, segs, actor) {
 // ---- Events ----
 
 async function handleEvents(request, db, url, segs, actor) {
-  await ensureVersionColumns(db);
+  if (request.method !== "GET") await ensureVersionColumns(db);
   if (request.method === "GET" && segs.length === 1) {
     const from = url.searchParams.get("from");
     const to = url.searchParams.get("to");
@@ -3962,26 +3976,35 @@ const expenseFieldEq = (field, a, b) => {
   return norm(a) === norm(b);
 };
 const expenseSourceReadyByDb = new WeakSet();
+const EXPENSE_EXTRA_COLS = [
+  ["source", "TEXT"],
+  ["name_locked", "INTEGER NOT NULL DEFAULT 0"],
+  ["name_aliases", "TEXT"],
+  ["locked_fields", "TEXT"],
+  ["memo", "TEXT"],
+];
 function ensureExpenseSource(db) {
   return ensureOnce(expenseSourceReadyByDb, db, async () => {
-      try { await db.prepare("ALTER TABLE expenses ADD COLUMN source TEXT").run(); }
-      catch { /* 이미 있음 */ }
-      try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_locked INTEGER NOT NULL DEFAULT 0").run(); }
-      catch { /* 이미 있음 */ }
-      try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_aliases TEXT").run(); }
-      catch { /* 이미 있음 */ }
-      try { await db.prepare("ALTER TABLE expenses ADD COLUMN locked_fields TEXT").run(); }
-      catch { /* 이미 있음 */ }
-      try { await db.prepare("ALTER TABLE expenses ADD COLUMN memo TEXT").run(); }
-      catch { /* 이미 있음 */ }
+      const [infoRes, flagRes] = await Promise.all([
+        db.prepare("PRAGMA table_info(expenses)").all(),
+        db.prepare(
+          `SELECT key FROM settings WHERE user_id = ?
+             AND key IN ('name_lock_backfilled', 'name_alias_backfilled', 'field_locks_backfilled')`
+        ).bind(USER_ID).all().catch(() => ({ results: [] })),
+      ]);
+      const colNames = new Set((infoRes.results || []).map((c) => c.name));
+      for (const [col, def] of EXPENSE_EXTRA_COLS) {
+        if (colNames.size && !colNames.has(col)) {
+          try { await db.prepare(`ALTER TABLE expenses ADD COLUMN ${col} ${def}`).run(); }
+          catch (e) { if (!isDuplicateColErr(e)) throw e; }
+        }
+      }
+      const doneFlags = new Set((flagRes.results || []).map((r) => r.key));
       // 소급 잠금 (1회): 변경 기록에서 사용자가 이름을 바꾼 건 중
       // 현재 이름이 그 수정 결과와 같은 행만 잠근다. 이후 사진 입력으로
       // 이름이 이미 바뀐 행은 현재 이름이 사진 이름이라 잠그지 않는다.
-      try {
-        const flag = await db.prepare(
-          "SELECT value FROM settings WHERE user_id = ? AND key = 'name_lock_backfilled'"
-        ).bind(USER_ID).first();
-        if (!flag) {
+      if (!doneFlags.has("name_lock_backfilled")) try {
+        {
           await ensureHistory(db);
           await db.prepare(
             `UPDATE expenses SET name_locked = 1
@@ -4008,11 +4031,8 @@ function ensureExpenseSource(db) {
       } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
       // 별칭 소급 (1회): 잠금 소급과 같은 기준으로, 현재 이름이 마지막
       // 수동 수정 결과와 같은 행에 수정 전 이름들을 별칭으로 채운다.
-      try {
-        const flag = await db.prepare(
-          "SELECT value FROM settings WHERE user_id = ? AND key = 'name_alias_backfilled'"
-        ).bind(USER_ID).first();
-        if (!flag) {
+      if (!doneFlags.has("name_alias_backfilled")) try {
+        {
           await ensureHistory(db);
           const hist = (await db.prepare(
             `SELECT entity_id, before_json, after_json FROM history
@@ -4052,11 +4072,8 @@ function ensureExpenseSource(db) {
       // 필드 잠금 소급 (1회): 변경 기록에서 사용자가 바꾼 필드 중 현재
       // 값이 마지막 수동 수정 결과와 같은 필드만 잠근다. 이후 사진/혜택
       // 호출로 값이 이미 바뀐 필드는 현재 값이 호출 결과라 잠그지 않는다.
-      try {
-        const flag = await db.prepare(
-          "SELECT value FROM settings WHERE user_id = ? AND key = 'field_locks_backfilled'"
-        ).bind(USER_ID).first();
-        if (!flag) {
+      if (!doneFlags.has("field_locks_backfilled")) try {
+        {
           await ensureHistory(db);
           const hist = (await db.prepare(
             `SELECT entity_id, before_json, after_json FROM history
@@ -4990,8 +5007,9 @@ async function handleAdminShortcutToken(request, env, db) {
 }
 
 async function handleExpenses(request, db, url, segs, actor) {
-  await ensureVersionColumns(db);
-  await ensureExpenseSource(db);
+  if (request.method !== "GET") {
+    await Promise.all([ensureVersionColumns(db), ensureExpenseSource(db)]);
+  }
   if (request.method === "GET" && segs.length === 1) {
     // 단건 조회 (전역 검색에서 지출 행으로 이동할 때)
     const idParam = url.searchParams.get("id");
@@ -5282,7 +5300,9 @@ const parseColumnValue = (v) => {
 
 
 async function handleNotes(request, db, url, segs, actor) {
-  await Promise.all([ensureVersionColumns(db), ensureNotePins(db)]);
+  if (request.method !== "GET") {
+    await Promise.all([ensureVersionColumns(db), ensureNotePins(db)]);
+  }
   // 사용자 컬럼 추가/삭제: POST /api/notes/columns, DELETE /api/notes/columns/:kind/:id
   if (segs[1] === "columns") {
     if (request.method === "POST" && segs.length === 2) {
@@ -5692,7 +5712,7 @@ async function handleGlobalSearch(request, db, url) {
   // 전역 검색 종류 필터: 노트 kind 또는 expense (그 외 값은 전체)
   const rawKind = (url.searchParams.get("kind") || "").trim();
   const searchKind = NOTE_KINDS.has(rawKind) || rawKind === "expense" ? rawKind : "";
-  await ensureExpenseSource(db); // name_aliases 컬럼 보장 후 별칭 검색
+  // name_aliases 컬럼이 이미 존재한다고 가정하고 바로 검색한다 (누락 시 아래 폴백)
   const [rows, countRes, kindCounts] = await Promise.all([
     db.prepare(
       `SELECT * FROM (
@@ -6038,12 +6058,11 @@ async function recordAssetSnapshot(db) {
 async function handleAssets(request, db, segs, actor) {
   // ensure(테이블 생성·레지스트리 등록) 실패가 조회까지 막지 않게 한다.
   // 운영 DB에는 테이블이 이미 있어 DDL 일시 오류 시에도 조회는 가능하다.
-  try {
-    await ensureVersionColumns(db);
-    await ensureAssets(db);
-  } catch (e) {
-    console.error("[assets] ensure failed", e);
-    if (request.method !== "GET") throw e;
+  if (request.method !== "GET") {
+    await Promise.all([ensureVersionColumns(db), ensureAssets(db)]);
+  } else {
+    try { await ensureAssets(db); }
+    catch (e) { console.error("[assets] ensure failed", e); }
   }
 
   if (request.method === "GET" && segs.length === 1) {
@@ -7454,13 +7473,19 @@ async function onRequest(context) {
         res = news ? json(news) : json({ error: "뉴스를 가져오지 못했습니다." }, 502);
       }
     } else if (root === "holdings") {
-      res = await handleHoldings(request, env, db, segs, actor);
+      res = await (request.method === "GET"
+        ? readWithSchemaFallback(() => handleHoldings(request, env, db, segs, actor),
+            () => ensureVersionColumns(db))
+        : handleHoldings(request, env, db, segs, actor));
     } else if (root === "transactions") {
       res = await handleTransactions(request, db, url, segs, actor);
     } else if (root === "reports") {
       res = await handleReports(request, env, db, url, segs, actor);
     } else if (root === "events") {
-      res = await handleEvents(request, db, url, segs, actor);
+      res = await (request.method === "GET"
+        ? readWithSchemaFallback(() => handleEvents(request, db, url, segs, actor),
+            () => ensureVersionColumns(db))
+        : handleEvents(request, db, url, segs, actor));
     } else if (root === "shortcut" && segs[1] === "expense" &&
         request.method === "POST" && segs.length === 2) {
       actor = "단축어";
@@ -7470,13 +7495,23 @@ async function onRequest(context) {
       actor = "단축어";
       res = await handleShortcutBenefit(request, env, db);
     } else if (root === "expenses") {
-      res = await handleExpenses(request, db, url, segs, actor);
+      res = await (request.method === "GET"
+        ? readWithSchemaFallback(() => handleExpenses(request, db, url, segs, actor),
+            () => Promise.all([ensureVersionColumns(db), ensureExpenseSource(db)]))
+        : handleExpenses(request, db, url, segs, actor));
     } else if (root === "notes") {
-      res = await handleNotes(request, db, url, segs, actor);
+      res = await (request.method === "GET"
+        ? readWithSchemaFallback(() => handleNotes(request, db, url, segs, actor),
+            () => Promise.all([ensureVersionColumns(db), ensureNotePins(db)]))
+        : handleNotes(request, db, url, segs, actor));
     } else if (root === "search" && segs.length === 1) {
-      res = await handleGlobalSearch(request, db, url);
+      res = await readWithSchemaFallback(() => handleGlobalSearch(request, db, url),
+        () => ensureExpenseSource(db));
     } else if (root === "assets") {
-      res = await handleAssets(request, db, segs, actor);
+      res = await (request.method === "GET"
+        ? readWithSchemaFallback(() => handleAssets(request, db, segs, actor),
+            () => Promise.all([ensureVersionColumns(db), ensureAssets(db)]))
+        : handleAssets(request, db, segs, actor));
     } else if (root === "workouts") {
       res = await handleWorkouts(request, env, db, url, segs, actor);
     } else if (root === "registry") {
