@@ -4,8 +4,8 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
-import { skeletonHtml } from "../public/js/ui.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, estimateSet1RM, estimateBig3, routineWeeklyStats, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
+import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
 
@@ -427,7 +427,8 @@ check("운동 변경 기록 연동", hist.length >= 2 && hist.every((h) => h.men
 const legacy = normalizeWorkoutPlan({ rest: true, restDow: 1, offset: -1, extra: {} });
 check("레거시 루틴 정규화", legacy.name === "푸시풀하체" && legacy.routines.length === 1
   && legacy.activeRoutineId === "routine-1" && legacy.offset === -1);
-check("운동 탭 구성", WORKOUT_TABS.map((t) => t.label).join("/") === "홈/운동/종목/기록/루틴");
+check("운동 탭 구성", WORKOUT_TABS.map((t) => t.label).join("/") === "홈/운동/종목/기록/설정"
+  && viewShellHtml("workout").includes(">설정</button>"));
 check("카드 사이 종목 추가 순서(order)", (() => {
   const planArg = { extra: { "2": [{ name: "인서트종목", sets: 3, target: "10", id: "custom:x-1", muscles: [] }] },
     order: { "2": ["풀업", "인서트종목", "바벨 로우"] } };
@@ -689,21 +690,30 @@ check("맨몸 볼륨 체중 있을 때만 포함·무게 무시, 어시스트는
   );
   const bindFn = workoutTabSrc.slice(
     workoutTabSrc.indexOf("function bind("),
-    workoutTabSrc.indexOf("function bind(") + 2500,
+    workoutTabSrc.indexOf("function bind(") + 4500,
   );
-  check("체중 입력 이벤트가 bind()에 연결되고 탭 전환 함수에 없음",
+  check("체중·골격근량 입력 이벤트가 bind()에 연결되고 탭 전환 함수에 없음",
     !tabLoadFn.includes("data-workout-body-weight")
+    && !tabLoadFn.includes("data-workout-skeletal-muscle")
     && bindFn.includes('el.querySelector("[data-workout-body-weight]")')
+    && bindFn.includes('el.querySelector("[data-workout-skeletal-muscle]")')
     && bindFn.includes("commitBodyWeight")
+    && bindFn.includes("commitSkeletalMuscle")
     && bindFn.includes('addEventListener("input"')
     && bindFn.includes('addEventListener("change"')
     && bindFn.includes('addEventListener("keydown"')
     && workoutTabSrc.includes("data-workout-bw-status"));
 }
-check("홈 최상단 볼륨·연속주 2열 카드", workoutTabSrc.includes("workout-overview")
-  && workoutTabSrc.includes("grid grid-2 workout-overview")
+check("홈 최상단 3열(볼륨·3대 예측·연속주+루틴 순서)·요일 도트 제거", workoutTabSrc.includes("workout-overview")
+  && workoutTabSrc.includes('class="grid workout-overview"')
+  && workoutTabSrc.includes("workout-big3-card")
+  && workoutTabSrc.includes("workout-overview-side")
+  && workoutTabSrc.includes("workout-shift-card")
+  && !workoutTabSrc.includes("workout-streak-week")
   && workoutTabSrc.includes("workout-volume-mode")
-  && skeletonHtml("workout", { workoutTab: "home" }).includes("workout-overview"));
+  && skeletonHtml("workout", { workoutTab: "home" }).includes("workout-overview")
+  && skeletonHtml("workout", { workoutTab: "home" }).includes("workout-big3-card")
+  && skeletonHtml("workout", { workoutTab: "home" }).includes("workout-shift-card"));
 check("운동 스켈레톤 탭별", skeletonHtml("workout", { workoutTab: "routine" }) !== skeletonHtml("workout", { workoutTab: "home" }));
 // 탭 전환은 스피너 없이 클릭 즉시 대상 탭 스켈레톤으로 교체한다
 check("운동 탭 전환 즉시 스켈레톤",
@@ -817,6 +827,199 @@ check("요약 카드 글자·바 배치 통일",
     routines: [{ ...five.routines[0],
       extra: { "6": [{ name: "랫 풀다운", sets: 3 }] } }] });
   check("사이클 밖 DAY 종목 거부", r5.status === 400);
+}
+
+// 골격근량·신체 지표 이력 API 저장·부분수정·범위 검증·이력 자동 기록
+{
+  let rm = await call("PUT", "/api/workouts/plan", {
+    routines: [], activeRoutineId: null, name: "",
+    bodyWeightKg: 72.4, skeletalMuscleKg: 34.8,
+    bodyWeightHistory: [{ date: "2026-12-01", value: 71.0 }],
+    skeletalMuscleHistory: [{ date: "2026-12-01", value: 34.2 }],
+  });
+  check("골격근량·체중 저장 및 KST 오늘 이력 자동 기록", rm.status === 200
+    && rm.data.plan.bodyWeightKg === 72.4
+    && rm.data.plan.skeletalMuscleKg === 34.8
+    && rm.data.plan.bodyWeightHistory.length === 2
+    && rm.data.plan.bodyWeightHistory.at(-1).date === todayKst
+    && rm.data.plan.bodyWeightHistory.at(-1).value === 72.4
+    && rm.data.plan.skeletalMuscleHistory.length === 2
+    && rm.data.plan.skeletalMuscleHistory.at(-1).value === 34.8);
+  rm = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "" });
+  check("체중·골격근량 생략 시 기존 값·이력 유지", rm.status === 200
+    && rm.data.plan.bodyWeightKg === 72.4
+    && rm.data.plan.skeletalMuscleKg === 34.8
+    && rm.data.plan.bodyWeightHistory.length === 2
+    && rm.data.plan.skeletalMuscleHistory.length === 2);
+  rm = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", skeletalMuscleKg: 2 });
+  check("골격근량 범위 검증 400(하한)", rm.status === 400);
+  rm = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", skeletalMuscleKg: 200 });
+  check("골격근량 범위 검증 400(상한)", rm.status === 400);
+  rm = await call("PUT", "/api/workouts/plan", { routines: [], activeRoutineId: null, name: "", skeletalMuscleKg: null });
+  check("골격근량 명시적 null 삭제(이력 보존)", rm.status === 200
+    && rm.data.plan.skeletalMuscleKg === null
+    && rm.data.plan.skeletalMuscleHistory.length === 2);
+  const normM = normalizeWorkoutPlan({
+    bodyWeightKg: 73.2, skeletalMuscleKg: 35.1,
+    bodyWeightHistory: [{ date: "2026-12-01", value: 72 }, { date: "bad", value: 70 }],
+    skeletalMuscleHistory: [{ date: "2026-12-01", value: 34.5 }],
+  });
+  check("신체 지표 정규화·페이로드 이력 제외", normM.skeletalMuscleKg === 35.1
+    && normM.bodyWeightHistory.length === 1
+    && normM.skeletalMuscleHistory.length === 1
+    && workoutPlanPayload(normM).skeletalMuscleKg === 35.1
+    && !("bodyWeightHistory" in workoutPlanPayload(normM))
+    && !("skeletalMuscleHistory" in workoutPlanPayload(normM)));
+}
+
+// 덤벨 양손 합계 체계 및 3대 운동 1RM 예측(학계 문헌 기반)
+{
+  check("덤벨 종목 판별 및 양손 합계 라벨·볼륨",
+    isDumbbellExercise("덤벨 벤치프레스")
+    && isDumbbellExercise("인클라인 덤벨 프레스")
+    && isDumbbellExercise("해머 컬")
+    && isDumbbellExercise("아놀드 프레스")
+    && isDumbbellExercise("Dumbbell Squat")
+    && !isDumbbellExercise("바벨 벤치프레스")
+    && !isDumbbellExercise("케이블 해머 컬")
+    && workoutSetVolume({ exercise: "덤벨 벤치프레스", weight: 60, reps: 10 }, 70) === 600
+    && workoutTabSrc.includes("양손 합계(kg)")
+    && workoutTabSrc.includes('dumbbell ? "양손 합계" : "kg"'));
+
+  check("1RM 추정식(LeSuer 앙상블 · Nuzzo 레그프레스 보정)",
+    estimateSet1RM(100, 1) === 100
+    && Math.round(estimateSet1RM(100, 5)) === 116
+    && Math.round(estimateSet1RM(100, 8)) === 126
+    && Math.round(estimateSet1RM(100, 10)) === 133
+    && Math.round(estimateSet1RM(100, 12)) === 138
+    && estimateSet1RM(200, 10, { repScale: 0.68 }) < estimateSet1RM(200, 10)
+    && estimateSet1RM(0, 10) === 0);
+
+  // 직접 바벨 3대 기록
+  const directLogs = [
+    { date: "2026-12-20", exercise: "바벨 스쿼트", weight: 100, reps: 5, done: 1 },
+    { date: "2026-12-20", exercise: "바벨 벤치프레스", weight: 80, reps: 5, done: 1 },
+    { date: "2026-12-20", exercise: "데드리프트", weight: 120, reps: 5, done: 1 },
+    // 고립·비관련 종목은 3대 예측에 영향을 주지 않아야 한다
+    { date: "2026-12-21", exercise: "덤벨 플라이 (플랫 벤치)", weight: 100, reps: 10, done: 1 },
+    { date: "2026-12-21", exercise: "벤치 딥스", weight: 100, reps: 10, done: 1 },
+  ];
+  const bDirect = estimateBig3(directLogs, { bodyWeightKg: 75 }, null, "2026-12-22");
+  check("3대 운동 직접 바벨 추정", bDirect.knownCount === 3
+    && bDirect.squat.direct && bDirect.squat.kg === 116
+    && bDirect.bench.direct && bDirect.bench.kg === 93
+    && bDirect.deadlift.direct && bDirect.deadlift.kg === 139
+    && bDirect.total === 116 + 93 + 139);
+
+  // 덤벨 양손 합계 ÷ 0.85 정확 검증 (1회 기준 오차 없음)
+  const dbLogs = [
+    { date: "2026-12-20", exercise: "덤벨 벤치프레스", weight: 60, reps: 1, done: 1 },
+    { date: "2026-12-20", exercise: "프론트 스쿼트", weight: 80, reps: 1, done: 1 },
+    { date: "2026-12-20", exercise: "루마니안 데드리프트", weight: 90, reps: 1, done: 1 },
+  ];
+  const bDb = estimateBig3(dbLogs, {}, null, "2026-12-22");
+  check("덤벨 ÷0.85 · 프론트스쿼트 ÷0.80 · RDL ÷0.75 환산",
+    bDb.bench.kg === Math.round(60 / 0.85) && !bDb.bench.direct
+    && bDb.squat.kg === Math.round(80 / 0.80) && !bDb.squat.direct
+    && bDb.deadlift.kg === Math.round(90 / 0.75) && !bDb.deadlift.direct);
+
+  // 인클라인 덤벨 프레스: ÷ (0.85 × 0.83), 트랩바 ÷ 1.08, 레그프레스 Nuzzo+Wong
+  const varLogs = [
+    { date: "2026-12-20", exercise: "인클라인 덤벨 프레스", weight: 60, reps: 1, done: 1 },
+    { date: "2026-12-20", exercise: "트랩바 데드리프트", weight: 162, reps: 1, done: 1 },
+    { date: "2026-12-20", exercise: "레그 프레스", weight: 200, reps: 10, done: 1 },
+  ];
+  const bVar = estimateBig3(varLogs, {}, null, "2026-12-22");
+  check("인클라인 덤벨 · 트랩바 · 레그프레스 환산",
+    bVar.bench.kg === Math.round(60 / (0.85 * 0.83))
+    && bVar.deadlift.kg === Math.round(162 / 1.08)
+    && bVar.squat.kg >= 130 && bVar.squat.kg <= 145);
+
+  // 직접 바벨 기록이 유사 종목보다 항상 우선
+  const prioLogs = [
+    { date: "2026-12-20", exercise: "바벨 벤치프레스", weight: 80, reps: 1, done: 1 },
+    { date: "2026-12-21", exercise: "덤벨 벤치프레스", weight: 90, reps: 1, done: 1 },
+  ];
+  const bPrio = estimateBig3(prioLogs, {}, null, "2026-12-22");
+  check("3대 운동 직접 기록이 유사 종목보다 우선",
+    bPrio.bench.direct && bPrio.bench.kg === 80 && bPrio.bench.exercise === "바벨 벤치프레스");
+
+  // 스쿼트 → 데드리프트 교차 추정(데드/힌지 기록 없을 때만) 및 90일 초과 폴백
+  const crossLogs = [
+    { date: "2026-08-01", exercise: "바벨 스쿼트", weight: 100, reps: 1, done: 1 },
+  ];
+  const bCross = estimateBig3(crossLogs, {}, null, "2026-12-22");
+  check("스쿼트→데드 교차 추정 및 90일 초과 이전 기록 폴백",
+    bCross.squat.kg === 100 && !bCross.squat.recent
+    && bCross.deadlift.kg === 115 && bCross.deadlift.cross === true
+    && bCross.bench === null && bCross.knownCount === 2);
+}
+
+// 루틴 주간 부위별/총 볼륨 및 반복주기 계산
+{
+  const pplDefault = normalizeWorkoutPlan({ rest: true, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {} });
+  const st6 = routineWeeklyStats(pplDefault.routines[0], {});
+  const totalExpected = WORKOUT_DAYS.reduce((s, d) => s + d.exercises.reduce((a, e) => a + e.sets, 0), 0);
+  const sumPct = st6.groups.reduce((s, g) => s + g.sharePct, 0);
+  const chest = st6.groups.find((g) => g.id === "chest");
+  const back = st6.groups.find((g) => g.id === "back");
+  const calves = st6.groups.find((g) => g.id === "calves");
+  check("기본 6일 PPL 주간 볼륨·8개 부위 비중 합 100%·반복주기",
+    st6.trainingDaysPerWeek === 6 && st6.cycleDays === 6 && st6.cyclesPerWeek === 1
+    && st6.totalWeeklySets === totalExpected
+    && st6.groups.length === 8
+    && Math.abs(sumPct - 100) < 0.1
+    && chest.weeklyFreq === 2 && Math.abs(chest.intervalDays - 3.5) < 0.01
+    && back.weeklyFreq === 2 && Math.abs(back.intervalDays - 3.5) < 0.01
+    && calves.weeklyFreq === 1 && Math.abs(calves.intervalDays - 7) < 0.01);
+
+  // 휴식 2일(주 5일 운동)에 6일 사이클이면 주당 5/6 사이클로 환산
+  const pplTwoRest = normalizeWorkoutPlan({ rest: true, restDows: [1, 4], offset: 0, extra: {}, sets: {}, replace: {} });
+  const st5of6 = routineWeeklyStats(pplTwoRest.routines[0], {});
+  check("휴식 2일·6일 사이클 주간 환산(5/6)",
+    st5of6.trainingDaysPerWeek === 5
+    && Math.abs(st5of6.totalWeeklySets - totalExpected * (5 / 6)) < 0.01
+    && Math.abs(st5of6.groups.find((g) => g.id === "chest").weeklyFreq - 2 * (5 / 6)) < 0.01);
+
+  // 빈 루틴은 0세트·미포함
+  const stEmpty = routineWeeklyStats(emptyWorkoutRoutineFields(), {});
+  check("빈 루틴 주간 볼륨 0·간격 null",
+    stEmpty.totalWeeklySets === 0
+    && stEmpty.groups.every((g) => g.weeklySets === 0 && g.sharePct === 0 && g.intervalDays === null));
+}
+
+// 설정 탭 UI: 신체 지표(스파크라인), 보기/닫기/수정완료, 루틴 수정 폼 당기기·밀기 제거, 주간 볼륨·반복주기 카드
+{
+  const overviewSlice = workoutTabSrc.slice(
+    workoutTabSrc.indexOf("function overviewHtml"),
+    workoutTabSrc.indexOf("function settingsHtml"),
+  );
+  const settingsSlice = workoutTabSrc.slice(
+    workoutTabSrc.indexOf("function settingsHtml"),
+    workoutTabSrc.indexOf("function routineWeeklyStatsHtml"),
+  );
+  check("체중은 설정 탭으로 이동·홈 볼륨 카드에 없음",
+    !overviewSlice.includes("data-workout-body-weight")
+    && workoutTabSrc.includes("bodyMetricsCardHtml()")
+    && workoutTabSrc.includes("workout-metrics-card")
+    && workoutTabSrc.includes("data-workout-bw-trend")
+    && workoutTabSrc.includes("data-workout-sm-trend")
+    && workoutTabSrc.includes("sparkline(pts"));
+  check("당기기·밀기는 홈 하단 카드에만 존재하고 루틴 설정 폼에서 제거",
+    overviewSlice.includes('data-workout-shift="-1"')
+    && overviewSlice.includes('data-workout-shift="1"')
+    && !settingsSlice.includes("data-workout-shift"));
+  check("설정 탭 보기/닫기/수정완료 전환 및 주간 볼륨·반복주기 카드",
+    workoutTabSrc.includes('isEditing ? (rowDirty ? "수정완료" : "닫기") : "보기"')
+    && workoutTabSrc.includes("syncRoutineEditButton")
+    && workoutTabSrc.includes("routineWeeklyStatsHtml(editing)")
+    && workoutTabSrc.includes("workout-routine-stats-grid")
+    && workoutTabSrc.includes("3대 운동 예측(1RM)")
+    && workoutTabSrc.includes("LeSuer DA et al. (1997)")
+    && workoutTabSrc.includes("Saeterbakken AH et al. (2011)")
+    && workoutTabSrc.includes("Nuzzo JL et al. (2024)")
+    && skeletonHtml("workout", { workoutTab: "routine" }).includes("workout-routine-sidebar")
+    && skeletonHtml("workout", { workoutTab: "settings" }).includes("workout-routine-sidebar"));
 }
 
 finish();

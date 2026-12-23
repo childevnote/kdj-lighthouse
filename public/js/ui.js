@@ -572,11 +572,12 @@ export function skeletonHtml(view, opts = {}) {
         ${skelSection()}${skelRowsCard(8, false)}
         ${skelSection()}${skelTableCard(8)}`;
     case "workout": {
-      // 탭별 배치: 홈=볼륨·연속주 2열·요일·요약·피로도, 운동=오늘 종목 카드, 종목/기록=목록 카드, 루틴=목록+현재 루틴
-      const wtab = opts.workoutTab || (() => {
+      // 탭별 배치: 홈=볼륨·3대예측·연속주+순서 3열·요일·요약·피로도, 운동=오늘 종목 카드, 종목/기록=목록 카드, 설정=신체지표+루틴목록|보기폼
+      const rawWtab = opts.workoutTab || (() => {
         try { return new URLSearchParams(location.search).get("tab") || "home"; }
         catch { return "home"; }
       })();
+      const wtab = rawWtab === "settings" ? "routine" : rawWtab;
       const whead = head(skelSeg(340));
       if (wtab === "today") {
         return `${whead}<div class="stack">${skelLine("45%", 18)}</div>
@@ -601,16 +602,23 @@ export function skeletonHtml(view, opts = {}) {
           <div class="stack">${skelRowsCard(8)}</div>`;
       }
       if (wtab === "routine") {
-        // 루틴 목록(1) + 수정 폼 빈 안내 카드(3) 2열 배치
+        // 신체 지표 + 루틴 목록(1) + 보기/수정 폼 빈 안내 카드(3) 2열 배치
         return `${whead}<div class="grid workout-routine-layout stack">
-          ${skelRowsCard(2)}
+          <div class="workout-routine-sidebar">
+            ${skeletonCard(`${skelHead("100px")}${skelLine("100%", 40, "margin-top:8px")}${skelLine("100%", 40, "margin-top:12px")}`)}
+            ${skelRowsCard(2)}
+          </div>
           ${skeletonCard(`${skelHead("120px")}${skelLine("45%", 14, "margin-top:16px")}`)}
         </div>`;
       }
       return `${whead}
-        <div class="grid grid-2 workout-overview">
-          ${skeletonCard(`${skelHead("120px")}<div class="skel skel-chart" style="height:180px"></div>`)}
-          ${skeletonCard(`${skelHead("120px")}${skelLine("45%", 40)}${skelLine("80%", 12, "margin-top:12px")}${skelLine("65%", 12, "margin-top:16px")}`)}
+        <div class="grid workout-overview">
+          ${skeletonCard(`${skelHead("120px")}<div class="skel skel-chart" style="height:180px"></div>`, "workout-volume-card")}
+          ${skeletonCard(`${skelHead("120px")}${skelLine("55%", 34)}${skelLine("100%", 16, "margin-top:14px")}${skelLine("100%", 16, "margin-top:10px")}${skelLine("100%", 16, "margin-top:10px")}`, "workout-big3-card")}
+          <div class="workout-overview-side">
+            ${skeletonCard(`${skelHead("110px")}${skelLine("50%", 34)}${skelLine("85%", 12, "margin-top:10px")}${skelLine("70%", 12, "margin-top:12px")}`, "workout-streak-card")}
+            ${skeletonCard(`${skelLine("80px", 14)}${skelLine("100%", 36, "margin-top:10px")}`, "workout-shift-card")}
+          </div>
         </div>
         <div class="workout-week stack">${'<div class="skel-card skel-workout-day"></div>'.repeat(7)}</div>
         <div style="margin-top:16px">${skeletonStats(4, "grid-4 workout-summary")}</div>
@@ -792,7 +800,7 @@ const SHELL_ADMIN_TABS = [
 const SHELL_WORKOUT_TABS = [
   { id: "home", label: "홈" }, { id: "today", label: "운동" },
   { id: "exercises", label: "종목" },
-  { id: "history", label: "기록" }, { id: "routine", label: "루틴" },
+  { id: "history", label: "기록" }, { id: "routine", label: "설정" },
 ];
 const shellQueryTab = (fallback) => {
   try { return new URLSearchParams(location.search).get("tab") || fallback; }
@@ -822,12 +830,13 @@ export function viewShellHtml(view, opts = {}) {
     right = `<div class="admin-tabs-wrap">${segTabs(SHELL_ADMIN_TABS, tab,
       { dataAttr: "shell-admin-tab", label: "관리 섹션", mini: false, cls: "admin-tabs" })}</div>`;
   } else if (view === "workout") {
-    const t = shellQueryTab("home");
+    const rawT = shellQueryTab("home");
+    const t = rawT === "settings" ? "routine" : rawT;
     const tab = SHELL_WORKOUT_TABS.some((x) => x.id === t) ? t : "home";
     headDesc = tab === "today" ? "오늘 운동만 기록합니다."
       : tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
       : tab === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
-      : tab === "routine" ? "일주일 사이클 루틴을 관리합니다." : desc;
+      : tab === "routine" ? "체중·골격근량과 일주일 사이클 루틴을 관리합니다." : desc;
     right = segTabs(SHELL_WORKOUT_TABS, tab,
       { dataAttr: "shell-workout-tab", label: "운동 탭" });
   } else if (view === "calendar") {

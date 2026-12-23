@@ -5845,7 +5845,9 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         name: "푸시풀하체", activeRoutineId: "routine-1",
         routines: [{ id: "routine-1", name: "푸시풀하체", rest: true, restDow: 1, restDows: [1],
           offset: 0, extra: {}, sets: {}, replace: {}, cycleDays: 6,
-          dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"] }] };
+          dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"] }],
+        bodyWeightKg: null, skeletalMuscleKg: null,
+        bodyWeightHistory: [], skeletalMuscleHistory: [] };
       if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
       return json({ plan });
     }
@@ -6077,23 +6079,65 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
-      // 체중(kg)은 루틴이 아니라 사용자 값이라 최상위에 둔다. 없으면 맨몸 볼륨 제외.
-      // PUT이어도 필드를 생략하면 기존 체중을 유지한다 (명시적 null/""만 삭제).
-      let bodyWeightKg = null;
-      if (Object.prototype.hasOwnProperty.call(b, "bodyWeightKg") && b.bodyWeightKg !== undefined) {
-        if (b.bodyWeightKg !== null && b.bodyWeightKg !== "") {
-          bodyWeightKg = Number(b.bodyWeightKg);
-          if (!Number.isFinite(bodyWeightKg) || bodyWeightKg < 20 || bodyWeightKg > 300) {
-            throw new HttpError(400, "체중은 20~300kg 사이여야 합니다.");
+      let prevPlan = {};
+      if (before?.value) {
+        try { prevPlan = JSON.parse(before.value) || {}; } catch { prevPlan = {}; }
+      }
+      const sanitizeMetricHistory = (arr, min, max) => {
+        if (!Array.isArray(arr)) return [];
+        const byDate = new Map();
+        for (const item of arr) {
+          const date = String(item?.date || "").trim();
+          const val = Number(item?.value);
+          if (!isValidDateStr(date) || !Number.isFinite(val) || val < min || val > max) continue;
+          byDate.set(date, Math.round(val * 10) / 10);
+        }
+        return [...byDate.entries()]
+          .sort((a, c) => a[0].localeCompare(c[0]))
+          .slice(-365)
+          .map(([date, value]) => ({ date, value }));
+      };
+      const upsertMetricHistory = (hist, date, value) => {
+        const byDate = new Map(hist.map((p) => [p.date, p.value]));
+        byDate.set(date, Math.round(value * 10) / 10);
+        return [...byDate.entries()]
+          .sort((a, c) => a[0].localeCompare(c[0]))
+          .slice(-365)
+          .map(([d, v]) => ({ date: d, value: v }));
+      };
+      // 체중(kg)·골격근량(kg)은 루틴이 아니라 사용자 값이라 최상위에 둔다.
+      // PUT이어도 필드를 생략하면 기존 값과 추이 기록을 유지한다 (명시적 null/""만 현재값 삭제).
+      const resolveBodyMetric = (key, histKey, min, max, errMsg) => {
+        const rawPrev = Number(prevPlan?.[key]);
+        const prevVal = Number.isFinite(rawPrev) && rawPrev >= min && rawPrev <= max ? rawPrev : null;
+        let val = prevVal;
+        const provided = Object.prototype.hasOwnProperty.call(b, key) && b[key] !== undefined;
+        if (provided) {
+          if (b[key] === null || b[key] === "") {
+            val = null;
+          } else {
+            val = Number(b[key]);
+            if (!Number.isFinite(val) || val < min || val > max) throw new HttpError(400, errMsg);
+            val = Math.round(val * 10) / 10;
           }
         }
-      } else if (before?.value) {
-        try {
-          const prevBw = Number(JSON.parse(before.value)?.bodyWeightKg);
-          if (Number.isFinite(prevBw) && prevBw >= 20 && prevBw <= 300) bodyWeightKg = prevBw;
-        } catch { /* 기본값 null 유지 */ }
-      }
-      const plan = { ...fields, name, activeRoutineId, routines, bodyWeightKg };
+        let hist = Array.isArray(b[histKey])
+          ? sanitizeMetricHistory(b[histKey], min, max)
+          : sanitizeMetricHistory(prevPlan?.[histKey], min, max);
+        if (provided && val != null && (val !== prevVal || hist.length === 0)) {
+          hist = upsertMetricHistory(hist, kstToday(), val);
+        }
+        return { val, hist };
+      };
+      const bw = resolveBodyMetric("bodyWeightKg", "bodyWeightHistory", 20, 300,
+        "체중은 20~300kg 사이여야 합니다.");
+      const sm = resolveBodyMetric("skeletalMuscleKg", "skeletalMuscleHistory", 5, 150,
+        "골격근량은 5~150kg 사이여야 합니다.");
+      const plan = {
+        ...fields, name, activeRoutineId, routines,
+        bodyWeightKg: bw.val, skeletalMuscleKg: sm.val,
+        bodyWeightHistory: bw.hist, skeletalMuscleHistory: sm.hist,
+      };
       // 종목 교체처럼 사용자가 화면에서 한 가벼운 변경은 변경 기록을 남기지 않는다.
       // 기록 생략은 세션 사용자 요청에서만 허용한다 (API 토큰·스킬은 항상 기록).
       const skipHistory = actor === "사용자" && b.skip_history === true;
