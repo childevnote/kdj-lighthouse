@@ -74,15 +74,17 @@ check("업무 종류 다중선택 OR", titles(r).sort().join() === "업무1,업�
 r = await call("GET", "/api/notes?kind=worklog&sort=tag&dir=asc");
 check("업무 종류 정렬(첫 종류 기준)", titles(r).length === 3, JSON.stringify(titles(r)));
 
-// 업무 고정 문서: 목록에서 빠지고 pinned로 따로 내려온다
-await add("worklog", "일일 업무 일지", "2026-12-04", { "종류": JSON.stringify(["업무"]) });
+// 업무 수동 고정 문서: 목록에서 빠지고 pinned_notes로 따로 내려온다
+const dailyNote = await add("worklog", "일일 업무 일지", "2026-12-04", { "종류": JSON.stringify(["업무"]) });
+await call("PATCH", `/api/notes/${dailyNote.data.id}`, { pinned: true });
 r = await call("GET", "/api/notes?kind=worklog");
-check("일일 업무 일지 고정 분리", r.data.pinned?.title === "일일 업무 일지"
+check("일일 업무 일지 수동 고정 분리", r.data.pinned_notes?.[0]?.title === "일일 업무 일지"
+  && r.data.pinned?.title === "일일 업무 일지"
   && !titles(r).includes("일일 업무 일지") && r.data.total === 3 && r.data.total_all === 3,
-  JSON.stringify({ pinned: r.data.pinned?.title, titles: titles(r), total: r.data.total }));
+  JSON.stringify({ pinned: r.data.pinned_notes?.map((n) => n.title), titles: titles(r), total: r.data.total }));
 r = await call("GET", "/api/notes?kind=worklog&q=" + encodeURIComponent("일일"));
 check("검색해도 고정 문서 목록 제외", !titles(r).includes("일일 업무 일지")
-  && r.data.pinned?.title === "일일 업무 일지", JSON.stringify(titles(r)));
+  && r.data.pinned_notes?.[0]?.title === "일일 업무 일지", JSON.stringify(titles(r)));
 
 // 등록날짜 정렬 = 표시값(meta 생성 일시) 기준
 await add("briefing", "보고옛날", "2026-12-10", { "생성 일시": "2024-01-01T00:00:00Z" });
@@ -124,15 +126,17 @@ check("업무·프로젝트 종류 컬럼 선택 필터(라디오 칩 없음)",
   && !notesJs.includes("data-worklog-tag") && !notesJs.includes('name: "project-group"')
   && !notesJs.includes('name: "mail-state"'));
 check("전역검색 종류 칩", notesJs.includes("data-gs-kind") && notesJs.includes("kind_counts"));
-check("스켈레톤 툴바 자리(설교만 칩·업무 고정 카드)", uiJs.includes('view === "sermon"')
+check("스켈레톤 툴바 자리(설교만 칩·고정 카드)", uiJs.includes('view === "sermon"')
   && uiJs.includes('noteToolbarSkel') && uiJs.includes('note-filter-skel')
   && uiJs.includes('note-pinned-skel'));
 check("모바일 상단 폼 2열·날짜 열 유지", css.includes(".note-list-controls {\n    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));")
   && css.includes(".note-filter-toolbar { display: contents; }")
   && css.includes(".col-created { display: none; }"));
 check("PC 상단 폼 한 줄·추가 버튼 우측 끝",
-  notesJs.indexOf('data-role="note-q"') < notesJs.indexOf('data-role="note-toolbar"')
-  && notesJs.indexOf('data-role="note-toolbar"') < notesJs.indexOf('data-role="note-add"')
+  notesJs.indexOf('data-role="note-q"')
+    < notesJs.indexOf('data-role="note-toolbar"', notesJs.indexOf('data-role="note-q"'))
+  && notesJs.indexOf('data-role="note-toolbar"', notesJs.indexOf('data-role="note-q"'))
+    < notesJs.indexOf('data-role="note-add"', notesJs.indexOf('data-role="note-q"'))
   && notesJs.includes('let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select")')
   && !notesJs.includes('selectHtml("dateState"')
   && !notesJs.includes('data-role="note-month-slot"')
@@ -148,7 +152,7 @@ check("노트류 스크린샷 스타일 통일 (툴바 카드·라벨 내장 박
   && css.includes(".note-item .event-title { font-size: 16.5px;")
   && notesJs.includes('`전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`')
   && !notesJs.includes('"날짜 전체"') && !notesJs.includes('"설교자 전체"'));
-check("업무 고정 카드 순서(고정 > 검색조건 > 목록)",
+check("고정 카드 순서(고정 > 검색조건 > 목록)",
   notesJs.indexOf('data-role="note-pinned"') < notesJs.indexOf('data-role="note-q"')
   && notesJs.indexOf('data-role="note-q"')
     < notesJs.indexOf('data-role="note-list"', notesJs.indexOf('data-role="note-q"'))

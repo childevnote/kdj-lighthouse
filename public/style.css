@@ -2292,17 +2292,36 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .note-table th .csel:has(> select.active) .csel-btn {
   color: var(--foreground); border-color: var(--foreground); background: var(--accent);
 }
-/* 업무 고정 카드: 일일 업무 일지 (검색조건 위) */
+/* 수동 고정 카드: 전 노트 종류 공통 (검색조건 위, 목록에서 분리) */
+.note-pinned-list { display: grid; gap: var(--sp-3); min-width: 0; }
+.note-pinned-list:not(:empty) { margin-bottom: var(--sp-4); }
 .note-pinned-card {
   display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap;
-  border-radius: 16px; padding: var(--sp-4) 20px; margin-bottom: var(--sp-4);
+  border-radius: 16px; padding: var(--sp-4) 20px; margin-bottom: 0;
   cursor: pointer; min-width: 0;
 }
 .note-pinned-card:hover { background: var(--accent); }
+.note-pinned-open {
+  min-width: 0; padding: 0; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
 .note-pinned-title { font-size: 16.5px; font-weight: 750; letter-spacing: -0.015em; min-width: 0; overflow-wrap: anywhere; }
 .note-pinned-meta { margin-left: auto; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.note-unpin-btn { flex: 0 0 auto; min-height: 36px; white-space: nowrap; }
 .note-pinned-skel { cursor: default; justify-content: space-between; }
 .note-pinned-skel:hover { background: var(--card); }
+/* 목록 행 제목 + 고정 버튼 */
+.note-title-row { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.note-title-row > .event-title, .note-title-row > span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.note-pin-btn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--muted-foreground); cursor: pointer; opacity: .55;
+}
+.note-pin-btn:hover, .note-pin-btn:focus-visible {
+  opacity: 1; color: var(--foreground); background: var(--accent); border-color: var(--border);
+}
+@media (hover: none) { .note-pin-btn { opacity: .75; } }
 /* 상단 툴바 카드: 검색(돋보기) + 라벨 내장 필터 박스 + 정렬 + 문서 추가(우측 끝) 한 줄 */
 .note-list-controls {
   flex-wrap: nowrap; min-width: 0; gap: var(--sp-3);
@@ -2406,7 +2425,7 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   .page-heading { font-size: 22px; }
   .page-head { margin-bottom: var(--sp-4); }
   /* 노트 목록: 본문 길이 열 숨김, 날짜 열 축소 */
-  .note-list-head, .note-item { grid-template-columns: 56px minmax(0, 1fr) 78px; column-gap: 10px; }
+  .note-list-head, .note-item { grid-template-columns: 48px minmax(0, 1fr) 68px; column-gap: 8px; }
   .note-list-head .note-col-len, .note-item .note-col-len,
   .note-list-head .col-updated, .note-item .col-updated,
   .note-list-head .col-created, .note-item .col-created { display: none; }
@@ -2437,6 +2456,8 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   .note-list-head .csel-btn, .note-table th .csel-btn { height: 40px; min-height: 40px; }
   .note-pinned-card { padding: var(--sp-3) 14px; border-radius: 14px; }
   .note-pinned-meta { margin-left: 0; }
+  .note-unpin-btn { min-height: 40px; margin-left: auto; }
+  .note-pin-btn { width: 40px; height: 40px; }
 }
 
 /* iOS 포커스 확대 방지: 입력 요소 글자가 16px 미만이면 Safari가 화면을 확대한다.

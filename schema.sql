@@ -149,12 +149,14 @@ CREATE TABLE IF NOT EXISTS notes (
   meta TEXT,                       -- JSON (본문 범위, 설교자, 종류 등)
   body TEXT,                       -- 마크다운 본문
   notion_url TEXT,
+  pinned_at TEXT,                  -- 수동 고정 시각 (NULL=고정 아님, 목록에서 분리해 상단 카드로 표시)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   version INTEGER NOT NULL DEFAULT 1, -- 동시 수정 잠금
   UNIQUE (user_id, notion_url)
 );
 CREATE INDEX IF NOT EXISTS idx_notes_user_kind ON notes(user_id, kind, date);
+CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at);
 
 CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

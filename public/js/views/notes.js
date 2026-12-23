@@ -81,7 +81,7 @@ export function noteState(kind) {
     sort: null, sortDir: "desc",
     month: "", dateState: "", preacher: "", passage: "", mailState: "",
     selectedTags: [], months: null, dateStates: null, preachers: null,
-    passages: null, mailStates: null, pinned: null, urlHydrated: false,
+    passages: null, mailStates: null, pinnedNotes: null, pinBusy: new Set(), urlHydrated: false,
   });
 }
 
@@ -186,6 +186,28 @@ function noteBadges(kind, n, st = null) {
   return out.join(" ");
 }
 
+// 수동 고정: 전 노트 종류 공통. 고정 문서는 검색조건 위 카드로 분리하고
+// 목록·건수·facet에서는 제외한다 (서버 pinned_notes).
+const pinCountKey = (kind) => "kdj-note-pinned-count:" + kind;
+function cachedPinnedCount(kind) {
+  try {
+    const v = localStorage.getItem(pinCountKey(kind));
+    if (v != null) return Math.max(0, Math.min(20, Number(v) || 0));
+  } catch { /* 저장소 불가 시 기본값 */ }
+  return kind === "worklog" ? 1 : 0; // 기존 일일 업무 일지 승계분
+}
+function rememberPinnedCount(kind, count) {
+  try { localStorage.setItem(pinCountKey(kind), String(count)); } catch { /* 무시 */ }
+}
+const pinnedSkeletonHtml = (kind, count = cachedPinnedCount(kind)) =>
+  Array.from({ length: count }, () =>
+    `<div class="card note-pinned-card note-pinned-skel" aria-hidden="true">
+      <div class="skel skel-line" style="width:180px;height:16px"></div>
+      <div class="skel skel-line" style="width:90px;height:13px"></div></div>`).join("");
+const pinIconHtml = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l1 7 3 3H5l3-3 1-7Z"/><path d="M12 13v8"/></svg>`;
+const notePinButtonHtml = (n) => `<button type="button" class="note-pin-btn" data-pin-note="${n.id}"
+    aria-label="${esc(n.title)} 고정" title="고정">${pinIconHtml}</button>`;
+
 const noteCheckHtml = (n, seq, st) => `
       <label class="note-check" title="선택">
         <input type="checkbox" data-note-check="${n.id}" ${st.selected.has(n.id) ? "checked" : ""}>
@@ -199,7 +221,7 @@ function noteItemHtml(kind, n, seq, st) {
     <div class="note-item ${kind === "project" ? "note-item--project " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}">
       ${noteCheckHtml(n, seq, st)}
       <div class="event-main">
-        <div class="event-title">${esc(n.title)}</div>
+        <div class="note-title-row"><div class="event-title">${esc(n.title)}</div>${notePinButtonHtml(n)}</div>
         ${badges ? `<div class="note-badges">${badges}</div>` : ""}
         ${n.snippet ? `<div class="search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}
       </div>
@@ -324,7 +346,7 @@ function paintNoteList(kind, el, st) {
       const pills = worklogTagPills(n);
       return `<tr class="clickable ${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}">
         <td class="note-table-check">${noteCheckHtml(n, nextSeq(), st)}</td>
-        <td class="note-table-title">${esc(n.title)}${n.snippet ? `<div class="cell-sub search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}</td>
+        <td class="note-table-title"><div class="note-title-row"><span>${esc(n.title)}</span>${notePinButtonHtml(n)}</div>${n.snippet ? `<div class="cell-sub search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}</td>
         <td class="note-table-tags">${pills || "—"}</td>
         <td>${n.date ? esc(n.date) : "—"}</td>
         <td class="note-table-date col-date-meta">${noteCreated(n)}</td>
@@ -393,9 +415,15 @@ function paintNoteList(kind, el, st) {
       paintSelBar(kind, el, st, base);
     });
   });
+  $$("[data-pin-note]", box).forEach((b) => b.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const note = base.find((n) => n.id === Number(b.dataset.pinNote));
+    if (note) toggleNotePin(kind, el, st, note, true);
+  }));
   $$("[data-note]", box).forEach((item) =>
     item.addEventListener("click", (e) => {
-      if (e.target.closest(".note-check")) return;
+      if (e.target.closest(".note-check") || e.target.closest("[data-pin-note]")) return;
       st.selectedId = Number(item.dataset.note);
       st.mode = "read";
       st.enteredViaPush = true;
@@ -424,10 +452,150 @@ async function fetchNotePage(kind, st) {
   if (d.passages) st.passages = d.passages;
   if (d.mail_states) st.mailStates = d.mail_states;
   if (d.total_all != null) st.totalAll = d.total_all;
-  if ("pinned" in d) st.pinned = d.pinned;
+  st.pinnedNotes = d.pinned_notes || (d.pinned ? [d.pinned] : []);
+  rememberPinnedCount(kind, st.pinnedNotes.length);
   st.results = st.query ? d.notes : null;
   st.resultsQuery = st.query || null;
   return d;
+}
+
+
+// 고정 카드 영역: 검색조건보다 위. 카드 클릭=열기, 「고정 해제」=목록으로 복귀.
+function paintPinnedNotes(kind, el, st) {
+  const box = $('[data-role="note-pinned"]', el);
+  if (!box) return;
+  const notes = st.pinnedNotes || [];
+  rememberPinnedCount(kind, notes.length);
+  box.innerHTML = notes.map((p) => {
+    const badges = kind === "worklog" ? worklogTagPills(p) : noteBadges(kind, p, st);
+    return `<div class="card note-pinned-card" data-pinned-note="${p.id}">
+      <span class="badge tag-red">고정</span>
+      <button type="button" class="note-pinned-open" data-open-pinned="${p.id}"
+        aria-label="${esc(p.title)} 열기"><span class="note-pinned-title">${esc(p.title)}</span></button>
+      ${badges}
+      <span class="note-pinned-meta">${p.date ? esc(p.date) : ""}${p.body_len != null ? ` · ${num(p.body_len, 0)}자` : ""}</span>
+      <button type="button" class="btn note-unpin-btn" data-unpin-note="${p.id}">고정 해제</button>
+    </div>`;
+  }).join("");
+  const openPinned = (id) => {
+    st.selectedId = id;
+    st.mode = "read";
+    st.enteredViaPush = true;
+    renderNotes(kind);
+  };
+  $$("[data-pinned-note]", box).forEach((card) =>
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("[data-unpin-note]")) return;
+      openPinned(Number(card.dataset.pinnedNote));
+    }));
+  $$("[data-unpin-note]", box).forEach((b) => b.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const note = (st.pinnedNotes || []).find((n) => n.id === Number(b.dataset.unpinNote));
+    if (note) toggleNotePin(kind, el, st, note, false);
+  }));
+}
+
+// 고정/해제 낙관적 토글: 화면 먼저 바꾸고 서버 저장, 실패하면 되돌린다.
+// 성공 뒤에는 현재 페이지·facet을 다시 받아 목록 자리와 건수를 정확히 맞춘다.
+async function toggleNotePin(kind, el, st, note, pinned) {
+  if (st.pinBusy.has(note.id)) return;
+  st.pinBusy.add(note.id);
+  const prev = {
+    list: st.list, results: st.results, total: st.total, totalAll: st.totalAll,
+    pinnedNotes: st.pinnedNotes, page: st.page, selected: new Set(st.selected),
+  };
+  if (pinned) {
+    st.pinnedNotes = [{ ...note, pinned_at: new Date().toISOString() },
+      ...(st.pinnedNotes || []).filter((n) => n.id !== note.id)];
+    if (st.list) st.list = st.list.filter((n) => n.id !== note.id);
+    if (st.results) st.results = st.results.filter((n) => n.id !== note.id);
+    if (st.total != null) st.total = Math.max(0, st.total - 1);
+    if (st.totalAll != null) st.totalAll = Math.max(0, st.totalAll - 1);
+    st.selected.delete(note.id);
+    st.page = st.total > 0
+      ? Math.min(st.page || 1, Math.ceil(st.total / PAGE_SIZE)) : 1;
+  } else {
+    st.pinnedNotes = (st.pinnedNotes || []).filter((n) => n.id !== note.id);
+  }
+  paintPinnedNotes(kind, el, st);
+  if (pinned) paintNoteList(kind, el, st);
+  let r;
+  try {
+    r = await apiWrite(`/api/notes/${note.id}`, "PATCH", { pinned }, { silent: true });
+  } catch (e) {
+    Object.assign(st, prev);
+    paintPinnedNotes(kind, el, st);
+    paintNoteList(kind, el, st);
+    showAlert((pinned ? "고정" : "고정 해제") + "에 실패했습니다: " + friendlyErrorMessage(e));
+    st.pinBusy.delete(note.id);
+    return;
+  }
+  if (pinned && r?.pinned_at && st.pinnedNotes) {
+    const item = st.pinnedNotes.find((n) => n.id === note.id);
+    if (item) { item.pinned_at = r.pinned_at; if (r.version != null) item.version = r.version; }
+  }
+  try {
+    await fetchNotePage(kind, st);
+    paintPinnedNotes(kind, el, st);
+    paintNoteToolbar(kind, el, st);
+    paintNoteList(kind, el, st);
+  } catch { /* 서버 저장은 됐으므로 낙관적 화면 유지, 다음 진입 때 최신 목록 */ }
+  st.pinBusy.delete(note.id);
+}
+
+// 필터 툴바 + 설교 종류 칩 (고정 토글 뒤 facet 건수 갱신에도 재사용)
+function paintNoteToolbar(kind, el, st) {
+  const opt = (v, text, cur) =>
+    `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(text)}</option>`;
+  const selectHtml = (role, label, options, cur, cls = "") => `<label class="note-filter-select ${cls}">
+      <span class="note-filter-label">${label}</span><select data-note-filter="${role}" aria-label="${label} 필터"
+        class="${cur ? "active" : ""}">${options}</select></label>`;
+  const monthOpts = opt("", `전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`, st.month)
+    + (st.months || []).map((m) => opt(m.month, `${m.month} (${num(m.c, 0)}건)`, st.month)).join("")
+    + (st.month && !(st.months || []).some((m) => m.month === st.month)
+      ? opt(st.month, `${st.month} (0)`, st.month) : "");
+  let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select");
+  if (kind === "sermon") {
+    const preOpts = opt("", "전체", st.preacher)
+      + (st.preachers || []).map((x) => opt(x.preacher,
+        `${x.preacher === "__none__" ? "설교자 없음" : x.preacher} (${num(x.c, 0)})`, st.preacher)).join("");
+    toolbar += selectHtml("preacher", "설교자", preOpts, st.preacher, "note-preacher-select");
+  }
+  if (["sermon", "qt"].includes(kind) && (st.passages?.length || st.passage)) {
+    const passOpts = opt("", "전체", st.passage)
+      + (st.passages || []).map((x) => opt(x.passage,
+        `${x.passage} (${num(x.c, 0)})`, st.passage)).join("")
+      + (st.passage && !(st.passages || []).some((x) => x.passage === st.passage)
+        ? opt(st.passage, `${st.passage} (0)`, st.passage) : "");
+    toolbar += selectHtml("passage", "본문", passOpts, st.passage, "note-passage-select");
+  }
+  const toolbarBox = $('[data-role="note-toolbar"]', el);
+  if (toolbarBox) toolbarBox.innerHTML = toolbar;
+
+  let tabs = "";
+  if (kind === "sermon" && st.tags?.length) {
+    const catNames = st.tags.map((t) => t.tag ?? "__none__");
+    tabs = filterChips(
+      ["전체", ...catNames].map((c) => ({
+        id: c,
+        label: c === "__none__" ? "종류없음" : c,
+        count: c === "전체" ? st.totalAll
+          : st.tags.find((x) => (x.tag ?? "__none__") === c)?.c,
+      })),
+      st.category, { name: "sermon-category", label: "설교 종류" });
+  }
+  const chipsBox = $('[data-role="note-chips"]', el);
+  if (chipsBox) chipsBox.innerHTML = tabs;
+  const rerender = () => { resetNotePage(kind, st); renderNotes(kind); };
+  $$("[data-note-filter]", el).forEach((sel) => sel.addEventListener("change", () => {
+    st[sel.dataset.noteFilter] = sel.value;
+    rerender();
+  }));
+  $$('input[name="sermon-category"]', el).forEach((r) => r.addEventListener("change", () => {
+    st.category = r.value;
+    rerender();
+  }));
 }
 
 // ---------- 노트 상세 = 바로 편집 (Notion 방식, 읽기/수정 모드 구분 없음) ----------
@@ -535,6 +703,8 @@ async function renderNoteDetail(kind, el, st, token) {
       <button class="btn" data-role="note-back">← 목록</button>
       <span class="note-save-status" data-role="nt-status" role="status"></span>
       <span style="flex:1"></span>
+      <button class="btn" data-role="nt-pin" aria-pressed="${n?.pinned_at ? "true" : "false"}"
+        ${n ? "" : "hidden"}>${n?.pinned_at ? "고정 해제" : "고정"}</button>
       <button class="btn" data-role="nt-raw-toggle">원문</button>
       <button class="btn" data-role="note-del" ${n ? "" : "hidden"}>삭제</button>
     </div>
@@ -556,6 +726,15 @@ async function renderNoteDetail(kind, el, st, token) {
   // ----- 자동 저장 컨트롤러 -----
   let noteId = n?.id || null;
   let noteVersion = n?.version ?? null; // 동시 수정 잠금
+  let pinnedAt = n?.pinned_at || null;
+  let pinBusy = false;
+  const pinBtn = $('[data-role="nt-pin"]', el);
+  const paintPinBtn = () => {
+    if (!pinBtn) return;
+    pinBtn.textContent = pinnedAt ? "고정 해제" : "고정";
+    pinBtn.setAttribute("aria-pressed", pinnedAt ? "true" : "false");
+    pinBtn.disabled = pinBusy;
+  };
   let dirty = false;
   let saving = null;
   let failed = false;
@@ -625,9 +804,10 @@ async function renderNoteDetail(kind, el, st, token) {
         st.mode = "read";
         st.enteredViaPush = true;
         $('[data-role="note-del"]', el)?.removeAttribute("hidden");
+        pinBtn?.removeAttribute("hidden");
         if (getCurrentView() === cfg.view) navigateTo(ROUTES[cfg.view] + "/" + r.id);
       }
-      st.current = { ...(n || {}), ...payload, id: noteId };
+      st.current = { ...(n || {}), ...payload, id: noteId, pinned_at: pinnedAt };
       document.title = payload.title + " · KDJ Lighthouse";
       st.list = null;
       st.results = null;
@@ -681,12 +861,44 @@ async function renderNoteDetail(kind, el, st, token) {
 
   // 제목·날짜·메타 입력도 자동 저장 대상
   $$("[data-role^='nt-']", el).forEach((input) => {
-    if (["nt-editor", "nt-raw-toggle", "nt-status", "nt-msg"].includes(input.dataset.role)) return;
+    if (["nt-editor", "nt-raw-toggle", "nt-status", "nt-msg", "nt-pin"].includes(input.dataset.role)) return;
     input.addEventListener("input", scheduleSave);
     input.addEventListener("change", scheduleSave);
   });
   $('[data-role="nt-body"]', el).addEventListener("input", scheduleSave);
 
+  pinBtn?.addEventListener("click", async () => {
+    if (!noteId || pinBusy) return;
+    pinBusy = true;
+    const prevPinnedAt = pinnedAt;
+    const next = !pinnedAt;
+    pinnedAt = next ? new Date().toISOString() : null;
+    paintPinBtn();
+    try {
+      const r = await apiWrite(`/api/notes/${noteId}`, "PATCH", { pinned: next }, { silent: true });
+      pinnedAt = r?.pinned_at || null;
+      if (n) n.pinned_at = pinnedAt;
+      if (st.current?.id === noteId) st.current.pinned_at = pinnedAt;
+      if (Array.isArray(st.pinnedNotes)) {
+        st.pinnedNotes = next
+          ? [{ id: noteId, kind, title: $('[data-role="nt-title"]', el).value.trim(),
+              date: $('[data-role="nt-date"]', el).value || null, meta: m,
+              pinned_at: pinnedAt, body_len: null },
+             ...st.pinnedNotes.filter((x) => x.id !== noteId)]
+          : st.pinnedNotes.filter((x) => x.id !== noteId);
+        rememberPinnedCount(kind, st.pinnedNotes.length);
+      }
+      st.list = null;
+      st.results = null;
+      st.resultsQuery = null;
+    } catch (e) {
+      pinnedAt = prevPinnedAt;
+      showAlert((next ? "고정" : "고정 해제") + "에 실패했습니다: " + friendlyErrorMessage(e));
+    } finally {
+      pinBusy = false;
+      paintPinBtn();
+    }
+  });
   $('[data-role="nt-raw-toggle"]', el).addEventListener("click", (e) => {
     const ta = $('[data-role="nt-body"]', el);
     const edBox = $('[data-role="nt-editor"]', el);
@@ -734,7 +946,11 @@ async function renderNoteDetail(kind, el, st, token) {
     // 낙관적 삭제: 목록에서 먼저 빼고 바로 이동, 실패하면 되돌린다
     if (st.list) st.list = st.list.filter((x) => x.id !== noteId);
     if (st.results) st.results = st.results.filter((x) => x.id !== noteId);
-    if (st.total != null) st.total = Math.max(0, st.total - 1);
+    if (Array.isArray(st.pinnedNotes)) {
+      st.pinnedNotes = st.pinnedNotes.filter((x) => x.id !== noteId);
+      rememberPinnedCount(kind, st.pinnedNotes.length);
+    }
+    if (st.total != null && !pinnedAt) st.total = Math.max(0, st.total - 1);
     st.listFresh = true;
     st.current = null;
     st.mode = "list";
@@ -800,9 +1016,8 @@ export async function renderNotes(kind) {
       <span class="skel skel-input note-filter-skel" aria-hidden="true"></span></label>`;
   el.innerHTML = `
     ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
-    ${kind === "worklog" ? `<div data-role="note-pinned"><div class="card note-pinned-card note-pinned-skel" aria-hidden="true">
-      <div class="skel skel-line" style="width:180px;height:16px"></div>
-      <div class="skel skel-line" style="width:90px;height:13px"></div></div></div>` : ""}
+    <div class="note-pinned-list" data-role="note-pinned">${pinnedSkeletonHtml(kind,
+      st.pinnedNotes ? st.pinnedNotes.length : cachedPinnedCount(kind))}</div>
     <div class="filters note-list-controls">
       <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input note-search-input">
       <div class="note-filter-toolbar" data-role="note-toolbar" aria-label="노트 필터">
@@ -840,82 +1055,10 @@ export async function renderNotes(kind) {
   else await fetchNotePage(kind, st);
   if (token !== st.renderSeq) return; // stale 목록 렌더 버림
 
-  // ----- 업무 고정: 일일 업무 일지는 검색조건보다 위에 따로 고정 -----
-  if (kind === "worklog") {
-    const pinBox = $('[data-role="note-pinned"]', el);
-    if (pinBox) {
-      const p = st.pinned;
-      pinBox.innerHTML = p ? `<div class="card note-pinned-card" data-pinned-note="${p.id}" role="button" tabindex="0"
-          aria-label="${esc(p.title)} 열기">
-          <span class="badge tag-red">고정</span>
-          <span class="note-pinned-title">${esc(p.title)}</span>
-          ${worklogTagPills(p)}
-          <span class="note-pinned-meta">${p.date ? esc(p.date) : ""}${p.body_len != null ? ` · ${num(p.body_len, 0)}자` : ""}</span>
-        </div>` : "";
-      const openPinned = () => {
-        st.selectedId = p.id;
-        st.mode = "read";
-        st.enteredViaPush = true;
-        renderNotes(kind);
-      };
-      pinBox.querySelector("[data-pinned-note]")?.addEventListener("click", openPinned);
-      pinBox.querySelector("[data-pinned-note]")?.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPinned(); }
-      });
-    }
-  }
 
-  // ----- 필터 툴바: 연월/설교자/본문 (날짜·정렬 폼 제거) -----
-  const opt = (v, text, cur) =>
-    `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(text)}</option>`;
-  const selectHtml = (role, label, options, cur, cls = "") => `<label class="note-filter-select ${cls}">
-      <span class="note-filter-label">${label}</span><select data-note-filter="${role}" aria-label="${label} 필터"
-        class="${cur ? "active" : ""}">${options}</select></label>`;
-  const monthOpts = opt("", `전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`, st.month)
-    + (st.months || []).map((m) => opt(m.month, `${m.month} (${num(m.c, 0)}건)`, st.month)).join("")
-    + (st.month && !(st.months || []).some((m) => m.month === st.month)
-      ? opt(st.month, `${st.month} (0)`, st.month) : "");
-  let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select");
-  if (kind === "sermon") {
-    const preOpts = opt("", "전체", st.preacher)
-      + (st.preachers || []).map((x) => opt(x.preacher,
-        `${x.preacher === "__none__" ? "설교자 없음" : x.preacher} (${num(x.c, 0)})`, st.preacher)).join("");
-    toolbar += selectHtml("preacher", "설교자", preOpts, st.preacher, "note-preacher-select");
-  }
-  if (["sermon", "qt"].includes(kind) && (st.passages?.length || st.passage)) {
-    const passOpts = opt("", "전체", st.passage)
-      + (st.passages || []).map((x) => opt(x.passage,
-        `${x.passage} (${num(x.c, 0)})`, st.passage)).join("")
-      + (st.passage && !(st.passages || []).some((x) => x.passage === st.passage)
-        ? opt(st.passage, `${st.passage} (0)`, st.passage) : "");
-    toolbar += selectHtml("passage", "본문", passOpts, st.passage, "note-passage-select");
-  }
-  const toolbarBox = $('[data-role="note-toolbar"]', el);
-  if (toolbarBox) toolbarBox.innerHTML = toolbar;
-
-  let tabs = "";
-  if (kind === "sermon" && st.tags?.length) {
-    const catNames = st.tags.map((t) => t.tag ?? "__none__");
-    tabs = filterChips(
-      ["전체", ...catNames].map((c) => ({
-        id: c,
-        label: c === "__none__" ? "종류없음" : c,
-        count: c === "전체" ? st.totalAll
-          : st.tags.find((x) => (x.tag ?? "__none__") === c)?.c,
-      })),
-      st.category, { name: "sermon-category", label: "설교 종류" });
-  }
-  const chipsBox = $('[data-role="note-chips"]', el);
-  if (chipsBox) chipsBox.innerHTML = tabs;
-  const rerender = () => { resetNotePage(kind, st); renderNotes(kind); };
-  $$("[data-note-filter]", el).forEach((sel) => sel.addEventListener("change", () => {
-    st[sel.dataset.noteFilter] = sel.value;
-    rerender();
-  }));
-  $$('input[name="sermon-category"]', el).forEach((r) => r.addEventListener("change", () => {
-    st.category = r.value;
-    rerender();
-  }));
+  // 고정 카드(검색조건 위) + 필터 툴바 + 목록
+  paintPinnedNotes(kind, el, st);
+  paintNoteToolbar(kind, el, st);
   paintNoteList(kind, el, st);
 }
 

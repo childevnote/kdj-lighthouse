@@ -805,7 +805,16 @@ export function skeletonHtml(view, opts = {}) {
     case "worklog":
     case "briefing":
     case "mail": {
-      // 노트 목록 공통: pageHead(+종류 seg) → (업무 고정 카드) → 검색+필터 폼+추가 한 줄 → (설교 칩) → 목록 카드/표
+      // 노트 목록 공통: pageHead(+종류 seg) → (수동 고정 카드) → 검색+필터 폼+추가 한 줄 → (설교 칩) → 목록 카드/표
+      const pinnedCount = (() => {
+        try {
+          const v = localStorage.getItem("kdj-note-pinned-count:" + view);
+          if (v != null) return Math.max(0, Math.min(20, Number(v) || 0));
+        } catch { /* 저장소 불가 시 기본값 */ }
+        return view === "worklog" ? 1 : 0;
+      })();
+      const pinnedSkel = Array.from({ length: pinnedCount }, () =>
+        `<div class="card note-pinned-card note-pinned-skel" aria-hidden="true">${skelLine("180px", 16)}${skelLine("90px", 13)}</div>`).join("");
       const withSeg = ["qt", "sermon", "resume", "project"].includes(view);
       const withChips = view === "sermon";
       const noteSkelSelect = (label, cls) => `<label class="note-filter-select ${cls}"><span class="note-filter-label">${label}</span><span class="skel skel-input note-filter-skel"></span></label>`;
@@ -815,7 +824,7 @@ export function skeletonHtml(view, opts = {}) {
         ${["sermon", "qt"].includes(view) ? noteSkelSelect("본문", "note-passage-select") : ""}
       </div>`;
       return `${head(withSeg ? skelSeg(190) : "")}
-        ${view === "worklog" ? `<div class="card note-pinned-card note-pinned-skel" aria-hidden="true">${skelLine("180px", 16)}${skelLine("90px", 13)}</div>` : ""}
+        <div class="note-pinned-list">${pinnedSkel}</div>
         ${skelFilters(`<div class="skel skel-input note-search-input"></div>${noteToolbarSkel}<div class="skel skel-input note-add-skel"></div>`, "note-list-controls")}
         ${withChips ? skelChips(6) : ""}
         ${view === "worklog" ? "" : skelLine("90px", 13, "margin-bottom:10px")}

@@ -922,7 +922,7 @@ const NOTE_KIND_LABELS = {
 
 // 복원 시 INSERT OR REPLACE에 쓸 컬럼 화이트리스트 (스냅샷 키 주입 방지)
 const ENTITY_COLUMNS = {
-  notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "created_at", "updated_at", "version"],
+  notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "pinned_at", "created_at", "updated_at", "version"],
   expenses: ["id", "user_id", "name", "paid_at", "amount", "actual", "card_discount", "prime",
     "total_spend_cum", "total_actual_cum", "month_perf_cum", "month_benefit_cum",
     "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "locked_fields", "memo", "created_at", "updated_at", "version"],
@@ -982,7 +982,7 @@ const HISTORY_FIELD_LABELS = {
   fx_pnl_krw: "환차손익", value: "값", notion_url: "노션 링크",
   schedule: "주기", content: "스킬 내용", status: "상태", skill: "담당 스킬",
   kind: "종류", balance: "잔액", monthly: "월 납입액", base_date: "잔액 기준일",
-  maturity: "만기일", memo: "메모",
+  maturity: "만기일", memo: "메모", pinned_at: "고정",
 };
 
 function changedFields(before, after) {
@@ -1158,6 +1158,33 @@ function ensureVersionColumns(db) {
   }
   return ready;
 }
+// 노트 수동 고정: notes.pinned_at (NULL=고정 아님). 열을 새로 만들 때만
+// 기존 자동 고정 문서(일일 업무 일지)를 고정 상태로 승계한다. 이후 해제는
+// 수동 상태가 정본이라 다시 자동으로 고정하지 않는다.
+const notePinReadyByDb = new WeakMap();
+function ensureNotePins(db) {
+  const cacheKey = db.__historyKey || db;
+  let ready = notePinReadyByDb.get(cacheKey);
+  if (!ready) {
+    ready = (async () => {
+      const cols = (await db.prepare("PRAGMA table_info(notes)").all()).results;
+      if (!cols.length) return;
+      if (!cols.some((c) => c.name === "pinned_at")) {
+        await db.prepare("ALTER TABLE notes ADD COLUMN pinned_at TEXT").run();
+        await db.prepare(
+          `UPDATE notes SET pinned_at = datetime('now')
+           WHERE user_id = ? AND kind = 'worklog'
+             AND replace(title, ' ', '') = '일일업무일지'`
+        ).bind(USER_ID).run();
+      }
+      await db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at)"
+      ).run();
+    })().catch((e) => { notePinReadyByDb.delete(cacheKey); throw e; });
+    notePinReadyByDb.set(cacheKey, ready);
+  }
+  return ready;
+}
 function versionConflict(before, b) {
   if (!before || b == null || !("expected_version" in b) || b.expected_version == null) return null;
   const expected = Number(b.expected_version);
@@ -1242,6 +1269,10 @@ function inverseDescs(row, current, batchId) {
       if (row.entity === "expenses" && !("memo" in before) && current?.memo) {
         cols.push("memo"); vals.memo = current.memo;
       }
+      // 고정 도입 전 스냅샷 복원 시 현재 행의 고정 상태를 유지한다
+      if (row.entity === "notes" && !("pinned_at" in before) && current?.pinned_at) {
+        cols.push("pinned_at"); vals.pinned_at = current.pinned_at;
+      }
       descs.push({
         sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
               VALUES (${cols.map(() => "?").join(", ")})`,
@@ -1274,7 +1305,7 @@ const RESTORE_POINT_LIMIT = 1000;
 async function handleAdminHistory(request, env, db, url, segs) {
   // 관리 기록/복원은 로그인 세션 전용 (API 토큰 단독 접근 차단)
   if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
-  await ensureHistory(db);
+  await Promise.all([ensureHistory(db), ensureNotePins(db)]);
 
   if (request.method === "GET" && segs.length === 2) {
     const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
@@ -5083,12 +5114,12 @@ async function handleExpenses(request, db, url, segs, actor) {
 // ---- Notes & Search ----
 
 async function handleNotes(request, db, url, segs, actor) {
-  await ensureVersionColumns(db);
+  await Promise.all([ensureVersionColumns(db), ensureNotePins(db)]);
   if (request.method === "GET" && segs.length === 1) {
     const kind = url.searchParams.get("kind");
     if (!NOTE_KINDS.has(kind)) return json({ error: "문서 종류(kind)가 필요합니다." }, 400);
     const nq = (url.searchParams.get("q") || "").trim();
-    let sql = `SELECT id, kind, title, date, meta, notion_url, created_at, updated_at, version,
+    let sql = `SELECT id, kind, title, date, meta, notion_url, pinned_at, created_at, updated_at, version,
                       length(COALESCE(body, '')) AS body_len
                       ${nq ? ", " + snippetSql("body") + " AS snippet" : ""}
                FROM notes WHERE user_id = ? AND kind = ?`;
@@ -5099,9 +5130,8 @@ async function handleNotes(request, db, url, segs, actor) {
       binds.push(likePat(nq), likePat(nq), likePat(nq), likePat(nq));
     }
     const pg = pageParams(url, nq ? 200 : 1000, 1000);
-    // 업무 고정 문서(일일 업무 일지)는 목록에서 빼고 pinned로 따로 내려준다
-    const PINNED_WORKLOG = "replace(title, ' ', '') = '일일업무일지'";
-    if (kind === "worklog") sql += ` AND NOT (${PINNED_WORKLOG})`;
+    // 수동 고정 문서는 전 종류 공통으로 목록에서 빼고 pinned_notes로 따로 내려준다
+    sql += " AND pinned_at IS NULL";
     const group = (url.searchParams.get("group") || "").trim();
     if (kind === "project" && group) {
       if (group === "기타") sql += " AND COALESCE(json_extract(meta, '$.root'), '기타') = '기타'";
@@ -5192,7 +5222,7 @@ async function handleNotes(request, db, url, segs, actor) {
       sql += " ORDER BY date DESC, id DESC LIMIT ? OFFSET ?";
     }
     binds.push(pg.limit, pg.offset);
-    const facetExcl = kind === "worklog" ? ` AND NOT (${PINNED_WORKLOG})` : "";
+    const facetExcl = " AND pinned_at IS NULL";
     const facetQueries = {
       months: db.prepare(
         `SELECT substr(date, 1, 7) AS month, COUNT(*) AS c FROM notes
@@ -5208,42 +5238,41 @@ async function handleNotes(request, db, url, segs, actor) {
          FROM notes WHERE user_id = ? AND kind = ?${facetExcl}`)
         .bind(USER_ID, kind).first(),
     };
-    if (kind === "worklog")
-      facetQueries.pinned = db.prepare(
-        `SELECT id, kind, title, date, meta, created_at, updated_at, version,
-                length(COALESCE(body, '')) AS body_len
-         FROM notes WHERE user_id = ? AND kind = 'worklog' AND ${PINNED_WORKLOG}
-         ORDER BY id LIMIT 1`)
-        .bind(USER_ID).first().then((r) => r ?? null);
+    facetQueries.pinned_notes = db.prepare(
+      `SELECT id, kind, title, date, meta, notion_url, pinned_at, created_at, updated_at, version,
+              length(COALESCE(body, '')) AS body_len
+       FROM notes WHERE user_id = ? AND kind = ? AND pinned_at IS NOT NULL
+       ORDER BY pinned_at DESC, id DESC`)
+      .bind(USER_ID, kind).all().then((r) => r.results);
     if (kind === "project")
       facetQueries.groups = db.prepare(
         `SELECT COALESCE(json_extract(meta, '$.root'), '기타') AS root, COUNT(*) AS c
-         FROM notes WHERE user_id = ? AND kind = 'project' GROUP BY root`)
+         FROM notes WHERE user_id = ? AND kind = 'project'${facetExcl} GROUP BY root`)
         .bind(USER_ID).all().then((r) => r.results);
     if (kind === "sermon") {
       facetQueries.tags = db.prepare(
         `SELECT json_extract(meta, '$.category') AS tag, COUNT(*) AS c
-         FROM notes WHERE user_id = ? AND kind = 'sermon'
+         FROM notes WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY tag ORDER BY c DESC, tag`)
         .bind(USER_ID).all().then((r) => r.results);
       facetQueries.preachers = db.prepare(
         `SELECT COALESCE(NULLIF(json_extract(meta, '$.preacher'), ''), '__none__') AS preacher,
                 COUNT(*) AS c FROM notes
-         WHERE user_id = ? AND kind = 'sermon'
+         WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY preacher ORDER BY c DESC, preacher`)
         .bind(USER_ID).all().then((r) => r.results);
       facetQueries.passages = db.prepare(
         `SELECT je.value AS passage, COUNT(*) AS c
          FROM notes, json_each(CASE WHEN json_type(meta, '$.passage') = 'array'
               THEN json_extract(meta, '$.passage') ELSE '[]' END) je
-         WHERE user_id = ? AND kind = 'sermon'
+         WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY je.value ORDER BY c DESC, passage`)
         .bind(USER_ID).all().then((r) => r.results);
     }
     if (kind === "qt")
       facetQueries.passages = db.prepare(
         `SELECT json_extract(meta, '$.passage') AS passage, COUNT(*) AS c
-         FROM notes WHERE user_id = ? AND kind = 'qt'
+         FROM notes WHERE user_id = ? AND kind = 'qt'${facetExcl}
            AND COALESCE(json_extract(meta, '$.passage'), '') <> ''
          GROUP BY passage ORDER BY c DESC, passage`)
         .bind(USER_ID).all().then((r) => r.results);
@@ -5254,13 +5283,13 @@ async function handleNotes(request, db, url, segs, actor) {
            SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."신규"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS new,
            SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."읽음 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS read,
            SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."삭제 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS deleted
-         FROM notes WHERE user_id = ? AND kind = 'mail'`)
+         FROM notes WHERE user_id = ? AND kind = 'mail'${facetExcl}`)
         .bind(USER_ID).first();
     if (kind === "worklog")
       facetQueries.tags = db.prepare(
         `SELECT je.value AS tag, COUNT(*) AS c
          FROM notes, json_each(json_extract(meta, '$.종류')) je
-         WHERE notes.user_id = ? AND kind = 'worklog' AND NOT (${PINNED_WORKLOG})
+         WHERE notes.user_id = ? AND kind = 'worklog' AND notes.pinned_at IS NULL
          GROUP BY je.value ORDER BY c DESC, tag`)
         .bind(USER_ID).all().then((r) => r.results);
     const facetKeys = Object.keys(facetQueries);
@@ -5278,7 +5307,9 @@ async function handleNotes(request, db, url, segs, actor) {
       ...(facets.preachers ? { preachers: facets.preachers } : {}),
       ...(facets.passages ? { passages: facets.passages } : {}),
       ...(facets.mail_states ? { mail_states: facets.mail_states } : {}),
-      ...("pinned" in facets ? { pinned: facets.pinned } : {}),
+      pinned_notes: facets.pinned_notes || [],
+      // 구 클라이언트 호환: 첫 고정 문서 하나
+      pinned: facets.pinned_notes?.[0] ?? null,
     });
   }
   if (request.method === "GET" && segs.length === 2) {
@@ -5292,6 +5323,8 @@ async function handleNotes(request, db, url, segs, actor) {
     const b = await parseJsonBody(request);
     const bad = validateNote(b);
     if (bad) return json({ error: bad }, 400);
+    if ("pinned" in b && typeof b.pinned !== "boolean")
+      return json({ error: "고정 여부(pinned)는 true 또는 false여야 합니다." }, 400);
     const idemKey = idempotencyKeyOf(request, b);
     const dup = await findIdempotent(db, idemKey);
     if (dup) return json({ ok: true, id: Number(dup.entity_id), version: 1, duplicate: true });
@@ -5299,13 +5332,16 @@ async function handleNotes(request, db, url, segs, actor) {
     const metaVal = b.meta == null ? null
       : typeof b.meta === "string" ? b.meta : JSON.stringify(b.meta);
     const created = { id: rowId, user_id: USER_ID, kind: b.kind, title: b.title.trim(),
-      date: b.date || null, meta: metaVal, body: b.body ?? "", notion_url: null, version: 1 };
+      date: b.date || null, meta: metaVal, body: b.body ?? "", notion_url: null,
+      pinned_at: b.pinned ? new Date().toISOString() : null, version: 1 };
     await atomicWrite(db, [{
-      sql: "INSERT INTO notes (id, user_id, kind, title, date, meta, body, notion_url) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
-      binds: [rowId, USER_ID, created.kind, created.title, created.date, metaVal, created.body],
+      sql: `INSERT INTO notes (id, user_id, kind, title, date, meta, body, notion_url, pinned_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      binds: [rowId, USER_ID, created.kind, created.title, created.date, metaVal, created.body,
+        created.pinned_at],
     }, idempotencyDesc(idemKey, "notes", rowId)],
     [rowChangeDesc(actor, "notes", null, created)]);
-    return json({ ok: true, id: rowId, version: 1 });
+    return json({ ok: true, id: rowId, version: 1, pinned_at: created.pinned_at });
   }
   if (segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
@@ -5317,6 +5353,34 @@ async function handleNotes(request, db, url, segs, actor) {
         binds: [USER_ID, id],
       }], [before ? rowChangeDesc(actor, "notes", before, null, null, true) : null]);
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
+    }
+    if (request.method === "PATCH") {
+      // 수동 고정 토글 전용. 표시 메타데이터라 version·updated_at은 올리지 않는다
+      // (편집 중 자동 저장 충돌·수정날짜 변경 방지). 변경 기록은 남긴다.
+      const raw = await parseJsonBody(request);
+      const extra = Object.keys(raw || {}).filter((k) => !["pinned", "expected_version"].includes(k));
+      if (typeof raw?.pinned !== "boolean" || extra.length)
+        return json({ error: "고정 여부(pinned)만 true 또는 false로 보내 주세요." }, 400);
+      const before = await fetchRowById(db, "notes", id);
+      if (!before) return json({ error: "not found" }, 404);
+      const conflict = versionConflict(before, raw);
+      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      const pinnedAt = raw.pinned ? (before.pinned_at || new Date().toISOString()) : null;
+      if ((before.pinned_at || null) === pinnedAt)
+        return json({ ok: true, pinned: !!pinnedAt, pinned_at: pinnedAt,
+          version: before.version ?? 1, item: before });
+      const after = { ...before, pinned_at: pinnedAt };
+      const binds = [pinnedAt, USER_ID, id];
+      if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
+      const results = await atomicWrite(db, [{
+        sql: `UPDATE notes SET pinned_at = ? WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
+        binds,
+      }], [rowChangeDesc(actor, "notes", before, after, null, true)]);
+      if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
+        return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
+      return json({ ok: true, pinned: !!pinnedAt, pinned_at: pinnedAt,
+        version: before.version ?? 1, item: after });
     }
     if (request.method === "PUT") {
       const raw = await parseJsonBody(request);
@@ -6742,7 +6806,7 @@ const BACKUP_EXCLUDED_TABLES = {
 
 async function handleBackup(db) {
   await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db),
-    ensureVersionColumns(db), ensureBenefitLedger(db), ensureExpenseSource(db)]);
+    ensureVersionColumns(db), ensureNotePins(db), ensureBenefitLedger(db), ensureExpenseSource(db)]);
   const tables = {};
   const failedTables = [];
   for (const t of BACKUP_TABLES) {
@@ -6797,7 +6861,7 @@ async function handleBackupImport(request, db) {
     return json({ error: "불완전한 백업이라 복원할 수 없습니다. 완전한 백업을 다시 받아 주세요." }, 400);
   }
   await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db),
-    ensureWorkouts(db), ensureVersionColumns(db), ensureBenefitLedger(db),
+    ensureWorkouts(db), ensureVersionColumns(db), ensureNotePins(db), ensureBenefitLedger(db),
     ensureExpenseSource(db), ensureIdempotency(db)]);
   const descs = [];
   const counts = {};
