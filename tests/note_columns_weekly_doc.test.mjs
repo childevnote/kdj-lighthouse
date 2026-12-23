@@ -136,6 +136,19 @@ const uiJs = readFileSync(new URL("../public/js/ui.js", import.meta.url), "utf8"
 check("컬럼 추가 UI(방식 선택·추가 시점 고정 안내)",
   notesJs.includes("openAddColumnDialog") && notesJs.includes("추가할 때만 정할 수 있습니다")
   && notesJs.includes('value="sort"') && notesJs.includes('value="filter"'));
+const styleCss = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+const uiRules = readFileSync(new URL("../UI_RULES.md", import.meta.url), "utf8");
+check("목록추가 버튼 이름(옛 + 컬럼 아님)",
+  notesJs.includes('data-role="note-col-add">+ 목록추가</button>')
+  && !notesJs.includes('data-role="note-col-add">+ 컬럼</button>'));
+check("모바일 연월·목록추가·추가 1:1:1 같은 행",
+  styleCss.includes("grid-template-columns: repeat(3, minmax(0, 1fr))")
+  && styleCss.includes(".note-month-select { grid-column: 1; grid-row: 2; }")
+  && styleCss.includes(".note-col-add-btn { grid-column: 2; grid-row: 2;")
+  && styleCss.includes(".note-list-controls .note-add-btn { grid-column: 3; grid-row: 2;")
+  && uiJs.includes("note-col-add-skel")
+  && notesJs.includes("compactMonth")
+  && uiRules.includes("연월·목록추가·문서 추가 버튼을 1:1:1 같은 행"));
 check("관리 문서 탭 + 주간 자동 생성 연결",
   adminJs.includes('{ id: "docs", label: "문서" }')
   && adminJs.includes("/api/admin/weekly-doc")

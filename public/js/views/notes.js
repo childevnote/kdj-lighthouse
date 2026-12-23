@@ -716,8 +716,13 @@ function paintNoteToolbar(kind, el, st) {
   const selectHtml = (role, label, options, cur, cls = "") => `<label class="note-filter-select ${cls}">
       <span class="note-filter-label">${label}</span><select data-note-filter="${role}" aria-label="${label} 필터"
         class="${cur ? "active" : ""}">${options}</select></label>`;
-  const monthOpts = opt("", `전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`, st.month)
-    + (st.months || []).map((m) => opt(m.month, `${m.month} (${num(m.c, 0)}건)`, st.month)).join("")
+  // 모바일은 연월·목록추가·추가 1:1:1 행이라 연월 값에 건수를 붙이면 잘린다
+  const compactMonth = typeof matchMedia === "function"
+    && matchMedia("(max-width: 768px)").matches;
+  const monthOpts = opt("", compactMonth ? "전체"
+      : `전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`, st.month)
+    + (st.months || []).map((m) => opt(m.month,
+      compactMonth ? m.month : `${m.month} (${num(m.c, 0)}건)`, st.month)).join("")
     + (st.month && !(st.months || []).some((m) => m.month === st.month)
       ? opt(st.month, `${st.month} (0)`, st.month) : "");
   let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select");
@@ -1225,14 +1230,14 @@ export async function renderNotes(kind) {
     ${kind === "admindoc" ? "" : pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
     <div class="note-pinned-list" data-role="note-pinned">${pinnedSkeletonHtml(kind,
       st.pinnedNotes ? st.pinnedNotes.length : cachedPinnedCount(kind))}</div>
-    <div class="filters note-list-controls">
+    <div class="filters note-list-controls${kind === "admindoc" ? " note-list-controls--readonly" : ""}">
       <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input note-search-input">
       <div class="note-filter-toolbar" data-role="note-toolbar" aria-label="노트 필터">
         ${toolbarSkel("연월", "note-month-select")}
         ${kind === "sermon" ? toolbarSkel("설교자", "note-preacher-select") : ""}
         ${["sermon", "qt"].includes(kind) ? toolbarSkel("본문", "note-passage-select") : ""}
       </div>
-      ${kind === "admindoc" ? "" : '<button class="btn note-col-add-btn" data-role="note-col-add">+ 컬럼</button>'}
+      ${kind === "admindoc" ? "" : '<button class="btn note-col-add-btn" data-role="note-col-add">+ 목록추가</button>'}
       ${kind === "admindoc" ? "" : `<button class="btn btn-primary note-add-btn" data-role="note-add">${cfg.addLabel}</button>`}
     </div>
     <div data-role="note-chips">${withChips

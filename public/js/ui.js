@@ -828,7 +828,7 @@ export function skeletonHtml(view, opts = {}) {
       </div>`;
       return `${head(withSeg ? skelSeg(190) : "")}
         <div class="note-pinned-list">${pinnedSkel}</div>
-        ${skelFilters(`<div class="skel skel-input note-search-input"></div>${noteToolbarSkel}<div class="skel skel-input note-add-skel"></div>`, "note-list-controls")}
+        ${skelFilters(`<div class="skel skel-input note-search-input"></div>${noteToolbarSkel}<div class="skel skel-input note-col-add-skel"></div><div class="skel skel-input note-add-skel"></div>`, "note-list-controls")}
         ${withChips ? skelChips(6) : ""}
         ${view === "worklog" ? "" : skelLine("90px", 13, "margin-bottom:10px")}
         ${view === "worklog" ? skelTableCard(10)

@@ -2371,6 +2371,7 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   padding: 0 20px; border-radius: 10px; font-size: 14.5px; font-weight: 700;
 }
 .note-add-skel { width: 128px; }
+.note-col-add-skel { flex: 0 0 auto; width: 104px; height: 48px; border-radius: 10px; }
 .note-filter-select:has(> .csel > select.active) {
   border-color: var(--foreground); background: var(--accent);
 }
@@ -2399,17 +2400,32 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
 }
 @media (max-width: 768px) {
-  /* 모바일: 툴바 카드 안에서 검색 한 줄, 라벨 내장 필터 2열, 추가 버튼 한 줄 */
+  /* 모바일: 툴바 카드 안에서 검색 한 줄, 그 아래 연월·목록추가·문서 추가 1:1:1 한 줄
+     (설교자·본문 필터는 다음 줄, 관리 문서는 연월만 한 줄 전체) */
   .note-list-controls {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-2); align-items: center; padding: var(--sp-3); border-radius: 14px;
   }
   .note-search-input { grid-column: 1 / -1; width: 100%; max-width: none; min-width: 0; }
   .note-filter-toolbar { display: contents; }
-  .note-filter-select { width: auto; min-width: 0; }
-  .note-filter-select .csel-btn { height: 46px; min-height: 46px; font-size: 14px; }
+  .note-filter-select { width: auto; min-width: 0; gap: 4px; padding: 0 6px 0 8px; }
+  .note-filter-label { font-size: 12px; }
+  .note-filter-select .csel-btn { height: 46px; min-height: 46px; font-size: 13px; gap: 4px; }
+  .note-month-select { grid-column: 1; grid-row: 2; }
+  .note-preacher-select { grid-column: 1; grid-row: 3; }
+  .note-passage-select { grid-column: 2; grid-row: 3; }
+  .note-list-controls:not(:has(.note-preacher-select)) .note-passage-select { grid-column: 1; }
+  .note-list-controls--readonly .note-month-select { grid-column: 1 / -1; }
+  .note-col-add-btn, .note-col-add-skel {
+    grid-column: 2; grid-row: 2; justify-self: stretch; width: 100%; min-width: 0;
+  }
   .note-add-btn, .note-add-skel {
-    grid-column: 1 / -1; justify-self: stretch; margin-left: 0; width: 100%;
+    grid-column: 3; grid-row: 2; justify-self: stretch; margin-left: 0; width: 100%;
+  }
+  .note-list-controls .note-col-add-btn, .note-list-controls .note-add-btn {
+    height: 48px; min-height: 48px;
+    padding: 0 2px; font-size: 12.5px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
   }
   .note-list-card { padding: 8px 14px; border-radius: 14px; }
   .note-table-wrap { padding: 4px 14px 10px; border-radius: 14px; }
@@ -3099,8 +3115,8 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .note-list-card:not(.has-custom-cols) .note-item--project {
     grid-template-columns: 44px minmax(0, 1fr) 72px 68px; column-gap: 5px;
   }
-  .note-col-add-btn { grid-column: 1; width: 100%; min-height: 46px; }
-  .note-list-controls .note-add-btn { grid-column: 2; width: 100%; }
+  .note-col-add-btn { grid-column: 2; grid-row: 2; width: 100%; min-height: 48px; }
+  .note-list-controls .note-add-btn { grid-column: 3; grid-row: 2; width: 100%; }
   .note-table th.note-table-len, .note-table td.note-table-len { display: none; }
   .note-custom-input { height: 40px; }
 }

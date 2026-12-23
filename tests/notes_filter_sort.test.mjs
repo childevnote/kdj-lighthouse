@@ -129,7 +129,7 @@ check("전역검색 종류 칩", notesJs.includes("data-gs-kind") && notesJs.inc
 check("스켈레톤 툴바 자리(설교만 칩·고정 카드)", uiJs.includes('view === "sermon"')
   && uiJs.includes('noteToolbarSkel') && uiJs.includes('note-filter-skel')
   && uiJs.includes('note-pinned-skel'));
-check("모바일 상단 폼 2열·날짜 열 유지", css.includes(".note-list-controls {\n    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));")
+check("모바일 상단 폼 연월·목록추가·추가 1:1:1·날짜 열 유지", css.includes(".note-list-controls {\n    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));")
   && css.includes(".note-filter-toolbar { display: contents; }")
   && css.includes(".col-created { display: none; }"));
 check("PC 상단 폼 한 줄·추가 버튼 우측 끝",
