@@ -824,7 +824,7 @@ export function skeletonHtml(view, opts = {}) {
       const noteToolbarSkel = `<div class="note-filter-toolbar">
         ${noteSkelSelect("연월", "note-month-select")}
         ${view === "sermon" ? noteSkelSelect("설교자", "note-preacher-select") : ""}
-        ${["sermon", "qt"].includes(view) ? noteSkelSelect("본문", "note-passage-select") : ""}
+        ${view === "sermon" ? noteSkelSelect("본문", "note-passage-select") : ""}
       </div>`;
       return `${head(withSeg ? skelSeg(190) : "")}
         <div class="note-pinned-list">${pinnedSkel}</div>

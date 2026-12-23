@@ -105,7 +105,7 @@ function hydrateNoteUrl(kind, st) {
   st.group = params.get("group") || "전체";
   st.category = params.get("category") || "전체";
   st.preacher = params.get("preacher") || "";
-  st.passage = params.get("passage") || "";
+  st.passage = kind === "sermon" ? (params.get("passage") || "") : ""; // 묵상 본문 필터 제거 (2026-12-23) — 옛 URL 값은 무시한다
   st.mailState = ""; // 메일 상태 칩 제거 (2026-12-23) — 옛 URL 값은 무시한다
   st.customFilters = {};
   for (const [k, v] of params.entries())
@@ -134,7 +134,7 @@ function syncNoteUrl(kind, st) {
   if (kind === "project" && st.group !== "전체") url.searchParams.set("group", st.group);
   if (kind === "sermon" && st.category !== "전체") url.searchParams.set("category", st.category);
   if (kind === "sermon" && st.preacher) url.searchParams.set("preacher", st.preacher);
-  if (["sermon", "qt"].includes(kind) && st.passage) url.searchParams.set("passage", st.passage);
+  if (kind === "sermon" && st.passage) url.searchParams.set("passage", st.passage);
   if (kind === "worklog") for (const t of st.selectedTags) url.searchParams.append("tag", t);
   for (const [cid, v] of Object.entries(st.customFilters || {}))
     if (v) url.searchParams.set("cf_" + cid, v);
@@ -403,7 +403,7 @@ function paintNoteList(kind, el, st) {
   // 순번은 전체 기준 (페이지 오프셋 + 표시 순서)
   let seq = ((st.page || 1) - 1) * PAGE_SIZE;
   const nextSeq = () => ++seq;
-  const hasFilter = searching || st.month || st.preacher || st.passage
+  const hasFilter = searching || st.month || st.preacher || (kind === "sermon" && st.passage)
     || Object.values(st.customFilters || {}).some(Boolean)
     || st.selectedTags.length
     || (kind === "project" && st.group !== "전체")
@@ -545,7 +545,7 @@ async function fetchNotePage(kind, st, isCurrent = null) {
   if (kind === "sermon" && st.category !== "전체") params.set("category", st.category);
   if (st.month) params.set("month", st.month);
   if (kind === "sermon" && st.preacher) params.set("preacher", st.preacher);
-  if (["sermon", "qt"].includes(kind) && st.passage) params.set("passage", st.passage);
+  if (kind === "sermon" && st.passage) params.set("passage", st.passage);
   if (st.sort) { params.set("sort", st.sort); params.set("dir", st.sortDir); }
   for (const [cid, v] of Object.entries(st.customFilters || {}))
     if (v) params.set("cf_" + cid, v);
@@ -732,7 +732,7 @@ function paintNoteToolbar(kind, el, st) {
         `${x.preacher === "__none__" ? "설교자 없음" : x.preacher} (${num(x.c, 0)})`, st.preacher)).join("");
     toolbar += selectHtml("preacher", "설교자", preOpts, st.preacher, "note-preacher-select");
   }
-  if (["sermon", "qt"].includes(kind) && (st.passages?.length || st.passage)) {
+  if (kind === "sermon" && (st.passages?.length || st.passage)) {
     const passOpts = opt("", "전체", st.passage)
       + (st.passages || []).map((x) => opt(x.passage,
         `${x.passage} (${num(x.c, 0)})`, st.passage)).join("")
@@ -1235,7 +1235,7 @@ export async function renderNotes(kind) {
       <div class="note-filter-toolbar" data-role="note-toolbar" aria-label="노트 필터">
         ${toolbarSkel("연월", "note-month-select")}
         ${kind === "sermon" ? toolbarSkel("설교자", "note-preacher-select") : ""}
-        ${["sermon", "qt"].includes(kind) ? toolbarSkel("본문", "note-passage-select") : ""}
+        ${kind === "sermon" ? toolbarSkel("본문", "note-passage-select") : ""}
       </div>
       ${kind === "admindoc" ? "" : '<button class="btn note-col-add-btn" data-role="note-col-add">+ 목록추가</button>'}
       ${kind === "admindoc" ? "" : `<button class="btn btn-primary note-add-btn" data-role="note-add">${cfg.addLabel}</button>`}

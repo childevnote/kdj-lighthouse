@@ -54,7 +54,7 @@ check("고정 문서 목록·건수·facet 제외",
   && !titles(r).includes("묵상고정1")
   && r.data.total === 2 && r.data.total_all === 2
   && r.data.months.find((m) => m.month === "2026-12")?.c === 1
-  && !r.data.passages.some((p) => p.passage === "욥 1장"),
+  && !("passages" in r.data), // 묵상 본문 필터 제거로 facet 자체가 없다
   JSON.stringify({ p: pinnedTitles(r), t: titles(r), total: r.data.total, months: r.data.months }));
 r = await call("GET", "/api/notes?kind=qt&q=" + encodeURIComponent("묵상고정1"));
 check("종류 내 검색에서도 고정 분리", titles(r).length === 0

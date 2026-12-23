@@ -2401,7 +2401,7 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 }
 @media (max-width: 768px) {
   /* 모바일: 툴바 카드 안에서 검색 한 줄, 그 아래 연월·목록추가·문서 추가 1:1:1 한 줄
-     (설교자·본문 필터는 다음 줄, 관리 문서는 연월만 한 줄 전체) */
+     (설교 설교자·본문 필터는 다음 줄, 관리 문서는 연월만 한 줄 전체) */
   .note-list-controls {
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-2); align-items: center; padding: var(--sp-3); border-radius: 14px;
@@ -2414,7 +2414,6 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   .note-month-select { grid-column: 1; grid-row: 2; }
   .note-preacher-select { grid-column: 1; grid-row: 3; }
   .note-passage-select { grid-column: 2; grid-row: 3; }
-  .note-list-controls:not(:has(.note-preacher-select)) .note-passage-select { grid-column: 1; }
   .note-list-controls--readonly .note-month-select { grid-column: 1 / -1; }
   .note-col-add-btn, .note-col-add-skel {
     grid-column: 2; grid-row: 2; justify-self: stretch; width: 100%; min-width: 0;

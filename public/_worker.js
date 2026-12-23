@@ -5438,7 +5438,7 @@ async function handleNotes(request, db, url, segs, actor) {
     const dateState = (url.searchParams.get("date_state") || "").trim();
     if (dateState === "has") sql += " AND date IS NOT NULL AND date <> ''";
     else if (dateState === "none") sql += " AND (date IS NULL OR date = '')";
-    // 설교자·본문 필터 (설교 본문은 배열, 묵상 본문은 문자열)
+    // 설교자·본문 필터 (설교만, 본문은 배열. 묵상 본문 필터는 제거돼 옛 passage 파라미터를 무시한다)
     const preacher = (url.searchParams.get("preacher") || "").trim();
     if (kind === "sermon" && preacher === "__none__") {
       sql += " AND COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.preacher') END, '') = ''";
@@ -5452,9 +5452,6 @@ async function handleNotes(request, db, url, segs, actor) {
                  CASE WHEN json_type(meta, '$.passage') = 'array'
                       THEN json_extract(meta, '$.passage') ELSE '[]' END)
                  WHERE value = ?)`;
-      binds.push(passage);
-    } else if (kind === "qt" && passage) {
-      sql += " AND json_valid(meta) AND json_extract(meta, '$.passage') = ?";
       binds.push(passage);
     }
     // 메일 상태 필터: 건수가 0보다 큰 기록만
@@ -5561,13 +5558,6 @@ async function handleNotes(request, db, url, segs, actor) {
          GROUP BY je.value ORDER BY c DESC, passage`)
         .bind(USER_ID).all().then((r) => r.results);
     }
-    if (kind === "qt")
-      facetQueries.passages = db.prepare(
-        `SELECT json_extract(meta, '$.passage') AS passage, COUNT(*) AS c
-         FROM notes WHERE user_id = ? AND kind = 'qt'${facetExcl}
-           AND json_valid(meta) AND COALESCE(json_extract(meta, '$.passage'), '') <> ''
-         GROUP BY passage ORDER BY c DESC, passage`)
-        .bind(USER_ID).all().then((r) => r.results);
     if (kind === "mail")
       facetQueries.mail_states = db.prepare(
         `SELECT

@@ -47,12 +47,13 @@ r = await call("GET", "/api/notes?kind=sermon&sort=preacher&dir=asc");
 check("설교자 정렬(빈 값 뒤)", titles(r).join() === "설교B,설교A,설교C" || titles(r).at(-1) === "설교C",
   JSON.stringify(titles(r)));
 
-// 묵상 본문 필터
+// 묵상 본문 필터 제거: 옛 passage 파라미터를 보내도 무시하고 facet도 내려주지 않는다
 await add("qt", "묵상1", "2026-12-01", { passage: "살전 4장" });
 await add("qt", "묵상2", "2026-12-02", { passage: "살전 5장" });
 r = await call("GET", "/api/notes?kind=qt&passage=" + encodeURIComponent("살전 4장"));
-check("묵상 본문 필터", titles(r).join() === "묵상1" && r.data.passages.length === 2,
-  JSON.stringify(titles(r)));
+check("묵상 본문 필터 없음(옛 파라미터 무시·facet 없음)",
+  titles(r).sort().join() === "묵상1,묵상2" && !("passages" in r.data),
+  JSON.stringify({ t: titles(r), passages: r.data.passages }));
 
 // 메일 상태 필터·건수 정렬
 await add("mail", "메일1", "2026-12-01", { "신규": 5, "읽음 처리": 2, "검토 필요": 0, "삭제 처리": 1 });
@@ -152,6 +153,13 @@ check("노트류 스크린샷 스타일 통일 (툴바 카드·라벨 내장 박
   && css.includes(".note-item .event-title { font-size: 16.5px;")
   && notesJs.includes('`전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`')
   && !notesJs.includes('"날짜 전체"') && !notesJs.includes('"설교자 전체"'));
+check("묵상 본문 필터 폼 없음(설교만 본문 필터)",
+  notesJs.includes('if (kind === "sermon" && (st.passages?.length || st.passage))')
+  && notesJs.includes('kind === "sermon" ? toolbarSkel("본문", "note-passage-select")')
+  && uiJs.includes('view === "sermon" ? noteSkelSelect("본문", "note-passage-select")')
+  && !notesJs.includes('["sermon", "qt"].includes(kind) && st.passage')
+  && !notesJs.includes('["sermon", "qt"].includes(kind) && (st.passages')
+  && !uiJs.includes('["sermon", "qt"].includes(view) ? noteSkelSelect("본문"'));
 check("고정 카드 순서(고정 > 검색조건 > 목록)",
   notesJs.indexOf('data-role="note-pinned"') < notesJs.indexOf('data-role="note-q"')
   && notesJs.indexOf('data-role="note-q"')
