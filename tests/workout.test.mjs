@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
 import { skeletonHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -776,5 +776,47 @@ check("요약 카드 글자·바 배치 통일",
   && styleCss.includes(".workout-summary .stat-sub { line-height: 1.45; min-height: 2.9em;")
   && styleCss.includes(".workout-summary .budget-track { margin-top: auto; }")
   && skeletonHtml("workout", { workoutTab: "home", head: false }).includes("grid-4 workout-summary"));
+
+// 주 5일 루틴: cycleDays 5 + 휴식 수·일이면 매주 같은 요일에 같은 DAY가 온다
+{
+  const five = { name: "주5일 상체·하체", activeRoutineId: "routine-five",
+    routines: [{ id: "routine-five", name: "주5일 상체·하체", rest: true,
+      restDows: [3, 0], offset: -1, extra: {}, sets: {}, replace: {}, blank: true,
+      cycleDays: 5, dayTitles: ["상체", "하체", "밀기", "당기기", "하체"] }] };
+  const week = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24",
+    "2026-12-25", "2026-12-26", "2026-12-27"];
+  check("주5일 요일 할당(월 상체~토 하체, 수·일 휴식)",
+    JSON.stringify(week.map((d) => workoutRoutineForDate(d, five)?.title || null))
+      === JSON.stringify(["상체", "하체", null, "밀기", "당기기", "하체", null])
+    && JSON.stringify(week.map((d) => workoutRoutineForDate(d, five)?.day || null))
+      === JSON.stringify([1, 2, null, 3, 4, 5, null]));
+  check("주5일 다음 주도 같은 요일 같은 DAY",
+    week.every((d) => {
+      const next = new Date(Date.parse(d + "T00:00:00Z") + 7 * 86400000)
+        .toISOString().slice(0, 10);
+      return workoutRoutineForDate(next, five)?.day
+        === workoutRoutineForDate(d, five)?.day;
+    }));
+  check("주5일 DAY 목록 길이·제목",
+    workoutDaysOf(five.routines[0]).length === 5
+    && workoutDaysOf(five.routines[0]).map((d) => d.title).join("/")
+      === "상체/하체/밀기/당기기/하체"
+    && workoutDaysOf({}).length === 6);
+  // 서버 저장·조회 왕복: cycleDays·dayTitles 보존, 범위 밖 거부
+  let r5 = await call("PUT", "/api/workouts/plan", five);
+  check("주5일 루틴 저장", r5.status === 200
+    && r5.data.plan.routines[0].cycleDays === 5
+    && r5.data.plan.routines[0].dayTitles.join("/") === "상체/하체/밀기/당기기/하체"
+    && r5.data.plan.cycleDays === 5);
+  r5 = await call("GET", "/api/workouts/plan");
+  check("주5일 루틴 조회 보존", r5.data.plan.routines[0].cycleDays === 5);
+  r5 = await call("PUT", "/api/workouts/plan", { ...five,
+    routines: [{ ...five.routines[0], cycleDays: 7 }] });
+  check("사이클 길이 7 거부", r5.status === 400);
+  r5 = await call("PUT", "/api/workouts/plan", { ...five,
+    routines: [{ ...five.routines[0],
+      extra: { "6": [{ name: "랫 풀다운", sets: 3 }] } }] });
+  check("사이클 밖 DAY 종목 거부", r5.status === 400);
+}
 
 finish();

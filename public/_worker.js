@@ -5841,9 +5841,11 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
       let plan = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {},
+        cycleDays: 6, dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"],
         name: "푸시풀하체", activeRoutineId: "routine-1",
         routines: [{ id: "routine-1", name: "푸시풀하체", rest: true, restDow: 1, restDows: [1],
-          offset: 0, extra: {}, sets: {}, replace: {} }] };
+          offset: 0, extra: {}, sets: {}, replace: {}, cycleDays: 6,
+          dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"] }] };
       if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
       return json({ plan });
     }
@@ -5884,10 +5886,22 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       if (!Number.isInteger(offset) || offset < -366 || offset > 366) {
         throw new HttpError(400, "순서 이동 값이 올바르지 않습니다.");
       }
+      // 루틴별 DAY 사이클 길이(기본 6)와 DAY 제목. 주 5일 루틴은 cycleDays 5.
+      const cycleDays = src?.cycleDays == null ? 6 : Number(src.cycleDays);
+      if (!Number.isInteger(cycleDays) || cycleDays < 1 || cycleDays > 6) {
+        throw new HttpError(400, "루틴 사이클 길이가 올바르지 않습니다.");
+      }
+      const DEFAULT_DAY_TITLES = ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"];
+      if (src?.dayTitles != null && (!Array.isArray(src.dayTitles) || src.dayTitles.length > 6
+        || src.dayTitles.some((t) => typeof t !== "string" || t.trim().length > 20))) {
+        throw new HttpError(400, "DAY 제목 형식이 올바르지 않습니다.");
+      }
+      const dayTitles = Array.from({ length: cycleDays }, (_, i) =>
+        String(src?.dayTitles?.[i] ?? "").trim() || DEFAULT_DAY_TITLES[i]);
       const extraIn = src?.extra && typeof src.extra === "object" && !Array.isArray(src.extra) ? src.extra : {};
       const extra = {};
       for (const [dayKey, list] of Object.entries(extraIn)) {
-        if (!/^[1-6]$/.test(dayKey) || !Array.isArray(list) || list.length > 20) {
+        if (!/^[1-6]$/.test(dayKey) || Number(dayKey) > cycleDays || !Array.isArray(list) || list.length > 20) {
           throw new HttpError(400, "추가 종목 형식이 올바르지 않습니다.");
         }
         extra[dayKey] = list.map((item) => {
@@ -5929,7 +5943,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const setsIn = src?.sets && typeof src.sets === "object" && !Array.isArray(src.sets) ? src.sets : {};
       const sets = {};
       for (const [dayKey, map] of Object.entries(setsIn)) {
-        if (!/^[1-6]$/.test(dayKey) || !map || typeof map !== "object" || Array.isArray(map)
+        if (!/^[1-6]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map)
           || Object.keys(map).length > 30) {
           throw new HttpError(400, "세트 수 조정 형식이 올바르지 않습니다.");
         }
@@ -5946,7 +5960,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const replaceIn = src?.replace && typeof src.replace === "object" && !Array.isArray(src.replace) ? src.replace : {};
       const replace = {};
       for (const [dayKey, map] of Object.entries(replaceIn)) {
-        if (!/^[1-6]$/.test(dayKey) || !map || typeof map !== "object" || Array.isArray(map)
+        if (!/^[1-6]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map)
           || Object.keys(map).length > 20) {
           throw new HttpError(400, "종목 교체 형식이 올바르지 않습니다.");
         }
@@ -5988,7 +6002,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const targetsIn = src?.targets && typeof src.targets === "object" && !Array.isArray(src.targets) ? src.targets : {};
       const targets = {};
       for (const [dayKey, map] of Object.entries(targetsIn)) {
-        if (!/^[1-6]$/.test(dayKey) || !map || typeof map !== "object" || Array.isArray(map)
+        if (!/^[1-6]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map)
           || Object.keys(map).length > 30) {
           throw new HttpError(400, "목표 횟수 형식이 올바르지 않습니다.");
         }
@@ -6005,7 +6019,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const orderIn = src?.order && typeof src.order === "object" && !Array.isArray(src.order) ? src.order : {};
       const order = {};
       for (const [dayKey, list] of Object.entries(orderIn)) {
-        if (!/^[1-6]$/.test(dayKey) || !Array.isArray(list) || list.length > 40) {
+        if (!/^[1-6]$/.test(dayKey) || Number(dayKey) > cycleDays || !Array.isArray(list) || list.length > 40) {
           throw new HttpError(400, "종목 순서 형식이 올바르지 않습니다.");
         }
         order[dayKey] = list.map((k) => String(k || "").trim());
@@ -6018,7 +6032,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       if (legacy) restDows = [((1 + offset) % 7 + 7) % 7];
       return { rest: restDows.length > 0, restDow: restDows[0] ?? null, restDows,
         offset: legacy ? 0 : offset, extra, sets, replace, targets, order,
-        blank: !!src?.blank };
+        blank: !!src?.blank, cycleDays, dayTitles };
       };
       const routineName = (v) => {
         const name = String(v || "").trim();

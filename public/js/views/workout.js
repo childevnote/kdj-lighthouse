@@ -66,10 +66,23 @@ export const WORKOUT_DAYS = [
 ];
 
 export const MAX_WORKOUT_REST_DAYS = 4;
-export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, order: {}, blank: false };
+// 루틴별 DAY 사이클 길이(cycleDays, 기본 6)와 DAY 제목(dayTitles).
+// 주 5일 루틴처럼 사이클이 6보다 짧으면 DAY 1~cycleDays만 돌고,
+// 제목도 루틴마다 다르게 표시한다 (예: 상체/하체/밀기/당기기/하체).
+export const DEFAULT_DAY_TITLES = WORKOUT_DAYS.map((d) => d.title);
+export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, order: {}, blank: false, cycleDays: 6, dayTitles: [...DEFAULT_DAY_TITLES] };
 // 빈 루틴: 기본 DAY 종목 없이 시작한다. 종목이 하나도 없어도 그대로 저장된다.
 export const emptyWorkoutRoutineFields = () => ({ rest: true, restDow: 1, restDows: [1],
-  offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, order: {}, blank: true });
+  offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, order: {}, blank: true,
+  cycleDays: 6, dayTitles: [...DEFAULT_DAY_TITLES] });
+const normalizeCycleDays = (v) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= WORKOUT_DAYS.length ? n : WORKOUT_DAYS.length;
+};
+const normalizeDayTitles = (titles, cycleDays) => Array.from({ length: cycleDays }, (_, i) => {
+  const t = Array.isArray(titles) ? String(titles[i] ?? "").trim().slice(0, 20) : "";
+  return t || DEFAULT_DAY_TITLES[i];
+});
 // 기준일: 2026-12-21(월) 휴식, 다음 날부터 DAY 1~6
 const ANCHOR = "2026-12-21";
 const mod = (n, m) => ((n % m) + m) % m;
@@ -92,10 +105,12 @@ const sortRestDows = (dows) => [...new Set(dows)]
 // 구버전 plan(restDows·restDow 없음)은 offset이 휴식일까지 밀던 값이라,
 // 표시가 바뀌지 않게 휴식 요일로 환산하고 운동 회전은 0으로 정규화한다.
 const routineFields = (src = {}) => {
+  const cycleDays = normalizeCycleDays(src?.cycleDays);
   const base = { ...DEFAULT_WORKOUT_PLAN,
     offset: src?.offset,
     extra: src?.extra || {}, sets: src?.sets || {}, replace: src?.replace || {},
-    targets: src?.targets || {}, order: src?.order || {}, blank: !!src?.blank };
+    targets: src?.targets || {}, order: src?.order || {}, blank: !!src?.blank,
+    cycleDays, dayTitles: normalizeDayTitles(src?.dayTitles, cycleDays) };
   let restDows;
   let offset = Number(base.offset) || 0;
   if (src?.rest === false) {
@@ -135,7 +150,7 @@ export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
   // 옛 항목보다 우선하고 현재 루틴 항목에도 그대로 동기화된다 (자동 저장).
   const top = {};
   if (Array.isArray(src.routines) && src.routines.length) {
-    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace", "targets", "order", "blank"]) {
+    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace", "targets", "order", "blank", "cycleDays", "dayTitles"]) {
       if (k in src) top[k] = src[k];
     }
   }
@@ -220,13 +235,19 @@ function trainingOrdinal(dateIso, restDows) {
   }
   return days >= 0 ? count : -count;
 }
+// 루틴의 DAY 목록: 사이클 길이만큼만, 제목은 루틴 dayTitles를 쓴다.
+export function workoutDaysOf(planArg) {
+  const fields = routineFields(planArg || {});
+  return WORKOUT_DAYS.slice(0, fields.cycleDays)
+    .map((d, i) => ({ ...d, title: fields.dayTitles[i] || d.title }));
+}
 export function workoutRoutineForDate(dateIso, plan = DEFAULT_WORKOUT_PLAN) {
   const normalized = normalizeWorkoutPlan(plan);
   if (!normalized.routines.length) return null;
   if (normalized.restDows.includes(dowOfIso(dateIso))) return null;
   const index = trainingOrdinal(dateIso, normalized.restDows) - 1
     - (Number(normalized.offset) || 0);
-  return WORKOUT_DAYS[mod(index, 6)];
+  return workoutDaysOf(normalized)[mod(index, normalized.cycleDays)];
 }
 export const workoutRestDows = (plan = DEFAULT_WORKOUT_PLAN) =>
   normalizeWorkoutPlan(plan).restDows;
@@ -253,10 +274,12 @@ export function workoutPlanWithRestDows(plan, restDows, referenceDate) {
   const afterDate = firstTraining(nextRestDows);
   const beforeIndex = trainingOrdinal(beforeDate, before.restDows) - 1
     - (Number(before.offset) || 0);
-  const wanted = mod(trainingOrdinal(afterDate, nextRestDows) - 1 - beforeIndex, 6);
+  const cycle = before.cycleDays || WORKOUT_DAYS.length;
+  const wanted = mod(trainingOrdinal(afterDate, nextRestDows) - 1 - beforeIndex, cycle);
   const oldOffset = Number(before.offset) || 0;
-  // offset은 6으로 나눈 나머지만 할당에 영향을 주므로 기존 값과 가장 가깝게 맞춘다
-  const delta = mod(wanted - oldOffset + 3, 6) - 3;
+  // offset은 사이클 길이로 나눈 나머지만 할당에 영향을 주므로 기존 값과 가장 가깝게 맞춘다
+  const half = Math.floor(cycle / 2);
+  const delta = mod(wanted - oldOffset + half, cycle) - half;
   return normalizeWorkoutPlan({ ...next, offset: oldOffset + delta });
 }
 
@@ -501,7 +524,21 @@ export function workoutHistoryPartSummary(logRows, planArg, targets) {
 export function exerciseMuscles(name, planArg, targets, exerciseId) {
   if (exerciseId?.startsWith("custom:")) return [];
   if (targets?.[name]?.length) return targets[name];
-  if (exerciseId?.startsWith("db:")) return [];
+  if (exerciseId?.startsWith("db:")) {
+    // 표시명이 DB명·별칭과 다른 추가 종목(예: 클로즈 그립 시티드 로우)은
+    // plan extra/replace에 저장한 자극 비율을 쓴다.
+    const pools = [
+      ...Object.values(planArg?.extra || {}).flatMap((l) => (Array.isArray(l) ? l : [])),
+      ...Object.values(planArg?.replace || {}).flatMap((m) => Object.values(m || {})),
+      ...((planArg?.routines || []).flatMap((r) => [
+        ...Object.values(r?.extra || {}).flatMap((l) => (Array.isArray(l) ? l : [])),
+        ...Object.values(r?.replace || {}).flatMap((m) => Object.values(m || {})),
+      ])),
+    ];
+    const found = pools.find((e) => e?.id === exerciseId && e?.muscles?.length)
+      || pools.find((e) => e?.name === name && e?.muscles?.length);
+    return found?.muscles || [];
+  }
   if (!exerciseId || exerciseId.startsWith("routine:")) {
     for (const r of WORKOUT_DAYS) {
       const found = r.exercises.find((e) => e.name === name);
@@ -1503,8 +1540,8 @@ function routineTabHtml() {
   const list = n.routines.map((r) => {
     const active = r.id === n.activeRoutineId;
     const isEditing = r.id === editing?.id;
-    const exCount = WORKOUT_DAYS.reduce((sum, d) => sum + exercisesOfPlan(d, r).length, 0);
-    const setCount = WORKOUT_DAYS.reduce((sum, d) =>
+    const exCount = workoutDaysOf(r).reduce((sum, d) => sum + exercisesOfPlan(d, r).length, 0);
+    const setCount = workoutDaysOf(r).reduce((sum, d) =>
       sum + exercisesOfPlan(d, r).reduce((a, e) => a + e.sets, 0), 0);
     return `<div class="workout-routine-row ${active ? "active" : ""} ${isEditing ? "editing" : ""}">
       <div class="workout-ex-main">
@@ -1539,9 +1576,9 @@ function routineTabHtml() {
       <label class="field"><span>루틴 이름</span>
         <input type="text" maxlength="40" data-workout-routine-name data-routine-id="${esc(editing.id)}" value="${esc(editing.name)}"></label>
       ${settingsHtml(editing, editing.id)}
-      <div class="workout-routine-day-seg">${segTabs(WORKOUT_DAYS.map((d) => ({ id: d.day, label: `DAY ${d.day}` })),
-        editingDay, { dataAttr: "routine-edit-day", label: "수정할 DAY" })}</div>
-      ${exerciseCardsHtml({ day: WORKOUT_DAYS[editingDay - 1], planArg: editing,
+      <div class="workout-routine-day-seg">${segTabs(workoutDaysOf(editing).map((d) => ({ id: d.day, label: `DAY ${d.day}` })),
+        Math.min(editingDay, workoutDaysOf(editing).length), { dataAttr: "routine-edit-day", label: "수정할 DAY" })}</div>
+      ${exerciseCardsHtml({ day: workoutDaysOf(editing)[Math.min(editingDay, workoutDaysOf(editing).length) - 1], planArg: editing,
         routineId: editing.id, mode: "routine" })}
     </div>`;
   return `<div class="grid workout-routine-layout">
@@ -1595,8 +1632,8 @@ function draw(el, monday) {
     : tab === "routine" ? "일주일 사이클 루틴을 관리합니다."
     : !hasRoutine ? "루틴이 없습니다. 빈 루틴이나 기본 루틴으로 시작할 수 있습니다."
     : restDows.length === 0
-    ? "휴식 없이 DAY 1부터 DAY 6까지 순서대로 진행합니다."
-    : `${restDaysLabel(plan)}은 쉬는 날입니다. DAY 1부터 DAY 6까지 순서대로 진행합니다.`,
+    ? `휴식 없이 DAY 1부터 DAY ${normalizeWorkoutPlan(plan).cycleDays}까지 순서대로 진행합니다.`
+    : `${restDaysLabel(plan)}은 쉬는 날입니다. DAY 1부터 DAY ${normalizeWorkoutPlan(plan).cycleDays}까지 순서대로 진행합니다.`,
     `<div class="workout-head-actions">
       ${segTabs(WORKOUT_TABS, tab, { dataAttr: "workout-tab", label: "운동 탭" })}
     </div>`);
@@ -1814,7 +1851,8 @@ function bind(el, monday) {
     const isDraftEdit = Boolean(btn?.closest?.(".workout-routine-edit"));
     const routineId = isDraftEdit ? editingRoutineId : (btn?.dataset.routineId || n.activeRoutineId);
     const target = isDraftEdit ? editingDraft : (n.routines.find((r) => r.id === routineId) || null);
-    const day = WORKOUT_DAYS[(Number(btn?.dataset.day) || editingDay) - 1] || WORKOUT_DAYS[0];
+    const days = workoutDaysOf(target || n);
+    const day = days[(Number(btn?.dataset.day) || editingDay) - 1] || days[0];
     return { n, isDraftEdit, routineId, target, day,
       exercises: target ? exercisesOfPlan(day, target) : [] };
   };
@@ -1844,7 +1882,7 @@ function bind(el, monday) {
         const dayNo = Number(input.dataset.day) || editingDay;
         const key = input.dataset.exerciseKey;
         const nextVal = input.value.slice(0, 20);
-        const ex = exercisesOfPlan(WORKOUT_DAYS[dayNo - 1], editingDraft)
+        const ex = exercisesOfPlan(workoutDaysOf(editingDraft)[dayNo - 1] || WORKOUT_DAYS[dayNo - 1], editingDraft)
           .find((x) => (x.key || x.name) === key);
         const currentVal = String(ex?.target ?? "");
         if (nextVal === currentVal) return;
@@ -2022,7 +2060,7 @@ function bind(el, monday) {
       targets[dayNo] = { ...(targets[dayNo] || {}), [key]: value };
       editingDraft = { ...editingDraft, targets };
       const targetText = input.closest(".workout-ex-card")?.querySelector(".workout-ex-target");
-      const ex = exercisesOfPlan(WORKOUT_DAYS[dayNo - 1], editingDraft)
+      const ex = exercisesOfPlan(workoutDaysOf(editingDraft)[dayNo - 1] || WORKOUT_DAYS[dayNo - 1], editingDraft)
         .find((x) => (x.key || x.name) === key);
       if (targetText && ex) {
         const trimmed = value.trim();
