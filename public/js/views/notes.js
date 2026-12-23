@@ -7,7 +7,7 @@ import {
   setLeaveGuard,
   friendlyErrorMessage,
 } from "../core.js";
-import { skeletonNoteDoc, showAlert, showConfirm } from "../ui.js";
+import { skeletonNoteDoc, showAlert, showConfirm, openGenericModal } from "../ui.js";
 import { scrollToBlockAnchor } from "../rich.js";
 import { segTabs, filterChips, pageHead } from "../components.js";
 
@@ -70,6 +70,8 @@ export const NOTE_CONFIG = {
   worklog: { label: "업무", view: "worklog", addLabel: "+ 일지 추가" },
   briefing: { label: "보고", view: "briefing", addLabel: "+ 보고 등록" },
   mail: { label: "메일", view: "mail", addLabel: "+ 메일 등록" },
+  // 관리 메뉴 문서 탭 안에 공통 노트 폼으로 임베드되는 주간 점검 문서
+  admindoc: { label: "문서", view: "admindoc", addLabel: "+ 문서 추가" },
 };
 
 const notesState = {};
@@ -81,6 +83,7 @@ export function noteState(kind) {
     sort: null, sortDir: "desc",
     month: "", dateState: "", preacher: "", passage: "", mailState: "",
     selectedTags: [], months: null, dateStates: null, preachers: null,
+    columns: null, columnFacets: {}, customFilters: {},
     passages: null, mailStates: null, pinnedNotes: null, pinBusy: new Set(), urlHydrated: false,
   });
 }
@@ -104,6 +107,9 @@ function hydrateNoteUrl(kind, st) {
   st.preacher = params.get("preacher") || "";
   st.passage = params.get("passage") || "";
   st.mailState = ""; // 메일 상태 칩 제거 (2026-12-23) — 옛 URL 값은 무시한다
+  st.customFilters = {};
+  for (const [k, v] of params.entries())
+    if (k.startsWith("cf_") && v) st.customFilters[k.slice(3)] = v;
   st.selectedTags = [...new Set([
     ...params.getAll("tag"), ...(params.get("tags") || "").split(","),
   ].map((v) => v.trim()).filter(Boolean))];
@@ -111,13 +117,16 @@ function hydrateNoteUrl(kind, st) {
   // 업무 종류는 컬럼 선택 필터(단일)로 바뀌어 옛 다중선택 URL은 첫 값만 남긴다
   if (kind === "worklog") st.selectedTags = st.selectedTags.slice(0, 1);
   // 정렬 폼 제거: 컬럼 머리 클릭으로 가능한 정렬만 남긴다 (업무 종류·메일 건수 등 제외)
-  if (st.sort && !["title", "date", "created", "updated", "body_len"].includes(st.sort))
+  if (st.sort && !["title", "date", "created", "updated", "body_len"].includes(st.sort)
+      && !st.sort.startsWith("col:"))
     st.sort = null;
 }
 function syncNoteUrl(kind, st) {
   if (st.mode !== "list") return;
   const url = new URL(location.href);
   for (const k of NOTE_URL_KEYS) url.searchParams.delete(k);
+  for (const k of [...url.searchParams.keys()])
+    if (k.startsWith("cf_")) url.searchParams.delete(k);
   if (st.query) url.searchParams.set("q", st.query);
   if ((st.page || 1) > 1) url.searchParams.set("page", st.page);
   if (st.sort) { url.searchParams.set("sort", st.sort); url.searchParams.set("dir", st.sortDir); }
@@ -127,6 +136,8 @@ function syncNoteUrl(kind, st) {
   if (kind === "sermon" && st.preacher) url.searchParams.set("preacher", st.preacher);
   if (["sermon", "qt"].includes(kind) && st.passage) url.searchParams.set("passage", st.passage);
   if (kind === "worklog") for (const t of st.selectedTags) url.searchParams.append("tag", t);
+  for (const [cid, v] of Object.entries(st.customFilters || {}))
+    if (v) url.searchParams.set("cf_" + cid, v);
   history.replaceState(history.state, "", url.pathname + url.search);
 }
 function resetNotePage(kind, st) {
@@ -139,6 +150,43 @@ function noteMeta(n) {
   try { return n.meta ? (typeof n.meta === "string" ? JSON.parse(n.meta) : n.meta) : {}; }
   catch { return {}; }
 }
+
+// 사용자/시스템 컬럼 값: 시스템은 metaPath, 사용자 컬럼은 meta.custom_columns[id]
+function columnValue(col, n) {
+  const m = noteMeta(n);
+  if (col.system) {
+    return (col.metaPath || "").split(".").reduce((o, k) => o?.[k], m) ?? null;
+  }
+  return m.custom_columns?.[col.id] ?? null;
+}
+function columnCellHtml(col, n) {
+  const v = columnValue(col, n);
+  if (col.system) {
+    if (v == null || v === "") return `<div class="note-col-custom muted">—</div>`;
+    if (col.format === "pct") {
+      const numV = Number(v);
+      const cls = numV > 0 ? "note-pct-pos" : numV < 0 ? "note-pct-neg" : "";
+      return `<div class="note-col-custom ${cls}">${numV > 0 ? "+" : ""}${numV.toFixed(1)}%</div>`;
+    }
+    const tag = v === "정상" ? "tag-green" : v === "주의" ? "tag-orange" : v === "이상" ? "tag-red" : "tag-gray";
+    return `<div class="note-col-custom"><span class="badge ${tag}">${esc(v)}</span></div>`;
+  }
+  return `<div class="note-col-custom"><input type="text" class="note-custom-input"
+    data-custom-value data-note-id="${n.id}" data-column-id="${esc(col.id)}"
+    value="${esc(v ?? "")}" placeholder="—" maxlength="100"
+    aria-label="${esc(col.label)} 값"></div>`;
+}
+const noteGridStyle = (kind, st) => {
+  const cols = st.columns || [];
+  if (!cols.length && kind !== "project") return "";
+  const parts = ["76px", "minmax(160px, 1fr)"];
+  if (kind === "project") parts.push("132px");
+  for (const _ of cols) parts.push("118px");
+  parts.push("96px", "96px", "96px", "84px");
+  const minW = 76 + 160 + (kind === "project" ? 132 : 0) + cols.length * 118 + 96 * 3 + 84
+    + (parts.length - 1) * 14;
+  return ` style="--note-grid:${parts.join(" ")};--note-minw:${minW}px"`;
+};
 
 // meta.종류는 JSON 배열 문자열('["업무","환경"]') — 배열/문자열 모두 허용
 function noteTags(n) {
@@ -218,7 +266,7 @@ const projectGroupOf = (n) => noteMeta(n).root || "기타";
 function noteItemHtml(kind, n, seq, st) {
   const badges = noteBadges(kind, n, st);
   return `
-    <div class="note-item ${kind === "project" ? "note-item--project " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}">
+    <div class="note-item ${kind === "project" ? "note-item--project " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}"${noteGridStyle(kind, st)}>
       ${noteCheckHtml(n, seq, st)}
       <div class="event-main">
         <div class="note-title-row"><div class="event-title">${esc(n.title)}</div>${notePinButtonHtml(n)}</div>
@@ -226,6 +274,7 @@ function noteItemHtml(kind, n, seq, st) {
         ${n.snippet ? `<div class="search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}
       </div>
       ${kind === "project" ? `<div class="note-col-kind"><span class="badge tag-gray">${esc(projectGroupOf(n))}</span></div>` : ""}
+      ${(st.columns || []).map((c) => columnCellHtml(c, n)).join("")}
       <div class="note-col-date col-note-date">${n.date ? esc(n.date) : "—"}</div>
       <div class="note-col-date col-created">${noteCreated(n)}</div>
       <div class="note-col-date col-updated">${noteUpdated(n)}</div>
@@ -271,14 +320,28 @@ function projectGroupOptions(st) {
       - (order.indexOf(b.root) + 99 * (order.indexOf(b.root) < 0)))
     .map((g) => ({ value: g.root, label: g.root, count: g.c }));
 }
+function customColumnHeadHtml(st, col) {
+  if (col.mode === "filter") {
+    const facets = st.columnFacets?.[col.id] || [];
+    const current = st.customFilters?.[col.id] || "";
+    const opt = (v, text) =>
+      `<option value="${esc(v)}" ${String(current) === String(v) ? "selected" : ""}>${esc(text)}</option>`;
+    return `<select class="note-col-filter ${current ? "active" : ""}" data-custom-filter="${esc(col.id)}"
+      aria-label="${esc(col.label)} 필터">${opt("", `${col.label}·전체`)}${
+      facets.map((f) => opt(f.value,
+        `${col.label}·${f.value === "__none__" ? "없음" : f.value} (${num(f.c, 0)})`)).join("")}</select>`;
+  }
+  return sortHeadHtml(st, { key: "col:" + col.id, label: col.label });
+}
 const noteListHeadHtml = (kind, st) => `
-  <div class="note-list-head ${kind === "project" ? "note-list-head--project" : ""}">
+  <div class="note-list-head ${kind === "project" ? "note-list-head--project" : ""}"${noteGridStyle(kind, st)}>
     <span></span>
     <span>${sortHeadHtml(st, NOTE_COLUMNS[0])}</span>
     ${kind === "project" ? `<span class="note-col-kind">${kindFilterHeadHtml({
       attr: "data-note-group-filter", options: projectGroupOptions(st),
       current: st.group, total: (st.groups || []).reduce((a, g) => a + g.c, 0) || st.totalAll,
     })}</span>` : ""}
+    ${(st.columns || []).map((c) => `<span class="note-col-custom">${customColumnHeadHtml(st, c)}</span>`).join("")}
     ${NOTE_COLUMNS.slice(1).map((c) => `<span class="${c.cls || ""}">${sortHeadHtml(st, c)}</span>`).join("")}
   </div>`;
 
@@ -336,6 +399,7 @@ function paintNoteList(kind, el, st) {
   let seq = ((st.page || 1) - 1) * PAGE_SIZE;
   const nextSeq = () => ++seq;
   const hasFilter = searching || st.month || st.preacher || st.passage
+    || Object.values(st.customFilters || {}).some(Boolean)
     || st.selectedTags.length
     || (kind === "project" && st.group !== "전체")
     || (kind === "sermon" && st.category !== "전체");
@@ -348,6 +412,7 @@ function paintNoteList(kind, el, st) {
         <td class="note-table-check">${noteCheckHtml(n, nextSeq(), st)}</td>
         <td class="note-table-title"><div class="note-title-row"><span>${esc(n.title)}</span>${notePinButtonHtml(n)}</div>${n.snippet ? `<div class="cell-sub search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}</td>
         <td class="note-table-tags">${pills || "—"}</td>
+        ${(st.columns || []).map((c) => `<td class="note-col-custom">${columnCellHtml(c, n)}</td>`).join("")}
         <td>${n.date ? esc(n.date) : "—"}</td>
         <td class="note-table-date col-date-meta">${noteCreated(n)}</td>
         <td class="note-table-date col-date-meta">${noteUpdated(n)}</td>
@@ -356,16 +421,18 @@ function paintNoteList(kind, el, st) {
     }).join("");
     html = rows
       ? `<div class="table-wrap note-table-wrap"><table class="note-table">
-          <thead><tr><th class="note-table-check"></th>${WORKLOG_COLUMNS.map((c) =>
+          <thead><tr><th class="note-table-check"></th>${WORKLOG_COLUMNS.slice(0, 2).map((c) =>
             `<th class="${c.cls || ""}">${c.filter ? kindFilterHeadHtml({
               attr: "data-note-tag-filter",
               options: (st.tags || []).map((t) => ({ value: t.tag, label: t.tag, count: t.c })),
               current: st.selectedTags[0] || "전체", total: st.totalAll,
-            }) : sortHeadHtml(st, c)}</th>`).join("")}</tr></thead>
+            }) : sortHeadHtml(st, c)}</th>`).join("")}${(st.columns || []).map((c) =>
+            `<th class="note-col-custom">${customColumnHeadHtml(st, c)}</th>`).join("")}${WORKLOG_COLUMNS.slice(2).map((c) =>
+            `<th class="${c.cls || ""}">${sortHeadHtml(st, c)}</th>`).join("")}</tr></thead>
           <tbody>${rows}</tbody></table></div>`
       : `<div class="card"><p class="empty">${hasFilter ? "조건에 맞는 항목이 없습니다" : "항목이 없습니다"}</p></div>`;
   } else {
-    html = `<div class="card note-list-card">${noteListHeadHtml(kind, st)}<div class="event-list">${
+    html = `<div class="card note-list-card ${(st.columns || []).length ? "has-custom-cols" : ""}">${noteListHeadHtml(kind, st)}<div class="event-list">${
       base.map((n) => noteItemHtml(kind, n, nextSeq(), st)).join("") || empty}</div></div>`;
   }
   const countLabel = searching ? "검색 결과"
@@ -404,6 +471,39 @@ function paintNoteList(kind, el, st) {
     resetNotePage(kind, st);
     renderNotes(kind);
   });
+  $$("[data-custom-filter]", box).forEach((sel) => sel.addEventListener("change", () => {
+    if (sel.value) st.customFilters[sel.dataset.customFilter] = sel.value;
+    else delete st.customFilters[sel.dataset.customFilter];
+    resetNotePage(kind, st);
+    renderNotes(kind);
+  }));
+  $$("[data-custom-value]", box).forEach((input) => {
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("change", async () => {
+      const noteId = Number(input.dataset.noteId);
+      const columnId = input.dataset.columnId;
+      input.disabled = true;
+      try {
+        await apiWrite(`/api/notes/${noteId}/column`, "PATCH",
+          { column_id: columnId, value: input.value }, { silent: true });
+        const note = base.find((n) => n.id === noteId);
+        if (note) {
+          const m = noteMeta(note);
+          m.custom_columns = { ...(m.custom_columns || {}) };
+          const t = input.value.trim();
+          if (t) m.custom_columns[columnId] = /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t;
+          else delete m.custom_columns[columnId];
+          note.meta = m;
+        }
+        // 필터 건수·정렬 위치를 서버 기준으로 맞춘다
+        await fetchNotePage(kind, st, () => el.isConnected && st.mode === "list");
+        if (el.isConnected && st.mode === "list") paintNoteList(kind, el, st);
+      } catch (e) {
+        showAlert("컬럼 값 저장에 실패했습니다: " + friendlyErrorMessage(e));
+        renderNotes(kind);
+      }
+    });
+  });
   $$("[data-note-check]", box).forEach((cb) => {
     cb.addEventListener("click", (e) => e.stopPropagation());
     cb.closest(".note-check")?.addEventListener("click", (e) => e.stopPropagation());
@@ -423,7 +523,8 @@ function paintNoteList(kind, el, st) {
   }));
   $$("[data-note]", box).forEach((item) =>
     item.addEventListener("click", (e) => {
-      if (e.target.closest(".note-check") || e.target.closest("[data-pin-note]")) return;
+      if (e.target.closest(".note-check") || e.target.closest("[data-pin-note]")
+          || e.target.closest("[data-custom-value]")) return;
       st.selectedId = Number(item.dataset.note);
       st.mode = "read";
       st.enteredViaPush = true;
@@ -441,6 +542,8 @@ async function fetchNotePage(kind, st, isCurrent = null) {
   if (kind === "sermon" && st.preacher) params.set("preacher", st.preacher);
   if (["sermon", "qt"].includes(kind) && st.passage) params.set("passage", st.passage);
   if (st.sort) { params.set("sort", st.sort); params.set("dir", st.sortDir); }
+  for (const [cid, v] of Object.entries(st.customFilters || {}))
+    if (v) params.set("cf_" + cid, v);
   const d = await api("/api/notes?" + params);
   if (isCurrent && !isCurrent()) return d; // stale 응답: 최신 검색 상태를 덮지 않는다
   st.list = d.notes;
@@ -453,6 +556,8 @@ async function fetchNotePage(kind, st, isCurrent = null) {
   if (d.passages) st.passages = d.passages;
   if (d.mail_states) st.mailStates = d.mail_states;
   if (d.total_all != null) st.totalAll = d.total_all;
+  if (d.columns) st.columns = d.columns;
+  if (d.column_facets) st.columnFacets = d.column_facets;
   st.pinnedNotes = d.pinned_notes || (d.pinned ? [d.pinned] : []);
   rememberPinnedCount(kind, st.pinnedNotes.length);
   st.results = st.query ? d.notes : null;
@@ -551,6 +656,52 @@ async function toggleNotePin(kind, el, st, note, pinned) {
     } catch { /* 서버 저장은 됐으므로 낙관적 화면 유지, 다음 진입 때 최신 목록 */ }
   }
   st.pinBusy.delete(note.id);
+}
+
+
+// 컬럼 추가: 이름 + 방식(정렬/필터)을 추가 시점에만 정한다. 이후 방식 변경 불가.
+function openAddColumnDialog(kind, el, st) {
+  const existing = (st.columns || []).filter((c) => !c.system);
+  openGenericModal({
+    title: "컬럼 추가",
+    saveLabel: "추가",
+    bodyHtml: `
+      <label class="field"><span>컬럼명 (최대 20자)</span>
+        <input id="nc-label" type="text" maxlength="20" placeholder="예: 상태, 점수, 담당"></label>
+      <div class="field"><span>컬럼 방식 (추가할 때만 정할 수 있습니다)</span>
+        <div class="filter-chips note-tag-chips" role="radiogroup" aria-label="컬럼 방식">
+          <label class="filter-chip"><input type="radio" name="nc-mode" value="sort" checked> 정렬 (오름·내림)</label>
+          <label class="filter-chip"><input type="radio" name="nc-mode" value="filter"> 필터 (값 선택)</label>
+        </div>
+        <p class="muted">정렬 컬럼은 머리 클릭으로 오름차순·내림차순 정렬하고, 필터 컬럼은 머리에서 값을 골라 거릅니다. 값은 목록 셀에서 바로 입력합니다.</p>
+      </div>
+      ${existing.length ? `<div class="field"><span>기존 컬럼</span>
+        ${existing.map((c) => `<div class="note-col-existing">
+          <span>${esc(c.label)} · ${c.mode === "sort" ? "정렬" : "필터"}</span>
+          <button type="button" class="btn" data-delete-column="${esc(c.id)}">삭제</button></div>`).join("")}
+      </div>` : ""}`,
+    onOpen: () => {
+      $$("[data-delete-column]").forEach((b) => b.addEventListener("click", async () => {
+        if (!await showConfirm("이 컬럼을 삭제할까요? 입력된 값은 문서에 남지만 목록에서 보이지 않습니다.",
+          { okLabel: "삭제", danger: true })) return;
+        try {
+          await apiWrite(`/api/notes/columns/${kind}/${b.dataset.deleteColumn}`, "DELETE", null, { silent: true });
+          delete st.customFilters[b.dataset.deleteColumn];
+          if (st.sort === "col:" + b.dataset.deleteColumn) st.sort = null;
+          document.querySelector("#generic-modal")?.classList.add("hidden");
+          renderNotes(kind);
+        } catch (e) { showAlert("컬럼 삭제에 실패했습니다: " + friendlyErrorMessage(e)); }
+      }));
+    },
+    onSave: async () => {
+      const label = $("#nc-label")?.value.trim() || "";
+      const mode = document.querySelector('input[name="nc-mode"]:checked')?.value || "sort";
+      if (!label) throw new Error("컬럼명을 입력해 주세요.");
+      const r = await apiWrite("/api/notes/columns", "POST", { kind, label, mode }, { silent: true });
+      if (r?.columns) st.columns = r.columns;
+      renderNotes(kind);
+    },
+  });
 }
 
 // 필터 툴바 + 설교 종류 칩 (고정 토글 뒤 facet 건수 갱신에도 재사용)
@@ -659,7 +810,7 @@ async function renderNoteDetail(kind, el, st, token) {
   const defaultTitle = kind === "qt" ? todayIso() + "-DailyQT"
     : kind === "briefing" ? todayIso() + "-DailyBriefing"
     : kind === "mail" ? todayIso() + "-MailOptimizing" : "";
-  const defaultDate = ["qt", "sermon", "briefing", "mail"].includes(kind) ? todayIso() : "";
+  const defaultDate = ["qt", "sermon", "briefing", "mail", "admindoc"].includes(kind) ? todayIso() : "";
   let metaFields = "";
   if (kind === "qt") {
     metaFields = `<label class="field"><span>본문 범위 (예: 살전 4–5장)</span>
@@ -705,6 +856,14 @@ async function renderNoteDetail(kind, el, st, token) {
       ${numField("nt-mail-review", "검토 필요", m["검토 필요"])}
       ${numField("nt-mail-deleted", "삭제 처리", m["삭제 처리"])}
     </div>`;
+  }
+  // 사용자 컬럼 값도 상세에서 편집 가능 (시스템 컬럼은 자동 생성값이라 제외)
+  const customCols = (st.columns || []).filter((c) => !c.system);
+  if (customCols.length) {
+    metaFields += `<div class="field-row">${customCols.map((c) =>
+      `<label class="field"><span>${esc(c.label)}</span>
+        <input data-role="nt-custom" data-column-id="${esc(c.id)}" type="text" maxlength="100"
+          value="${esc(m.custom_columns?.[c.id] ?? "")}"></label>`).join("")}</div>`;
   }
   document.title = (n?.title || defaultTitle || cfg.label) + " · KDJ Lighthouse";
   el.innerHTML = `
@@ -778,6 +937,16 @@ async function renderNoteDetail(kind, el, st, token) {
       meta.preacher = $('[data-role="nt-preacher"]', el).value || null;
       meta.category = $('[data-role="nt-category"]', el).value || null;
       meta.passage = $('[data-role="nt-passage"]', el).value.split(",").map((s) => s.trim()).filter(Boolean);
+    }
+    const customInputs = $$('[data-role="nt-custom"]', el);
+    if (customInputs.length) {
+      meta.custom_columns = { ...(meta.custom_columns || {}) };
+      for (const input of customInputs) {
+        const t = input.value.trim();
+        if (t) meta.custom_columns[input.dataset.columnId] =
+          /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t;
+        else delete meta.custom_columns[input.dataset.columnId];
+      }
     }
     return {
       kind,
@@ -1029,6 +1198,7 @@ export async function renderNotes(kind) {
     worklog: ["업무", "업무 기록과 일일 업무일지"],
     briefing: ["보고", "아침 브리핑 기록"],
     mail: ["메일", "메일 정리 기록"],
+    admindoc: ["문서", "주간 컨디션·인프라·성능 실측 기록"],
   };
   const withChips = kind === "sermon"; // 프로젝트·업무·메일 라디오 칩 제거 (2026-12-23)
   const toolbarSkel = (label, cls) => `<label class="note-filter-select ${cls}"><span class="note-filter-label">${label}</span>
@@ -1038,7 +1208,7 @@ export async function renderNotes(kind) {
       <div class="card note-list-card">${Array.from({ length: 10 }, () =>
         '<div class="skel skel-note-row"></div>').join("")}</div>`;
   el.innerHTML = `
-    ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
+    ${kind === "admindoc" ? "" : pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
     <div class="note-pinned-list" data-role="note-pinned">${pinnedSkeletonHtml(kind,
       st.pinnedNotes ? st.pinnedNotes.length : cachedPinnedCount(kind))}</div>
     <div class="filters note-list-controls">
@@ -1048,6 +1218,7 @@ export async function renderNotes(kind) {
         ${kind === "sermon" ? toolbarSkel("설교자", "note-preacher-select") : ""}
         ${["sermon", "qt"].includes(kind) ? toolbarSkel("본문", "note-passage-select") : ""}
       </div>
+      <button class="btn note-col-add-btn" data-role="note-col-add">+ 컬럼</button>
       <button class="btn btn-primary note-add-btn" data-role="note-add">${cfg.addLabel}</button>
     </div>
     <div data-role="note-chips">${withChips
@@ -1057,6 +1228,8 @@ export async function renderNotes(kind) {
   $$("[data-kind-switch]", el).forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.kindSwitch !== kind) goToTabView(NOTE_CONFIG[b.dataset.kindSwitch].view);
   }));
+  $('[data-role="note-col-add"]', el).addEventListener("click", () =>
+    openAddColumnDialog(kind, el, st));
   $('[data-role="note-add"]', el).addEventListener("click", () => {
     st.mode = "edit";
     st.selectedId = null;
@@ -1121,6 +1294,17 @@ export async function renderNotes(kind) {
 export async function openNoteById(id) {
   const n = await api(`/api/notes/${id}`);
   const kind = n.kind;
+  if (kind === "admindoc") {
+    const st = noteState(kind);
+    st.selectedId = id;
+    st.mode = "read";
+    st.enteredViaPush = true;
+    st.current = n;
+    st.currentFresh = true;
+    navigateTo("/admin?tab=docs");
+    await showView("admin");
+    return;
+  }
   const st = noteState(kind);
   st.selectedId = id;
   st.mode = "read";
@@ -1238,3 +1422,4 @@ export const renderProject = () => renderNotes("project");
 export const renderWorklog = () => renderNotes("worklog");
 export const renderBriefing = () => renderNotes("briefing");
 export const renderMail = () => renderNotes("mail");
+export const renderAdminDoc = () => renderNotes("admindoc");

@@ -46,7 +46,7 @@ const adminBarOpts = (unit = "건") => ({
 
 const KIND_LABELS = {
   qt: "매일묵상", sermon: "설교노트", resume: "이력서", project: "프로젝트",
-  worklog: "업무", briefing: "보고", mail: "메일",
+  worklog: "업무", briefing: "보고", mail: "메일", admindoc: "문서",
 };
 
 
@@ -280,8 +280,8 @@ function computeInfraStatuses(d, ping, pingMs, hasFont) {
     const sk = (d.skills || []).find((x) => x.id === id);
     if (!sk) return { state: "unknown", label: "실행 기록 없음" };
     return sk.status === "ok" ? { state: "ok", label: `${id} 최근 기록 ${sk.evidence_at || "-"}` }
-      : sk.status === "late" ? { state: "bad", label: `${id} 지연 · 기준 ${sk.expected_at || "-"}` }
-      : sk.status === "due" ? { state: "warn", label: `${id} 실행 대기 · 기준 ${sk.expected_at || "-"}` }
+      : sk.status === "late" ? { state: "bad", label: `${id} 지연 · 예정 ${sk.expected_at || "-"}` }
+      : sk.status === "due" ? { state: "warn", label: `${id} 실행 대기 · 예정 ${sk.expected_at || "-"}` }
       : { state: "unknown", label: `${id} 확인 불가` };
   };
   const skillList = d.skills || [];
@@ -430,6 +430,7 @@ const ADMIN_TABS = [
   { id: "security", label: "보안" },
   { id: "history", label: "변경" },
   { id: "skill", label: "스킬" },
+  { id: "docs", label: "문서" },
 ];
 const adminTabFromUrl = () => {
   const t = new URLSearchParams(location.search).get("tab");
@@ -437,20 +438,6 @@ const adminTabFromUrl = () => {
   if (t === "registry") return "skill";
   return ADMIN_TABS.some((x) => x.id === t) ? t : "status";
 };
-
-let loadedAdminTabs = new Set();
-function ensureAdminTabData(id) {
-  if (loadedAdminTabs.has(id)) return;
-  loadedAdminTabs.add(id);
-  if (id === "data") loadStorage();
-  else if (id === "security") { loadPasskeys(); loadShortcut(); }
-  else if (id === "history") loadHistory(false);
-  else if (id === "skill") loadRegistry();
-}
-function refreshHistoryIfLoaded() {
-  if (loadedAdminTabs.has("history")) loadHistory(false);
-  else loadedAdminTabs.delete("history");
-}
 
 function bindAdminTabs(el) {
   const wrap = $(".admin-tabs-wrap", el);
@@ -480,7 +467,6 @@ function bindAdminTabs(el) {
       // 같은 화면 가드에 걸려 옛 ?tab=가 URL에 남아, 새로고침하면
       // 화면과 다른 탭(예: 데이터)이 다시 열렸다.
       navigateTo(`/admin?tab=${id}`);
-      ensureAdminTabData(id);
       window.scrollTo({ top: 0 });
       fade();
     }));
@@ -657,6 +643,7 @@ function bindHistory() {
   bindSearchInput(q, (v) => { histState.q = v; loadHistory(); });
   from.addEventListener("change", () => { histState.from = from.value; loadHistory(); });
   to.addEventListener("change", () => { histState.to = to.value; loadHistory(); });
+  loadHistory(false);
 }
 
 
@@ -762,12 +749,12 @@ function openRegistryEditor(item) {
       if (isNew) await apiWrite("/api/registry", "POST", body);
       else await apiWrite(`/api/registry/${item.id}`, "PUT", body);
       loadRegistry();
-      refreshHistoryIfLoaded();
+      loadHistory(false);
     },
     onDelete: isNew ? null : async () => {
       await apiWrite(`/api/registry/${item.id}`, "DELETE");
       loadRegistry();
-      refreshHistoryIfLoaded();
+      loadHistory(false);
     },
     deleteLabel: item ? `${item.menu} · ${item.name}` : null,
   });
@@ -775,6 +762,7 @@ function openRegistryEditor(item) {
 
 function bindRegistry() {
   $("#reg-add")?.addEventListener("click", () => openRegistryEditor(null));
+  loadRegistry();
 }
 
 // ---------- 백업 · 세션 보안 ----------
@@ -818,7 +806,7 @@ async function loadPasskeys() {
       try {
         await apiWrite(`/api/admin/passkeys/${btn.dataset.passkeyDel}`, "DELETE");
         await loadPasskeys();
-        refreshHistoryIfLoaded();
+        loadHistory(false);
       } catch (err) {
         showAlert(friendlyErrorMessage(err));
       }
@@ -827,6 +815,7 @@ async function loadPasskeys() {
 }
 
 function bindSecurity() {
+  loadPasskeys();
   $("#backup-download")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
@@ -955,7 +944,7 @@ async function loadShortcut() {
           }
         });
       }
-      refreshHistoryIfLoaded();
+      loadHistory(false);
     } catch (err) {
       showAlert(friendlyErrorMessage(err));
     } finally {
@@ -969,19 +958,21 @@ async function loadShortcut() {
     try {
       await apiWrite("/api/admin/shortcut-token", "DELETE");
       await loadShortcut();
-      refreshHistoryIfLoaded();
+      loadHistory(false);
     } catch (err) {
       showAlert(friendlyErrorMessage(err));
     }
   });
 }
 
-function bindShortcut() {}
+function bindShortcut() {
+  loadShortcut();
+}
 
 // ---------- DB 용량 관리 ----------
 const NOTE_KIND_ROUTE = {
   qt: "/qt", sermon: "/sermon", resume: "/resume", project: "/projects",
-  worklog: "/worklog", briefing: "/briefing", mail: "/mail",
+  worklog: "/worklog", briefing: "/briefing", mail: "/mail", admindoc: "/admin?tab=docs",
 };
 let storageData = null;
 const FILES_SHOWN = 2; // 파일 큰 순 목록은 기본 2개만, 펼치기로 전체
@@ -1097,7 +1088,7 @@ function confirmPruneHistory() {
       const r = await apiWrite("/api/admin/history/prune", "POST", {});
       showAlert(`${num(r.deleted, 0)}건을 정리했습니다.`);
       await loadStorage();
-      refreshHistoryIfLoaded();
+      loadHistory(false);
     },
   });
 }
@@ -1117,12 +1108,14 @@ function confirmDeleteFile(file) {
     onSave: async () => {
       await apiWrite(`/api/admin/files/${file.id}`, "DELETE");
       await loadStorage();
-      refreshHistoryIfLoaded();
+      loadHistory(false);
     },
   });
 }
 
-function bindStorage() {}
+function bindStorage() {
+  loadStorage();
+}
 
 export async function renderAdmin() {
   const el = $("#view-admin");
@@ -1416,21 +1409,11 @@ export async function renderAdmin() {
     : st === "late" ? '<span class="badge tag-red">지연</span>'
     : st === "due" ? '<span class="badge tag-yellow">실행 대기</span>'
     : '<span class="badge tag-gray">확인 불가</span>';
-  const skillTimeText = (sk) => {
-    const parts = [sk.evidence_at ? "최근 기록 " + esc(sk.evidence_at) : "기록 없음"];
-    if ((sk.status === "late" || sk.status === "due") && sk.expected_at) {
-      parts.push("기준 " + esc(sk.expected_at));
-    }
-    if (sk.next_expected_at) {
-      parts.push("다음 예정 " + esc(sk.next_expected_at));
-    }
-    return parts.join(" · ");
-  };
   const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(wb)은 기록이 없어 확인 불가", `
     <div class="legend" style="gap:12px">
       ${(d.skills || []).map((sk) => `
         <div class="legend-row skill-row"><span class="name">${esc(sk.name)} <span class="muted">${esc(sk.schedule)}</span></span>
-          <span class="amt">${skillTimeText(sk)}</span>
+          <span class="amt">${sk.evidence_at ? "최근 기록 " + esc(sk.evidence_at) : "기록 없음"}${sk.expected_at ? " · 예정 " + esc(sk.expected_at) : ""}</span>
           ${skillBadge(sk.status)}</div>`).join("") || '<p class="empty">스킬 정보가 없습니다</p>'}
     </div>`);
 
@@ -1559,6 +1542,16 @@ export async function renderAdmin() {
     ${panel("skill", `
     <div>${skillsHtml}</div>
     <div class="stack">${registryCardHtml()}</div>
+    `)}
+    ${panel("docs", `
+    <div class="admin-docs-head">
+      <div>
+        <h3 class="card-title">주간 점검 문서</h3>
+        <p class="card-desc">매주 전체 컨디션·인프라 구성도 상태·성능 실측을 하나의 문서로 쌓습니다. 성능 컬럼은 이전 기록 대비 개선치이며, 음수면 악화입니다.</p>
+      </div>
+      <button type="button" class="btn" data-role="weekly-doc-refresh">이번 주 문서 갱신</button>
+    </div>
+    <section id="view-admindoc" aria-label="주간 점검 문서 목록"></section>
     `)}`;
   const paintReqChart = () => {
     const box = $("#req-chart", el);
@@ -1597,12 +1590,38 @@ export async function renderAdmin() {
     ]);
     return computeInfraStatuses(d2, ping2, Math.round(performance.now() - t1), fontRes.length > 0);
   });
-  loadedAdminTabs = new Set();
   bindTips(el);
   bindStorage();
   bindRegistry();
+  // 주간 문서: 관리 화면을 열 때 이번 주 문서가 없으면 자동 생성(멱등).
+  // 문서 탭이면 공통 노트 폼으로 목록을 렌더한다.
+  const weeklyEnsure = apiWrite("/api/admin/weekly-doc", "POST", {}, { silent: true })
+    .catch(() => null);
+  const renderDocs = async () => {
+    await weeklyEnsure;
+    const { renderAdminDoc } = await import("./notes.js");
+    if (el.isConnected && $("#view-admindoc", el)) await renderAdminDoc();
+  };
+  if (tab === "docs") renderDocs();
+  $('[data-role="weekly-doc-refresh"]', el)?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await apiWrite("/api/admin/weekly-doc", "POST", { force: true }, { silent: true });
+      const { renderAdminDoc, noteState } = await import("./notes.js");
+      const st = noteState("admindoc");
+      st.mode = "list"; st.selectedId = null; st.list = null; st.results = null;
+      await renderAdminDoc();
+    } catch (err) {
+      showAlert("주간 문서 갱신에 실패했습니다: " + friendlyErrorMessage(err));
+    } finally { btn.disabled = false; }
+  });
+  // 탭 전환으로 문서 탭에 처음 들어올 때도 목록을 그린다
+  $$(".admin-tabs button", el).forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.adminTab === "docs" && !$("#view-admindoc .note-list-controls", el)
+        && !$("#view-admindoc .note-head", el)) renderDocs();
+  }));
   bindHistory();
   bindSecurity();
   bindShortcut();
-  ensureAdminTabData(tab);
 }

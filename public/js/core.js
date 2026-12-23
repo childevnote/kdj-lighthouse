@@ -50,13 +50,13 @@ export const TITLES = {
   home: "홈", stocks: "주식", assets: "자산", calendar: "일정", expenses: "지출",
   tx: "거래내역", reports: "리포트", qt: "묵상", sermon: "묵상",
   resume: "CV", project: "CV", worklog: "업무",
-  briefing: "보고", mail: "메일", admin: "관리", workout: "운동",
+  briefing: "보고", mail: "메일", admin: "관리", workout: "운동", admindoc: "문서",
 };
 export const ROUTES = {
   home: "/", stocks: "/stocks", assets: "/assets", calendar: "/schedule", expenses: "/expenses",
   tx: "/transactions", reports: "/reports", qt: "/qt", sermon: "/sermon",
   resume: "/resume", project: "/projects", worklog: "/worklog",
-  briefing: "/briefing", mail: "/mail", admin: "/admin", workout: "/workout",
+  briefing: "/briefing", mail: "/mail", admin: "/admin", workout: "/workout", admindoc: "/admin?tab=docs",
 };
 export const PATH_TO_VIEW = Object.fromEntries(Object.entries(ROUTES).map(([v, p]) => [p, v]));
 export const NOTE_VIEW_KIND = {
@@ -258,43 +258,8 @@ export function loadExpenses() {
     .then((d) => d.expenses)
     .catch((e) => { cache.expenses = null; throw e; }));
 }
-const expenseMonthCache = new Map();
-let expenseSummaryCache = null;
-export function loadExpensesMonth(month, { includeSummary = false } = {}) {
-  const key = /^\d{4}-(0[1-9]|1[0-2])$/.test(month || "") ? month : todayIso().slice(0, 7);
-  if (!includeSummary && expenseMonthCache.has(key)) {
-    return expenseMonthCache.get(key);
-  }
-  if (includeSummary && expenseMonthCache.has(key) && expenseSummaryCache) {
-    return Promise.all([expenseMonthCache.get(key), expenseSummaryCache]).then(([rows, months]) => ({
-      expenses: rows, month: key, months,
-    }));
-  }
-  const qs = `month=${encodeURIComponent(key)}${includeSummary ? "&include_summary=1" : ""}`;
-  const req = api("/api/expenses?" + qs).then((d) => {
-    const resolved = d.month || key;
-    const rowsP = Promise.resolve(d.expenses || []);
-    expenseMonthCache.set(resolved, rowsP);
-    if (resolved !== key && !includeSummary) expenseMonthCache.set(key, rowsP);
-    if (includeSummary && Array.isArray(d.months)) {
-      expenseSummaryCache = Promise.resolve(d.months);
-    }
-    return d;
-  }).catch((e) => {
-    if (!includeSummary) expenseMonthCache.delete(key);
-    throw e;
-  });
-  if (!includeSummary) {
-    const arrP = req.then((d) => d.expenses || []);
-    expenseMonthCache.set(key, arrP);
-    return arrP;
-  }
-  return req;
-}
 export function invalidateExpenses() {
   cache.expenses = null;
-  expenseMonthCache.clear();
-  expenseSummaryCache = null;
 }
 export function loadSettings() {
   return (cache.settings ??= api("/api/settings")

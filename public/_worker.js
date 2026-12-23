@@ -109,7 +109,7 @@ function isValidDateTimeStr(v) {
 }
 const EVENT_PRIORITIES = new Set(["중요도1", "중요도2", "기록"]);
 const EVENT_FOCUSES = new Set(["집중", "여유"]);
-const NOTE_KINDS = new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail"]);
+const NOTE_KINDS = new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail", "admindoc"]);
 const SETTING_KEY_RE = /^[a-z0-9_.-]{1,64}$/i;
 
 const enc = new TextEncoder();
@@ -5025,40 +5025,6 @@ async function handleExpenses(request, db, url, segs, actor) {
   await ensureVersionColumns(db);
   await ensureExpenseSource(db);
   if (request.method === "GET" && segs.length === 1) {
-    const idParam = url.searchParams.get("id");
-    if (idParam != null && idParam !== "") {
-      const id = parsePositiveInt(idParam);
-      if (!id) return json({ error: "bad id" }, 400);
-      const row = await fetchRowById(db, "expenses", id);
-      return json({ expenses: row ? [row] : [], total: row ? 1 : 0 });
-    }
-    const monthParam = (url.searchParams.get("month") || "").trim();
-    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(monthParam)) {
-      const wantSummary = url.searchParams.get("include_summary") === "1";
-      const summaryRows = wantSummary
-        ? (await db.prepare(
-            `SELECT substr(paid_at, 1, 7) AS m,
-                    COUNT(*) AS c,
-                    COALESCE(SUM(COALESCE(actual, amount, 0) - COALESCE(card_discount, 0) - COALESCE(prime, 0)), 0) AS net
-             FROM expenses
-             WHERE user_id = ? AND paid_at IS NOT NULL AND length(paid_at) >= 7
-             GROUP BY m ORDER BY m`
-          ).bind(USER_ID).all()).results
-        : null;
-      let resolvedMonth = monthParam;
-      if (wantSummary && summaryRows.length && !summaryRows.some((x) => x.m === monthParam)) {
-        resolvedMonth = summaryRows[summaryRows.length - 1].m;
-      }
-      const rows = (await db.prepare(
-        "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 7) = ? ORDER BY paid_at, id"
-      ).bind(USER_ID, resolvedMonth).all()).results;
-      return json({
-        expenses: rows,
-        total: rows.length,
-        month: resolvedMonth,
-        ...(wantSummary ? { months: summaryRows } : {}),
-      });
-    }
     const pg = pageParams(url, 5000, 5000);
     const [rows, countRes] = await Promise.all([
       db.prepare("SELECT * FROM expenses WHERE user_id = ? ORDER BY paid_at, id LIMIT ? OFFSET ?")
@@ -5253,8 +5219,128 @@ async function handleExpenses(request, db, url, segs, actor) {
 
 // ---- Notes & Search ----
 
+// ---- 노트 사용자 컬럼 ----
+// 목록마다 컬럼을 추가할 수 있고, 추가 시점에 정렬(sort)/필터(filter) 중
+// 하나를 정하면 이후에는 바꿀 수 없다. 정의는 settings.note_columns
+// ({ kind: [{id,label,mode}] }), 값은 각 노트 meta.custom_columns[id]에 둔다.
+// 관리 문서(admindoc)는 성능 개선치 시스템 컬럼을 항상 앞에 둔다.
+const NOTE_COLUMN_MODES = new Set(["sort", "filter"]);
+const NOTE_COLUMN_MAX = 8;
+const ADMIN_DOC_PERF_COLUMNS = [
+  { id: "perf_ttfb", label: "TTFB 개선", mode: "sort", system: true, metaPath: "perf_improvement.ttfb_ms", format: "pct" },
+  { id: "perf_api", label: "API 개선", mode: "sort", system: true, metaPath: "perf_improvement.api_ms", format: "pct" },
+  { id: "perf_db", label: "DB 개선", mode: "sort", system: true, metaPath: "perf_improvement.db_ms", format: "pct" },
+  { id: "perf_stats", label: "통계 개선", mode: "sort", system: true, metaPath: "perf_improvement.stats_ms", format: "pct" },
+  { id: "perf_font", label: "폰트 개선", mode: "sort", system: true, metaPath: "perf_improvement.font_bytes", format: "pct" },
+  { id: "condition", label: "컨디션", mode: "filter", system: true, metaPath: "condition" },
+];
+async function readNoteColumnsSetting(db) {
+  try {
+    const row = await db.prepare(
+      "SELECT value FROM settings WHERE user_id = ? AND key = 'note_columns'")
+      .bind(USER_ID).first();
+    const v = row?.value ? JSON.parse(row.value) : {};
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+const sanitizeNoteColumns = (list) => (Array.isArray(list) ? list : [])
+  .filter((c) => c && typeof c.id === "string" && /^[a-zA-Z0-9_-]{1,40}$/.test(c.id)
+    && typeof c.label === "string" && c.label.trim() && NOTE_COLUMN_MODES.has(c.mode))
+  .slice(0, NOTE_COLUMN_MAX)
+  .map((c) => ({ id: c.id, label: c.label.trim().slice(0, 20), mode: c.mode }));
+async function noteColumnsFor(db, kind) {
+  const all = await readNoteColumnsSetting(db);
+  const custom = sanitizeNoteColumns(all[kind]);
+  return kind === "admindoc" ? [...ADMIN_DOC_PERF_COLUMNS, ...custom] : custom;
+}
+// 컬럼 값 SQL 식: 시스템 컬럼은 metaPath, 사용자 컬럼은 meta.custom_columns.<id>
+function noteColumnExpr(col) {
+  const path = col.system
+    ? "$." + col.metaPath.split(".").map((x) => `"${x}"`).join(".")
+    : `$.custom_columns."${col.id}"`;
+  return `CASE WHEN json_valid(meta) THEN json_extract(meta, '${path}') END`;
+}
+async function writeNoteColumnsSetting(db, actor, all) {
+  const before = await db.prepare(
+    "SELECT key, value FROM settings WHERE user_id = ? AND key = 'note_columns'")
+    .bind(USER_ID).first();
+  await atomicWrite(db, [{
+    sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'note_columns', ?)
+          ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+    binds: [USER_ID, JSON.stringify(all)],
+  }], [rowChangeDesc(actor, "settings", before,
+    { key: "note_columns", value: JSON.stringify(all) }, null, true)]);
+}
+const parseColumnValue = (v) => {
+  if (v == null) return null;
+  const t = String(v).trim().slice(0, 100);
+  if (!t) return null;
+  // 숫자 문자열은 숫자로 저장해 정렬이 숫자 기준으로 동작하게 한다
+  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t;
+};
+
+
 async function handleNotes(request, db, url, segs, actor) {
   await Promise.all([ensureVersionColumns(db), ensureNotePins(db)]);
+  // 사용자 컬럼 추가/삭제: POST /api/notes/columns, DELETE /api/notes/columns/:kind/:id
+  if (segs[1] === "columns") {
+    if (request.method === "POST" && segs.length === 2) {
+      const b = await parseJsonBody(request);
+      const kind = String(b?.kind || "");
+      const label = String(b?.label || "").trim();
+      const mode = String(b?.mode || "");
+      if (!NOTE_KINDS.has(kind)) return json({ error: "문서 종류(kind)가 올바르지 않습니다." }, 400);
+      if (!label || [...label].length > 20) return json({ error: "컬럼명은 1~20자로 입력해 주세요." }, 400);
+      if (!NOTE_COLUMN_MODES.has(mode)) return json({ error: "컬럼 방식은 정렬 또는 필터 중 하나여야 합니다." }, 400);
+      const all = await readNoteColumnsSetting(db);
+      const list = sanitizeNoteColumns(all[kind]);
+      const systemLabels = kind === "admindoc" ? ADMIN_DOC_PERF_COLUMNS.map((c) => c.label) : [];
+      if (list.some((c) => c.label === label) || systemLabels.includes(label))
+        return json({ error: "같은 이름의 컬럼이 이미 있습니다." }, 400);
+      if (list.length >= NOTE_COLUMN_MAX)
+        return json({ error: `컬럼은 목록당 최대 ${NOTE_COLUMN_MAX}개까지 추가할 수 있습니다.` }, 400);
+      const col = { id: "c_" + Math.random().toString(36).slice(2, 10), label, mode };
+      all[kind] = [...list, col];
+      await writeNoteColumnsSetting(db, actor, all);
+      return json({ ok: true, column: col, columns: await noteColumnsFor(db, kind) });
+    }
+    if (request.method === "DELETE" && segs.length === 4) {
+      const kind = segs[2], id = segs[3];
+      if (!NOTE_KINDS.has(kind)) return json({ error: "문서 종류(kind)가 올바르지 않습니다." }, 400);
+      const all = await readNoteColumnsSetting(db);
+      const list = sanitizeNoteColumns(all[kind]);
+      if (!list.some((c) => c.id === id)) return json({ error: "컬럼을 찾을 수 없습니다." }, 404);
+      all[kind] = list.filter((c) => c.id !== id);
+      await writeNoteColumnsSetting(db, actor, all);
+      return json({ ok: true, columns: await noteColumnsFor(db, kind) });
+    }
+    return json({ error: "not found" }, 404);
+  }
+  // 컬럼 값 인라인 수정: PATCH /api/notes/:id/column { column_id, value }
+  if (request.method === "PATCH" && segs.length === 3 && segs[2] === "column") {
+    const id = parsePositiveInt(segs[1]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const b = await parseJsonBody(request);
+    const before = await fetchRowById(db, "notes", id);
+    if (!before) return json({ error: "not found" }, 404);
+    const cols = await noteColumnsFor(db, before.kind);
+    const col = cols.find((c) => c.id === b?.column_id && !c.system);
+    if (!col) return json({ error: "수정할 수 있는 컬럼이 아닙니다." }, 400);
+    let meta = {};
+    try { meta = before.meta ? JSON.parse(before.meta) : {}; } catch { meta = {}; }
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) meta = {};
+    const custom = { ...(meta.custom_columns && typeof meta.custom_columns === "object"
+      ? meta.custom_columns : {}) };
+    const value = parseColumnValue(b?.value);
+    if (value == null) delete custom[col.id]; else custom[col.id] = value;
+    meta.custom_columns = custom;
+    const after = { ...before, meta: JSON.stringify(meta), version: (before.version ?? 1) + 1 };
+    await atomicWrite(db, [{
+      sql: "UPDATE notes SET meta = ?, version = version + 1 WHERE user_id = ? AND id = ?",
+      binds: [after.meta, USER_ID, id],
+    }], [rowChangeDesc(actor, "notes", before, after, null, true)]);
+    return json({ ok: true, id, column_id: col.id, value, version: after.version });
+  }
   if (request.method === "GET" && segs.length === 1) {
     const kind = url.searchParams.get("kind");
     if (!NOTE_KINDS.has(kind)) return json({ error: "문서 종류(kind)가 필요합니다." }, 400);
@@ -5339,6 +5425,19 @@ async function handleNotes(request, db, url, segs, actor) {
     if (kind === "mail" && Object.hasOwn(MAIL_STATE_KEYS, mailState)) {
       sql += ` AND json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."${MAIL_STATE_KEYS[mailState]}"'), 0) AS REAL) > 0`;
     }
+    // 사용자/시스템 컬럼 필터: cf_<컬럼id>=값 (필터 방식 컬럼만)
+    const noteColumns = await noteColumnsFor(db, kind);
+    for (const col of noteColumns) {
+      if (col.mode !== "filter") continue;
+      const v = (url.searchParams.get("cf_" + col.id) || "").trim();
+      if (!v) continue;
+      if (v === "__none__") {
+        sql += ` AND COALESCE(CAST(${noteColumnExpr(col)} AS TEXT), '') = ''`;
+      } else {
+        sql += ` AND CAST(${noteColumnExpr(col)} AS TEXT) = ?`;
+        binds.push(v);
+      }
+    }
     const countSql = sql.replace(/^SELECT [\s\S]*? FROM notes/, "SELECT COUNT(*) AS c FROM notes");
     const countBinds = nq ? binds.slice(2) : [...binds]; // 스니펫 플레이스홀더 2개 제외
     // 목록 컬럼 정렬 (화이트리스트). 기본은 날짜 내림차순, 검색은 제목 일치 우선.
@@ -5360,7 +5459,12 @@ async function handleNotes(request, db, url, segs, actor) {
     };
     const sortKey = url.searchParams.get("sort");
     const sortDir = url.searchParams.get("dir") === "asc" ? "ASC" : "DESC";
-    if (Object.hasOwn(SORT_EXPR, sortKey)) {
+    const sortCol = typeof sortKey === "string" && sortKey.startsWith("col:")
+      ? noteColumns.find((c) => c.id === sortKey.slice(4) && c.mode === "sort") : null;
+    if (sortCol) {
+      const expr = noteColumnExpr(sortCol);
+      sql += ` ORDER BY (${expr} IS NULL OR ${expr} = ''), ${expr} ${sortDir}, id DESC LIMIT ? OFFSET ?`;
+    } else if (Object.hasOwn(SORT_EXPR, sortKey)) {
       const expr = SORT_EXPR[sortKey];
       sql += ` ORDER BY (${expr} IS NULL OR ${expr} = ''), ${expr} ${sortDir}, id DESC LIMIT ? OFFSET ?`;
     } else if (nq) {
@@ -5440,6 +5544,18 @@ async function handleNotes(request, db, url, segs, actor) {
          WHERE notes.user_id = ? AND kind = 'worklog' AND notes.pinned_at IS NULL
          GROUP BY je.value ORDER BY c DESC, tag`)
         .bind(USER_ID).all().then((r) => r.results);
+    // 필터 방식 컬럼의 값별 건수 (고정 문서 제외)
+    const filterCols = noteColumns.filter((c) => c.mode === "filter");
+    if (filterCols.length) {
+      facetQueries.column_facets = Promise.all(filterCols.map(async (col) => {
+        const expr = noteColumnExpr(col);
+        const rows = (await db.prepare(
+          `SELECT COALESCE(NULLIF(CAST(${expr} AS TEXT), ''), '__none__') AS value, COUNT(*) AS c
+           FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
+           GROUP BY value ORDER BY c DESC, value`).bind(USER_ID, kind).all()).results;
+        return [col.id, rows];
+      })).then((entries) => Object.fromEntries(entries));
+    }
     const facetKeys = Object.keys(facetQueries);
     const [rows, countRes, ...facetVals] = await Promise.all([
       db.prepare(sql).bind(...binds).all().then((r) => r.results),
@@ -5455,6 +5571,8 @@ async function handleNotes(request, db, url, segs, actor) {
       ...(facets.preachers ? { preachers: facets.preachers } : {}),
       ...(facets.passages ? { passages: facets.passages } : {}),
       ...(facets.mail_states ? { mail_states: facets.mail_states } : {}),
+      columns: noteColumns,
+      column_facets: facets.column_facets || {},
       pinned_notes: facets.pinned_notes || [],
       // 구 클라이언트 호환: 첫 고정 문서 하나
       pinned: facets.pinned_notes?.[0] ?? null,
@@ -6033,7 +6151,7 @@ async function handleAssets(request, db, segs, actor) {
 // 전용 API·서버 내부 키는 범용 API로 조회·변경·삭제할 수 없다 (우회 차단).
 const PROTECTED_SETTING_KEYS = new Set([
   "session_version", "assets_seeded", "workout_plan", "weather_places", "news_stocks",
-  "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled",
+  "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled", "note_columns",
 ]);
 const isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
 const numIn = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
@@ -7185,7 +7303,7 @@ async function handleAdminStorage(db) {
     catch { return null; }
   };
 
-  const [dbSize, tableCountsRow, histStat, fileRows, largest] =
+  const [dbSize, tableCountsRow, histStat, fileRows, largest, noteBodies, reportBodies] =
     await Promise.all([
       dbSizeAfter(db),
       fetchTableCounts(db),
@@ -7202,13 +7320,9 @@ async function handleAdminStorage(db) {
                   length(COALESCE(data, '')) AS stored_bytes
            FROM files WHERE user_id = ?
            ORDER BY length(COALESCE(data, '')) DESC, id DESC LIMIT 30`, USER_ID),
+      all("SELECT id, kind, title, body FROM notes WHERE user_id = ?", USER_ID),
+      all("SELECT id, date, kind, body FROM reports WHERE user_id = ?", USER_ID),
     ]);
-  const [noteBodies, reportBodies] = (fileRows && fileRows.length)
-    ? await Promise.all([
-        all("SELECT id, kind, title, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'", USER_ID),
-        all("SELECT id, date, kind, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'", USER_ID),
-      ])
-    : [[], []];
 
   // 테이블별 용량: dbstat(페이지 실측) 우선, 불가하면 텍스트 바이트 합산 추정
   let tables = null;
@@ -7423,6 +7537,10 @@ async function onRequest(context) {
       // 관리 통계는 로그인 세션 전용 (API 토큰 단독 접근 차단)
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
       res = json(await adminStats(env, request));
+    } else if (root === "admin" && segs[1] === "weekly-doc" && request.method === "POST" && segs.length === 2) {
+      // 주간 관리 문서 생성/갱신은 로그인 세션 전용
+      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      res = await handleWeeklyDoc(request, env, db, actor);
     } else if (root === "admin" && segs[1] === "perf-samples" && request.method === "POST" && segs.length === 2) {
       // 성능 실측 적재는 로그인 세션 전용 (API 토큰 단독 접근 차단)
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
@@ -7853,22 +7971,9 @@ function lastExpectedRun(skill, k) {
   }
   return null;
 }
-function nextExpectedRun(skill, k) {
-  for (let ahead = 0; ahead < 14; ahead++) {
-    const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() + ahead, skill.hour, skill.min));
-    if (!skill.days.includes(d.getUTCDay())) continue;
-    if (d.getTime() > k.getTime()) return d;
-  }
-  return null;
-}
-function formatSkillRun(skill, dateObj) {
-  if (!dateObj) return null;
-  return `${dateObj.toISOString().slice(0, 10)} ${String(skill.hour).padStart(2, "0")}:${String(skill.min).padStart(2, "0")}`;
-}
 function skillStatuses(evidence, k) {
   return SKILL_SCHEDULES.map((skill) => {
     const expected = lastExpectedRun(skill, k);
-    const nextExpected = nextExpectedRun(skill, k);
     const expectedDate = expected ? expected.toISOString().slice(0, 10) : null;
     const ev = skill.evidence ? (evidence?.[skill.evidence] || null) : null;
     const evDate = ev ? String(ev).slice(0, 10) : null;
@@ -7879,10 +7984,139 @@ function skillStatuses(evidence, k) {
       else status = "late";
     }
     return { id: skill.id, name: skill.name, schedule: skill.label,
-      expected_at: formatSkillRun(skill, expected),
-      next_expected_at: formatSkillRun(skill, nextExpected),
+      expected_at: expectedDate ? `${expectedDate} ${String(skill.hour).padStart(2,"0")}:${String(skill.min).padStart(2,"0")}` : null,
       evidence_at: evDate, status };
   });
+}
+
+
+// ---- 주간 관리 문서 ----
+// 매주 전체 컨디션·인프라 구성도 상태·성능 실측을 하나의 문서(admindoc)로
+// 쌓는다. 관리 화면을 열 때 이번 주 문서가 없으면 자동 생성하고(멱등),
+// 문서 탭 버튼으로 강제 갱신할 수 있다. 개선치는 이전 기록(직전 주간 문서,
+// 없으면 지난 7일 중앙값) 대비 %이며, 좋아지면 양수·나빠지면 음수다.
+const WEEKLY_PERF_KEYS = [
+  ["ttfb_ms", "TTFB", "ms"], ["api_ms", "API 왕복", "ms"],
+  ["db_ms", "DB 응답", "ms"], ["stats_ms", "통계 집계", "ms"],
+  ["font_bytes", "폰트 전송", "bytes"],
+];
+function weeklyDocMonday() {
+  const k = kstNow();
+  const monday = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(),
+    k.getUTCDate() - ((k.getUTCDay() + 6) % 7)));
+  return monday.toISOString().slice(0, 10);
+}
+const fmtWeeklyVal = (v, unit) => v == null ? "측정 없음"
+  : unit === "bytes" ? `${(v / 1024).toFixed(1)}KB` : `${Math.round(v)}ms`;
+const fmtWeeklyPct = (v) => v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+async function handleWeeklyDoc(request, env, db, actor) {
+  const body = await parseJsonBody(request).catch(() => ({}));
+  const force = body?.force === true;
+  const monday = weeklyDocMonday();
+  await Promise.all([ensureVersionColumns(db), ensureNotePins(db), ensurePerfSamples(db)]);
+  const existing = await db.prepare(
+    `SELECT * FROM notes WHERE user_id = ? AND kind = 'admindoc'
+       AND json_valid(meta) AND json_extract(meta, '$.week_key') = ?
+     ORDER BY id DESC LIMIT 1`).bind(USER_ID, monday).first();
+  if (existing && !force) return json({ ok: true, created: false, id: existing.id, week_key: monday });
+
+  const stats = await adminStats(env, request);
+  const today = kstToday();
+  const since14 = new Date(Date.parse(today) - 13 * 86400000).toISOString().slice(0, 10);
+  const samples = (await db.prepare(
+    `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
+     WHERE user_id = ? AND day >= ? ORDER BY day, id`).bind(USER_ID, since14).all()).results;
+  const medianWindow = (fromAgo, toAgo, key) => perfMedian(samples.filter((r) => {
+    const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 86400000);
+    return ago >= fromAgo && ago <= toAgo;
+  }).map((r) => r[key]));
+  const perfValues = {}, perfPrev7 = {};
+  for (const [key] of WEEKLY_PERF_KEYS) {
+    perfValues[key] = medianWindow(0, 6, key);
+    perfPrev7[key] = medianWindow(7, 13, key);
+  }
+  // 이전 기록: 직전 주간 문서의 실측값이 있으면 그 값, 없으면 지난 7일 중앙값
+  const prevDoc = await db.prepare(
+    `SELECT meta FROM notes WHERE user_id = ? AND kind = 'admindoc'
+       AND json_valid(meta) AND COALESCE(json_extract(meta, '$.week_key'), '') < ?
+     ORDER BY json_extract(meta, '$.week_key') DESC, id DESC LIMIT 1`)
+    .bind(USER_ID, monday).first();
+  let prevValues = perfPrev7;
+  try {
+    const pm = prevDoc?.meta ? JSON.parse(prevDoc.meta) : null;
+    if (pm?.perf_values && typeof pm.perf_values === "object")
+      prevValues = { ...perfPrev7, ...pm.perf_values };
+  } catch { /* 이전 문서 메타가 깨졌으면 지난 7일 기준 */ }
+  const improvement = {};
+  for (const [key] of WEEKLY_PERF_KEYS) {
+    const cur = perfValues[key], prev = prevValues[key];
+    improvement[key] = cur != null && prev ? Math.round(((prev - cur) / prev) * 1000) / 10 : null;
+  }
+
+  const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
+  const skills = stats.skills || [];
+  const lateSkills = skills.filter((x) => x.status === "late");
+  const err24 = hx.errors_24h ?? 0;
+  const condition = !h.db_ok ? "이상"
+    : (lateSkills.length || err24 > 0) ? "주의" : "정상";
+  const quotaPct = (used, limit) => limit ? Math.round(((used || 0) / limit) * 1000) / 10 : null;
+  const lim = q.limits || {};
+  const skillLabel = { ok: "정상", due: "실행 대기", late: "지연", unknown: "확인 불가" };
+  const perfRows = WEEKLY_PERF_KEYS.map(([key, label, unit]) =>
+    `| ${label} | ${fmtWeeklyVal(perfValues[key], unit)} | ${fmtWeeklyVal(prevValues[key], unit)} | ${fmtWeeklyPct(improvement[key])} |`).join("\n");
+  const bodyMd = [
+    `## 전체 컨디션: ${condition}`,
+    "",
+    `- 데이터베이스(D1): ${h.db_ok ? "정상" : "이상"} · 응답 ${h.db_ms ?? "-"}ms`,
+    `- 최근 24시간 에러: ${err24}건 · 최근 7일 요청 ${stats.requests?.d7 ?? "-"}건`,
+    `- DB 저장공간: ${q.d1_storage_bytes != null ? (q.d1_storage_bytes / 1048576).toFixed(1) + "MB" : "확인 불가"} / 500MB`,
+    `- Pages 빌드(이번 달): ${q.pages_builds_used ?? "확인 불가"} / ${lim.pages_builds_month ?? 500}회`,
+    "",
+    "## 인프라 구성도 상태",
+    "",
+    `- Cloudflare Pages·Worker: 요청 카운팅 오늘 ${stats.requests?.today ?? "-"}건`,
+    `- D1: Workers 요청 오늘(UTC) ${q.workers_requests_today_utc ?? "-"}건 (${quotaPct(q.workers_requests_today_utc, lim.workers_requests_day) ?? "-"}%) · 행 읽기 ${q.d1_rows_read_today_utc ?? "-"} · 행 쓰기 ${q.d1_rows_written_today_utc ?? "-"}`,
+    `- 뉴스 크론: 수집 ${hx.news?.count ?? "-"}건 · 최근 수집 ${hx.news?.fresh ?? "기록 없음"}`,
+    `- 단축어: 토큰 ${hx.shortcut?.tokens ?? "-"}개 · 최근 사용 ${hx.shortcut?.fresh ?? "기록 없음"}`,
+    ...skills.map((x) => `- 스킬 ${x.name} (${x.schedule}): ${skillLabel[x.status] || x.status}${x.evidence_at ? ` · 근거 ${x.evidence_at}` : ""}`),
+    "",
+    "## 성능 실측 (최근 7일 중앙값 vs 이전 기록)",
+    "",
+    "| 항목 | 이번 기록 | 이전 기록 | 개선치 |",
+    "|---|---|---|---|",
+    perfRows,
+    "",
+    `표본: 최근 14일 ${samples.length}건 (관리 화면을 열 때마다 적재, 하루 최대 20건). 개선치는 양수면 개선, 음수면 악화입니다.`,
+  ].join("\n");
+  const meta = {
+    week_key: monday, condition,
+    perf_values: perfValues, perf_prev_values: prevValues,
+    perf_improvement: improvement, generated_at: new Date().toISOString(),
+  };
+  const title = `${monday} 주간 점검`;
+  if (existing) {
+    let oldMeta = {};
+    try { oldMeta = existing.meta ? JSON.parse(existing.meta) : {}; } catch { oldMeta = {}; }
+    const after = { ...existing, title, date: monday,
+      meta: JSON.stringify({ ...oldMeta, ...meta }), body: bodyMd,
+      version: (existing.version ?? 1) + 1 };
+    await atomicWrite(db, [{
+      sql: `UPDATE notes SET title = ?, date = ?, meta = ?, body = ?,
+              version = version + 1, updated_at = datetime('now')
+            WHERE user_id = ? AND id = ?`,
+      binds: [title, monday, after.meta, bodyMd, USER_ID, existing.id],
+    }], [rowChangeDesc(actor, "notes", existing, after, null, true)]);
+    return json({ ok: true, created: false, updated: true, id: existing.id, week_key: monday, condition });
+  }
+  const rowId = await nextRowId(db, "notes");
+  const created = { id: rowId, user_id: USER_ID, kind: "admindoc", title, date: monday,
+    meta: JSON.stringify(meta), body: bodyMd, notion_url: null, pinned_at: null, version: 1 };
+  await atomicWrite(db, [{
+    sql: `INSERT INTO notes (id, user_id, kind, title, date, meta, body, notion_url, pinned_at)
+          VALUES (?, ?, 'admindoc', ?, ?, ?, ?, NULL, NULL)`,
+    binds: [rowId, USER_ID, title, monday, created.meta, bodyMd],
+  }], [rowChangeDesc(actor, "notes", null, created)]);
+  return json({ ok: true, created: true, id: rowId, week_key: monday, condition });
 }
 
 async function adminStats(env, request) {
