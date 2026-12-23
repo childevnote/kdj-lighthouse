@@ -2224,7 +2224,7 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .note-list-card { padding-top: 8px; padding-bottom: 8px; }
 .note-list-head, .note-item {
   display: grid; align-items: center; column-gap: 14px;
-  grid-template-columns: 76px minmax(0, 1fr) 96px 96px 84px;
+  grid-template-columns: 76px minmax(0, 1fr) 96px 96px 96px 84px;
 }
 .note-list-head {
   padding: 8px 6px; border-bottom: 1px solid var(--border);
@@ -2244,6 +2244,37 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .note-sort-btn.active { color: var(--foreground); }
 .note-table th .note-sort-btn { font-size: 12.5px; }
 .note-table th.note-table-len { text-align: right; }
+/* 노트 필터 툴바: 연월·날짜유무·설교자·본문 선택 + 정렬 선택 (모바일 헤더 숨김 대체) */
+.note-filter-toolbar {
+  display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center;
+  margin-bottom: var(--sp-3);
+}
+.note-filter-select { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.note-filter-select > span {
+  font-size: 12.5px; font-weight: 700; color: var(--muted-foreground); white-space: nowrap;
+}
+.note-filter-select .csel-btn { height: 36px; min-height: 36px; font-size: 13px; max-width: 220px; }
+.note-filter-select .csel:has(> select.active) .csel-btn {
+  border-color: var(--foreground); background: var(--accent); font-weight: 700;
+}
+.note-filter-toolbar + .list-count { margin-top: 0; }
+/* 전역 검색 종류 칩 */
+.sr-kind-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 6px 8px; }
+.search-results .sr-kind-chip {
+  width: auto; min-height: 32px; padding: 0 10px; border: 1px solid var(--input);
+  border-radius: 999px; font-size: 12.5px; font-weight: 650; gap: 5px;
+}
+.search-results .sr-kind-chip span { font-size: 11.5px; opacity: .65; font-variant-numeric: tabular-nums; }
+.search-results .sr-kind-chip.active {
+  background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
+}
+@media (max-width: 768px) {
+  .note-filter-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .note-filter-select { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .note-filter-select .csel { width: 100%; min-width: 0; }
+  .note-filter-select .csel-btn { height: 42px; min-height: 42px; font-size: 16px; max-width: none; width: 100%; }
+  .search-results .sr-kind-chip { min-height: 40px; }
+}
 
 /* ---------- 공통 다이얼로그 ---------- */
 .dialog-modal { width: min(420px, 100%); }
@@ -2257,7 +2288,8 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   /* 노트 목록: 본문 길이 열 숨김, 날짜 열 축소 */
   .note-list-head, .note-item { grid-template-columns: 56px minmax(0, 1fr) 78px; column-gap: 10px; }
   .note-list-head .note-col-len, .note-item .note-col-len,
-  .note-list-head .col-updated, .note-item .col-updated { display: none; }
+  .note-list-head .col-updated, .note-item .col-updated,
+  .note-list-head .col-created, .note-item .col-created { display: none; }
   .note-col-date { font-size: 12px; }
   .note-item { flex-wrap: initial; }
   .note-item .event-main { flex: initial; }

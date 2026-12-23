@@ -5112,19 +5112,70 @@ async function handleNotes(request, db, url, segs, actor) {
       sql += " AND json_extract(meta, '$.category') = ?";
       binds.push(category);
     }
-    // 업무 일지 종류 필터: meta.종류는 JSON 배열 문자열('["업무","환경"]')
-    const tag = (url.searchParams.get("tag") || "").trim();
-    if (kind === "worklog" && tag) {
-      sql += ` AND EXISTS (SELECT 1 FROM json_each(json_extract(meta, '$.종류')) WHERE value = ?)`;
-      binds.push(tag);
+    // 업무 일지 종류 필터: meta.종류는 JSON 배열 문자열('["업무","환경"]').
+    // tag 반복 파라미터·tags 쉼표 목록으로 다중선택(선택 중 하나라도 있으면 표시).
+    const selectedTags = [...new Set([
+      ...url.searchParams.getAll("tag"),
+      ...(url.searchParams.get("tags") || "").split(","),
+    ].map((v) => v.trim()).filter(Boolean))];
+    if (kind === "worklog" && selectedTags.length) {
+      sql += ` AND EXISTS (SELECT 1 FROM json_each(json_extract(meta, '$.종류'))
+                 WHERE value IN (${selectedTags.map(() => "?").join(",")}))`;
+      binds.push(...selectedTags);
+    }
+    // 공통 연월·날짜 유무 필터 (날짜형 노트가 쌓이는 전 종류)
+    const month = (url.searchParams.get("month") || "").trim();
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      sql += " AND substr(date, 1, 7) = ?";
+      binds.push(month);
+    }
+    const dateState = (url.searchParams.get("date_state") || "").trim();
+    if (dateState === "has") sql += " AND date IS NOT NULL AND date <> ''";
+    else if (dateState === "none") sql += " AND (date IS NULL OR date = '')";
+    // 설교자·본문 필터 (설교 본문은 배열, 묵상 본문은 문자열)
+    const preacher = (url.searchParams.get("preacher") || "").trim();
+    if (kind === "sermon" && preacher === "__none__") {
+      sql += " AND COALESCE(json_extract(meta, '$.preacher'), '') = ''";
+    } else if (kind === "sermon" && preacher) {
+      sql += " AND json_extract(meta, '$.preacher') = ?";
+      binds.push(preacher);
+    }
+    const passage = (url.searchParams.get("passage") || "").trim();
+    if (kind === "sermon" && passage) {
+      sql += ` AND EXISTS (SELECT 1 FROM json_each(
+                 CASE WHEN json_type(meta, '$.passage') = 'array'
+                      THEN json_extract(meta, '$.passage') ELSE '[]' END)
+                 WHERE value = ?)`;
+      binds.push(passage);
+    } else if (kind === "qt" && passage) {
+      sql += " AND json_extract(meta, '$.passage') = ?";
+      binds.push(passage);
+    }
+    // 메일 상태 필터: 건수가 0보다 큰 기록만
+    const MAIL_STATE_KEYS = {
+      review: "검토 필요", new: "신규", read: "읽음 처리", deleted: "삭제 처리",
+    };
+    const mailState = (url.searchParams.get("mail_state") || "").trim();
+    if (kind === "mail" && MAIL_STATE_KEYS[mailState]) {
+      sql += ` AND CAST(COALESCE(json_extract(meta, '$."${MAIL_STATE_KEYS[mailState]}"'), 0) AS REAL) > 0`;
     }
     const countSql = sql.replace(/^SELECT [\s\S]*? FROM notes/, "SELECT COUNT(*) AS c FROM notes");
     const countBinds = nq ? binds.slice(2) : [...binds]; // 스니펫 플레이스홀더 2개 제외
     // 목록 컬럼 정렬 (화이트리스트). 기본은 날짜 내림차순, 검색은 제목 일치 우선.
     const SORT_EXPR = {
-      title: "title", date: "date", created: "created_at", updated: "updated_at",
+      title: "title", date: "date",
+      // 등록날짜 표시는 meta 생성 일시 우선이라 정렬 기준도 표시값과 맞춘다
+      created: 'COALESCE(json_extract(meta, \'$.notion_created\'), json_extract(meta, \'$."생성 일시"\'), created_at)',
+      updated: "updated_at",
       body_len: "length(COALESCE(body, ''))",
-      tag: "COALESCE(json_extract(meta, '$.종류'), '')",
+      tag: "COALESCE(json_extract(json_extract(meta, '$.종류'), '$[0]'), '')",
+      preacher: "COALESCE(json_extract(meta, '$.preacher'), '')",
+      category: "COALESCE(json_extract(meta, '$.category'), '')",
+      passage: "COALESCE(json_extract(meta, '$.passage[0]'), json_extract(meta, '$.passage'), '')",
+      mail_new: 'CAST(COALESCE(json_extract(meta, \'$."신규"\'), 0) AS REAL)',
+      mail_read: 'CAST(COALESCE(json_extract(meta, \'$."읽음 처리"\'), 0) AS REAL)',
+      mail_review: 'CAST(COALESCE(json_extract(meta, \'$."검토 필요"\'), 0) AS REAL)',
+      mail_deleted: 'CAST(COALESCE(json_extract(meta, \'$."삭제 처리"\'), 0) AS REAL)',
     };
     const sortKey = url.searchParams.get("sort");
     const sortDir = url.searchParams.get("dir") === "asc" ? "ASC" : "DESC";
@@ -5138,42 +5189,83 @@ async function handleNotes(request, db, url, segs, actor) {
       sql += " ORDER BY date DESC, id DESC LIMIT ? OFFSET ?";
     }
     binds.push(pg.limit, pg.offset);
-    const queries = [
-      db.prepare(sql).bind(...binds).all().then((r) => r.results),
-      db.prepare(countSql).bind(...countBinds).first(),
-    ];
+    const facetQueries = {
+      months: db.prepare(
+        `SELECT substr(date, 1, 7) AS month, COUNT(*) AS c FROM notes
+         WHERE user_id = ? AND kind = ? AND date IS NOT NULL AND date <> ''
+         GROUP BY month ORDER BY month DESC`)
+        .bind(USER_ID, kind).all().then((r) => r.results),
+      total_all: db.prepare(
+        "SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND kind = ?")
+        .bind(USER_ID, kind).first().then((r) => r?.c ?? 0),
+      date_states: db.prepare(
+        `SELECT SUM(CASE WHEN date IS NOT NULL AND date <> '' THEN 1 ELSE 0 END) AS has_date,
+                SUM(CASE WHEN date IS NULL OR date = '' THEN 1 ELSE 0 END) AS no_date
+         FROM notes WHERE user_id = ? AND kind = ?`)
+        .bind(USER_ID, kind).first(),
+    };
     if (kind === "project")
-      queries.push(db.prepare(
+      facetQueries.groups = db.prepare(
         `SELECT COALESCE(json_extract(meta, '$.root'), '기타') AS root, COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = 'project' GROUP BY root`)
-        .bind(USER_ID).all().then((r) => r.results));
+        .bind(USER_ID).all().then((r) => r.results);
     if (kind === "sermon") {
-      queries.push(db.prepare(
+      facetQueries.tags = db.prepare(
         `SELECT json_extract(meta, '$.category') AS tag, COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = 'sermon'
          GROUP BY tag ORDER BY c DESC, tag`)
-        .bind(USER_ID).all().then((r) => r.results));
-      queries.push(db.prepare(
-        "SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND kind = 'sermon'")
-        .bind(USER_ID).first());
+        .bind(USER_ID).all().then((r) => r.results);
+      facetQueries.preachers = db.prepare(
+        `SELECT COALESCE(NULLIF(json_extract(meta, '$.preacher'), ''), '__none__') AS preacher,
+                COUNT(*) AS c FROM notes
+         WHERE user_id = ? AND kind = 'sermon'
+         GROUP BY preacher ORDER BY c DESC, preacher`)
+        .bind(USER_ID).all().then((r) => r.results);
+      facetQueries.passages = db.prepare(
+        `SELECT je.value AS passage, COUNT(*) AS c
+         FROM notes, json_each(CASE WHEN json_type(meta, '$.passage') = 'array'
+              THEN json_extract(meta, '$.passage') ELSE '[]' END) je
+         WHERE user_id = ? AND kind = 'sermon'
+         GROUP BY je.value ORDER BY c DESC, passage`)
+        .bind(USER_ID).all().then((r) => r.results);
     }
-    if (kind === "worklog") {
-      queries.push(db.prepare(
+    if (kind === "qt")
+      facetQueries.passages = db.prepare(
+        `SELECT json_extract(meta, '$.passage') AS passage, COUNT(*) AS c
+         FROM notes WHERE user_id = ? AND kind = 'qt'
+           AND COALESCE(json_extract(meta, '$.passage'), '') <> ''
+         GROUP BY passage ORDER BY c DESC, passage`)
+        .bind(USER_ID).all().then((r) => r.results);
+    if (kind === "mail")
+      facetQueries.mail_states = db.prepare(
+        `SELECT
+           SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."검토 필요"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS review,
+           SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."신규"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS new,
+           SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."읽음 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS read,
+           SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."삭제 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS deleted
+         FROM notes WHERE user_id = ? AND kind = 'mail'`)
+        .bind(USER_ID).first();
+    if (kind === "worklog")
+      facetQueries.tags = db.prepare(
         `SELECT je.value AS tag, COUNT(*) AS c
          FROM notes, json_each(json_extract(meta, '$.종류')) je
          WHERE user_id = ? AND kind = 'worklog' GROUP BY je.value ORDER BY c DESC, tag`)
-        .bind(USER_ID).all().then((r) => r.results));
-      // 종류 칩 "전체" 숫자: 필터·검색과 무관한 업무 일지 전체 건수
-      queries.push(db.prepare(
-        "SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND kind = 'worklog'")
-        .bind(USER_ID).first());
-    }
-    const [rows, countRes, groups, tagTotal] = await Promise.all(queries);
+        .bind(USER_ID).all().then((r) => r.results);
+    const facetKeys = Object.keys(facetQueries);
+    const [rows, countRes, ...facetVals] = await Promise.all([
+      db.prepare(sql).bind(...binds).all().then((r) => r.results),
+      db.prepare(countSql).bind(...countBinds).first(),
+      ...facetKeys.map((k) => facetQueries[k]),
+    ]);
+    const facets = Object.fromEntries(facetKeys.map((k, i) => [k, facetVals[i]]));
     return json({
       notes: rows, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page,
-      ...(kind === "project" && groups ? { groups } : {}),
-      ...((kind === "worklog" || kind === "sermon") && groups
-        ? { tags: groups, total_all: tagTotal?.c ?? 0 } : {}),
+      months: facets.months, total_all: facets.total_all, date_states: facets.date_states,
+      ...(facets.groups ? { groups: facets.groups } : {}),
+      ...(facets.tags ? { tags: facets.tags } : {}),
+      ...(facets.preachers ? { preachers: facets.preachers } : {}),
+      ...(facets.passages ? { passages: facets.passages } : {}),
+      ...(facets.mail_states ? { mail_states: facets.mail_states } : {}),
     });
   }
   if (request.method === "GET" && segs.length === 2) {
@@ -5257,8 +5349,11 @@ async function handleGlobalSearch(request, db, url) {
   if (!sq) return json({ results: [], total: 0, page: 1, per_page: 30 });
   const pat = likePat(sq);
   const pg = pageParams(url, 30, 100);
+  // 전역 검색 종류 필터: 노트 kind 또는 expense (그 외 값은 전체)
+  const rawKind = (url.searchParams.get("kind") || "").trim();
+  const searchKind = NOTE_KINDS.has(rawKind) || rawKind === "expense" ? rawKind : "";
   await ensureExpenseSource(db); // name_aliases 컬럼 보장 후 별칭 검색
-  const [rows, countRes] = await Promise.all([
+  const [rows, countRes, kindCounts] = await Promise.all([
     db.prepare(
       `SELECT * FROM (
          SELECT id, kind, title, date, meta,
@@ -5267,6 +5362,7 @@ async function handleGlobalSearch(request, db, url) {
                 NULL AS category, NULL AS method, NULL AS name_aliases,
                 (title LIKE ? ESCAPE '\\') AS title_match
          FROM notes WHERE user_id = ?
+           AND (? = '' OR kind = ?)
            AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
                 OR meta LIKE ? ESCAPE '\\')
          UNION ALL
@@ -5276,20 +5372,35 @@ async function handleGlobalSearch(request, db, url) {
                 category, method, name_aliases,
                 (name LIKE ? ESCAPE '\\') AS title_match
          FROM expenses WHERE user_id = ?
+           AND (? = '' OR ? = 'expense')
            AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')
        )
        ORDER BY title_match DESC, date DESC, id DESC
        LIMIT ? OFFSET ?`
-    ).bind(sq, sq, pat, USER_ID, pat, pat, pat,
-      pat, USER_ID, pat, pat, pg.limit, pg.offset).all().then((r) => r.results),
+    ).bind(sq, sq, pat, USER_ID, searchKind, searchKind, pat, pat, pat,
+      pat, USER_ID, searchKind, searchKind, pat, pat, pg.limit, pg.offset).all().then((r) => r.results),
     db.prepare(
       `SELECT
          (SELECT COUNT(*) FROM notes WHERE user_id = ?
+            AND (? = '' OR kind = ?)
             AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
                  OR meta LIKE ? ESCAPE '\\'))
          + (SELECT COUNT(*) FROM expenses WHERE user_id = ?
+              AND (? = '' OR ? = 'expense')
               AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')) AS c`
-    ).bind(USER_ID, pat, pat, pat, USER_ID, pat, pat).first(),
+    ).bind(USER_ID, searchKind, searchKind, pat, pat, pat,
+      USER_ID, searchKind, searchKind, pat, pat).first(),
+    // 종류 칩 건수: 현재 종류 필터와 무관하게 검색어 전체 기준
+    db.prepare(
+      `SELECT kind, COUNT(*) AS c FROM (
+         SELECT kind FROM notes WHERE user_id = ?
+           AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
+                OR meta LIKE ? ESCAPE '\\')
+         UNION ALL
+         SELECT 'expense' AS kind FROM expenses WHERE user_id = ?
+           AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')
+       ) GROUP BY kind ORDER BY c DESC, kind`
+    ).bind(USER_ID, pat, pat, pat, USER_ID, pat, pat).all().then((r) => r.results),
   ]);
   const results = rows.map((r) => {
     const { name_aliases, title_match, ...rest } = r;
@@ -5307,7 +5418,8 @@ async function handleGlobalSearch(request, db, url) {
     ].filter(Boolean);
     return { ...rest, snippet: parts.join(" · ") };
   });
-  return json({ results, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page });
+  return json({ results, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page,
+    kind: searchKind, kind_counts: kindCounts });
 }
 
 // ---- 자산관리 (assets) ----

@@ -799,10 +799,12 @@ export function skeletonHtml(view, opts = {}) {
     case "mail": {
       // 노트 목록 공통: pageHead(+종류 seg) → 검색+추가 필터 → (종류 칩) → 목록 카드/표
       const withSeg = ["qt", "sermon", "resume", "project"].includes(view);
-      const withChips = ["sermon", "project", "worklog"].includes(view);
+      const withChips = ["sermon", "project", "worklog", "mail"].includes(view);
       return `${head(withSeg ? skelSeg(190) : "")}
         ${skelFilters(`${skelSearch()}${skelBtn(110)}`)}
         ${withChips ? skelChips(view === "worklog" ? 8 : 6) : ""}
+        <div class="skel-chips" aria-hidden="true">${[150, 150, 170].map((w) =>
+          `<div class="skel skel-chip" style="width:${w}px;height:36px;border-radius:8px"></div>`).join("")}</div>
         ${view === "worklog" ? "" : skelLine("90px", 13, "margin-bottom:10px")}
         ${view === "worklog" ? skelTableCard(10)
           : skeletonCard(`${skelLine("100%", 15, "margin-bottom:12px")}${

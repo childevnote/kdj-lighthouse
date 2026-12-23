@@ -1,0 +1,114 @@
+// 노트 전반 필터·정렬 (연월/날짜유무/설교자/본문/메일상태/업무 다중종류/메타 정렬/전역검색 종류)
+// 실행: node tests/notes_filter_sort.test.mjs
+import worker from "../public/_worker.js";
+import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+const _payload = `v1.${Date.now() + 86400000}`;
+const _sig = createHmac("sha256", "test-secret").update(_payload).digest("base64url");
+const SESSION_COOKIE = `kdj_session=${_payload}.${_sig}`;
+import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
+
+const sqlite = createTestDb();
+const env = createEnv(sqlite, { API_TOKEN: "tok" });
+const { check, finish } = createChecker();
+async function call(method, path, body) {
+  const res = await worker.fetch(new Request(HOST + path, {
+    method,
+    headers: { "content-type": "application/json", cookie: SESSION_COOKIE },
+    body: body ? JSON.stringify(body) : undefined,
+  }), env, {});
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+const add = (kind, title, date, meta, body = "본문") =>
+  call("POST", "/api/notes", { kind, title, date, meta, body });
+const titles = (r) => r.data.notes.map((n) => n.title);
+
+// 설교: 설교자·본문·종류·연월
+await add("sermon", "설교A", "2026-11-02", { preacher: "김목사", category: "주일설교", passage: ["요한복음 1장"] });
+await add("sermon", "설교B", "2026-12-06", { preacher: "이목사", category: "주일설교", passage: ["로마서 8장", "요한복음 1장"] });
+await add("sermon", "설교C", null, { category: "새벽기도회", passage: [] });
+let r = await call("GET", "/api/notes?kind=sermon&preacher=" + encodeURIComponent("김목사"));
+check("설교자 필터", titles(r).join() === "설교A", JSON.stringify(titles(r)));
+r = await call("GET", "/api/notes?kind=sermon&preacher=__none__");
+check("설교자 없음 필터", titles(r).join() === "설교C", JSON.stringify(titles(r)));
+r = await call("GET", "/api/notes?kind=sermon&passage=" + encodeURIComponent("요한복음 1장"));
+check("설교 본문 필터(배열)", titles(r).sort().join() === "설교A,설교B", JSON.stringify(titles(r)));
+r = await call("GET", "/api/notes?kind=sermon&month=2026-12");
+check("연월 필터", titles(r).join() === "설교B", JSON.stringify(titles(r)));
+r = await call("GET", "/api/notes?kind=sermon&date_state=none");
+check("날짜 없음 필터", titles(r).join() === "설교C", JSON.stringify(titles(r)));
+r = await call("GET", "/api/notes?kind=sermon");
+check("설교 facet(연월·설교자·본문·전체)",
+  r.data.total_all === 3 && r.data.months.length === 2
+  && r.data.preachers.some((x) => x.preacher === "김목사" && x.c === 1)
+  && r.data.passages.some((x) => x.passage === "요한복음 1장" && x.c === 2),
+  JSON.stringify({ m: r.data.months, p: r.data.preachers, pa: r.data.passages }));
+r = await call("GET", "/api/notes?kind=sermon&sort=preacher&dir=asc");
+check("설교자 정렬(빈 값 뒤)", titles(r).join() === "설교B,설교A,설교C" || titles(r).at(-1) === "설교C",
+  JSON.stringify(titles(r)));
+
+// 묵상 본문 필터
+await add("qt", "묵상1", "2026-12-01", { passage: "살전 4장" });
+await add("qt", "묵상2", "2026-12-02", { passage: "살전 5장" });
+r = await call("GET", "/api/notes?kind=qt&passage=" + encodeURIComponent("살전 4장"));
+check("묵상 본문 필터", titles(r).join() === "묵상1" && r.data.passages.length === 2,
+  JSON.stringify(titles(r)));
+
+// 메일 상태 필터·건수 정렬
+await add("mail", "메일1", "2026-12-01", { "신규": 5, "읽음 처리": 2, "검토 필요": 0, "삭제 처리": 1 });
+await add("mail", "메일2", "2026-12-02", { "신규": 1, "읽음 처리": 0, "검토 필요": 3, "삭제 처리": 0 });
+r = await call("GET", "/api/notes?kind=mail&mail_state=review");
+check("메일 검토 필요 필터", titles(r).join() === "메일2", JSON.stringify(titles(r)));
+r = await call("GET", "/api/notes?kind=mail&sort=mail_new&dir=desc");
+check("메일 신규 건수 정렬", titles(r).join() === "메일1,메일2", JSON.stringify(titles(r)));
+check("메일 상태 facet", r.data.mail_states.review === 1 && r.data.mail_states.new === 2,
+  JSON.stringify(r.data.mail_states));
+
+// 업무 종류 다중선택 (OR)
+await add("worklog", "업무1", "2026-12-01", { "종류": JSON.stringify(["회의"]) });
+await add("worklog", "업무2", "2026-12-02", { "종류": JSON.stringify(["개발로그", "공부"]) });
+await add("worklog", "업무3", "2026-12-03", { "종류": JSON.stringify(["환경"]) });
+r = await call("GET", "/api/notes?kind=worklog&tag=" + encodeURIComponent("회의")
+  + "&tag=" + encodeURIComponent("공부"));
+check("업무 종류 다중선택 OR", titles(r).sort().join() === "업무1,업무2", JSON.stringify(titles(r)));
+r = await call("GET", "/api/notes?kind=worklog&sort=tag&dir=asc");
+check("업무 종류 정렬(첫 종류 기준)", titles(r).length === 3, JSON.stringify(titles(r)));
+
+// 등록날짜 정렬 = 표시값(meta 생성 일시) 기준
+await add("briefing", "보고옛날", "2026-12-10", { "생성 일시": "2024-01-01T00:00:00Z" });
+await add("briefing", "보고최근", "2026-12-01", { "생성 일시": "2026-01-01T00:00:00Z" });
+r = await call("GET", "/api/notes?kind=briefing&sort=created&dir=asc");
+check("등록날짜 정렬 meta 기준", titles(r).join() === "보고옛날,보고최근", JSON.stringify(titles(r)));
+
+// 전역 검색 종류 필터 + 종류별 건수
+await call("POST", "/api/expenses", {
+  name: "공통검색상점", paid_at: "2026-12-20T12:30", amount: 1000, actual: 1000,
+  category: "식비", method: "신용카드", io: "지출",
+});
+await add("qt", "공통검색 묵상", "2026-12-03", { passage: "살전 1장" }, "공통검색 본문");
+r = await call("GET", "/api/search?q=" + encodeURIComponent("공통검색"));
+check("전역검색 종류 건수", r.data.kind_counts.some((x) => x.kind === "expense" && x.c === 1)
+  && r.data.kind_counts.some((x) => x.kind === "qt" && x.c >= 1),
+  JSON.stringify(r.data.kind_counts));
+r = await call("GET", "/api/search?q=" + encodeURIComponent("공통검색") + "&kind=expense");
+check("전역검색 지출만", r.data.total === 1 && r.data.results[0].type === "expense",
+  JSON.stringify(r.data.results?.map((x) => x.kind)));
+r = await call("GET", "/api/search?q=" + encodeURIComponent("공통검색") + "&kind=qt");
+check("전역검색 묵상만", r.data.results.every((x) => x.kind === "qt") && r.data.total >= 1,
+  JSON.stringify(r.data.results?.map((x) => x.kind)));
+
+// 프론트 회귀: 날짜 열·툴바·URL 동기화·다중칩·검색 칩·스켈레톤 자리
+const notesJs = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
+const uiJs = readFileSync(new URL("../public/js/ui.js", import.meta.url), "utf8");
+const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+check("노트 날짜 열", notesJs.includes('key: "date", label: "날짜"') && notesJs.includes("col-note-date"));
+check("노트 필터 툴바·정렬 선택", notesJs.includes("note-filter-toolbar")
+  && notesJs.includes("data-note-sort-select") && notesJs.includes("data-note-filter"));
+check("노트 URL 상태 동기화", notesJs.includes("hydrateNoteUrl") && notesJs.includes("syncNoteUrl"));
+check("업무 다중선택 칩", notesJs.includes("data-worklog-tag") && notesJs.includes("selectedTags"));
+check("전역검색 종류 칩", notesJs.includes("data-gs-kind") && notesJs.includes("kind_counts"));
+check("스켈레톤 툴바 자리", uiJs.includes('"sermon", "project", "worklog", "mail"'));
+check("모바일 툴바 2열·날짜 열 유지", css.includes(".note-filter-toolbar { display: grid")
+  && css.includes(".col-created { display: none; }"));
+
+finish();

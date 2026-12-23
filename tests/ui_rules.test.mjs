@@ -307,7 +307,8 @@ const readText = (relPath) => {
 
   // 설교·업무 필터 둘 다 공통 컴포넌트 사용, 옛 디자인 잔재 없음
   check("설교 필터 컴포넌트", notes.includes('name: "sermon-category"'));
-  check("업무 필터 컴포넌트", notes.includes('name: "worklog-tag"'));
+  check("업무 필터 컴포넌트(다중선택 칩)", notes.includes("data-worklog-tag")
+    && notes.includes("selectedTags"));
   check("옛 라디오/탭 잔재 없음", !notes.includes("note-radio") && !notes.includes("proj-tab")
     && !css.includes(".note-radio") && !css.includes(".proj-tab"));
 
