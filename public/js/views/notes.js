@@ -431,7 +431,7 @@ function paintNoteList(kind, el, st) {
     }));
 }
 
-async function fetchNotePage(kind, st) {
+async function fetchNotePage(kind, st, isCurrent = null) {
   const params = new URLSearchParams({ kind, per_page: PAGE_SIZE, page: st.page || 1 });
   if (st.query) params.set("q", st.query);
   if (kind === "project" && st.group !== "전체") params.set("group", st.group);
@@ -442,6 +442,7 @@ async function fetchNotePage(kind, st) {
   if (["sermon", "qt"].includes(kind) && st.passage) params.set("passage", st.passage);
   if (st.sort) { params.set("sort", st.sort); params.set("dir", st.sortDir); }
   const d = await api("/api/notes?" + params);
+  if (isCurrent && !isCurrent()) return d; // stale 응답: 최신 검색 상태를 덮지 않는다
   st.list = d.notes;
   st.total = d.total ?? d.notes.length;
   if (d.groups) st.groups = d.groups;
@@ -1014,6 +1015,10 @@ export async function renderNotes(kind) {
   const withChips = kind === "sermon"; // 프로젝트·업무·메일 라디오 칩 제거 (2026-12-23)
   const toolbarSkel = (label, cls) => `<label class="note-filter-select ${cls}"><span class="note-filter-label">${label}</span>
       <span class="skel skel-input note-filter-skel" aria-hidden="true"></span></label>`;
+  const noteListSkeleton = `
+      ${kind === "worklog" ? "" : '<div class="skel skel-line" style="width:90px;height:13px;margin-bottom:10px"></div>'}
+      <div class="card note-list-card">${Array.from({ length: 10 }, () =>
+        '<div class="skel skel-note-row"></div>').join("")}</div>`;
   el.innerHTML = `
     ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
     <div class="note-pinned-list" data-role="note-pinned">${pinnedSkeletonHtml(kind,
@@ -1030,11 +1035,7 @@ export async function renderNotes(kind) {
     <div data-role="note-chips">${withChips
       ? `<div class="skel-chips" aria-hidden="true">${Array.from({ length: 6 }, (_, i) =>
           `<div class="skel skel-chip" style="width:${[64, 92, 78, 104, 72, 88][i]}px"></div>`).join("")}</div>` : ""}</div>
-    <div data-role="note-list">
-      ${kind === "worklog" ? "" : '<div class="skel skel-line" style="width:90px;height:13px;margin-bottom:10px"></div>'}
-      <div class="card note-list-card">${Array.from({ length: 10 }, () =>
-        '<div class="skel skel-note-row"></div>').join("")}</div>
-    </div>`;
+    <div data-role="note-list">${noteListSkeleton}</div>`;
   $$("[data-kind-switch]", el).forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.kindSwitch !== kind) goToTabView(NOTE_CONFIG[b.dataset.kindSwitch].view);
   }));
@@ -1045,11 +1046,35 @@ export async function renderNotes(kind) {
     st.detailRenderedId = null;
     renderNotes(kind);
   });
+  // 검색 중에는 화면 전체를 다시 그리지 않는다. 입력칸을 교체하면 포커스·커서가
+  // 풀려 백스페이스가 뒤로가기로 먹히므로, 목록 영역만 스켈레톤→결과로 바꾼다.
+  const runNoteSearch = async (q) => {
+    const input = $('[data-role="note-q"]', el);
+    const searchToken = (st.renderSeq = (st.renderSeq || 0) + 1);
+    const isCurrent = () => searchToken === st.renderSeq && input?.isConnected;
+    const box = $('[data-role="note-list"]', el);
+    if (box) box.innerHTML = noteListSkeleton;
+    try {
+      await fetchNotePage(kind, st, isCurrent);
+    } catch {
+      if (!isCurrent()) return;
+      if (box) {
+        box.innerHTML = `<div class="card"><p class="empty">불러오지 못했습니다. 잠시 후 다시 시도해 주세요.</p>
+          <p style="text-align:center"><button class="btn" data-role="note-search-retry">다시 시도</button></p></div>`;
+        $('[data-role="note-search-retry"]', box)?.addEventListener("click", () => runNoteSearch(st.query));
+      }
+      return;
+    }
+    if (!isCurrent()) return;
+    paintPinnedNotes(kind, el, st);
+    paintNoteToolbar(kind, el, st);
+    paintNoteList(kind, el, st);
+  };
   bindSearchInput($('[data-role="note-q"]', el), (q) => {
     if (q === st.query) return;
     st.query = q;
     resetNotePage(kind, st);
-    renderNotes(kind);
+    runNoteSearch(q);
   });
   if (st.listFresh && st.list) st.listFresh = false;
   else await fetchNotePage(kind, st);

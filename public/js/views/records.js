@@ -222,17 +222,12 @@ export async function renderReports() {
       </table></div>
     </div>`;
   bindStockTabs(el);
-  bindSearchInput($("#report-q", el), (q) => {
-    if (q === reportQuery) return;
-    reportQuery = q;
-    reportPage = 1;
-    setPageUrl(1);
-    renderReports();
-  });
 
   let pnlDiffs = new Map();
   let mergedRows = null;
   let mergedTotal = 0;
+  let reportSearchSeq = 0;
+  let reportSearching = false;
   const paintReports = (rows, total = mergedTotal) => {
     const tableBox = $("#report-table", el);
     tableBox.innerHTML = `
@@ -266,6 +261,43 @@ export async function renderReports() {
       }));
   };
 
+  // 검색 중에는 화면 전체를 다시 그리지 않는다. 입력칸을 교체하면 포커스·커서가
+  // 풀려 백스페이스가 뒤로가기로 먹히므로, 표 영역만 스켈레톤→결과로 바꾼다.
+  const reportTableSkeleton = () => {
+    const box = $("#report-table", el);
+    if (box) box.innerHTML = `<div class="table-wrap resp-table"><table>
+        <thead><tr><th>날짜</th><th>총평가금</th><th>원금</th><th>수익률</th><th>전일대비</th><th>기준환율</th><th>환차손익</th><th aria-label="본문"></th></tr></thead>
+        <tbody>${Array.from({ length: 8 }, () =>
+          '<tr><td colspan="8"><div class="skel skel-line" style="width:100%;height:18px"></div></td></tr>').join("")}</tbody>
+      </table></div>`;
+  };
+  const runReportSearch = async (q) => {
+    const input = $("#report-q", el);
+    const seq = ++reportSearchSeq;
+    reportSearching = true;
+    reportTableSkeleton();
+    try {
+      const mergedRes = await loadMergedReports(reportPage, q);
+      if (seq !== reportSearchSeq || !input?.isConnected) return; // stale 결과 버림
+      mergedRows = mergedRes.reports;
+      mergedTotal = mergedRes.total ?? mergedRows.length;
+      reportSearching = false;
+      paintReports(mergedRows, mergedTotal);
+    } catch {
+      if (seq !== reportSearchSeq || !input?.isConnected) return;
+      reportSearching = false;
+      const box = $("#report-table", el);
+      if (box) box.innerHTML = `<div class="card"><p class="empty">불러오지 못했습니다. 잠시 후 다시 시도해 주세요.</p></div>`;
+    }
+  };
+  bindSearchInput($("#report-q", el), (q) => {
+    if (q === reportQuery) return;
+    reportQuery = q;
+    reportPage = 1;
+    setPageUrl(1);
+    runReportSearch(q);
+  });
+
   const chartsDone = loadReports().then((reports) => {
     if (token !== reportRenderSeq) return;
     pnlDiffs = pnlDiffByDate(reports);
@@ -276,7 +308,7 @@ export async function renderReports() {
     if (evalBox) evalBox.innerHTML = lineChart(reportSeries(reports, "total_eval_krw"),
       { fmt: (v) => wonShort(v) + "원" });
     mountLineCharts(el);
-    if (mergedRows) paintReports(mergedRows, mergedTotal); // 전일대비 채우기
+    if (mergedRows && !reportSearching) paintReports(mergedRows, mergedTotal); // 전일대비 채우기 (검색 중이면 검색 결과가 표를 소유)
   }).catch(() => {
     if (token !== reportRenderSeq) return;
     for (const id of ["#report-chart-rate", "#report-chart-eval"]) {
@@ -285,7 +317,7 @@ export async function renderReports() {
     }
   });
   const tableDone = loadMergedReports(reportPage, reportQuery).then((mergedRes) => {
-    if (token !== reportRenderSeq) return;
+    if (token !== reportRenderSeq || reportSearchSeq > 0) return; // 검색이 시작됐으면 그쪽이 표를 소유
     mergedRows = mergedRes.reports;
     mergedTotal = mergedRes.total ?? mergedRows.length;
     paintReports(mergedRows, mergedTotal);
