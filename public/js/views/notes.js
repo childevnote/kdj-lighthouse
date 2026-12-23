@@ -81,7 +81,7 @@ export function noteState(kind) {
     sort: null, sortDir: "desc",
     month: "", dateState: "", preacher: "", passage: "", mailState: "",
     selectedTags: [], months: null, dateStates: null, preachers: null,
-    passages: null, mailStates: null, urlHydrated: false,
+    passages: null, mailStates: null, pinned: null, urlHydrated: false,
   });
 }
 
@@ -98,16 +98,21 @@ function hydrateNoteUrl(kind, st) {
   const sort = params.get("sort");
   if (sort) { st.sort = sort; st.sortDir = params.get("dir") === "asc" ? "asc" : "desc"; }
   st.month = params.get("month") || "";
-  st.dateState = params.get("date_state") || "";
+  st.dateState = ""; // 날짜 유무 폼 제거 (2026-12-23) — 옛 URL 값은 무시한다
   st.group = params.get("group") || "전체";
   st.category = params.get("category") || "전체";
   st.preacher = params.get("preacher") || "";
   st.passage = params.get("passage") || "";
-  st.mailState = params.get("mail_state") || "";
+  st.mailState = ""; // 메일 상태 칩 제거 (2026-12-23) — 옛 URL 값은 무시한다
   st.selectedTags = [...new Set([
     ...params.getAll("tag"), ...(params.get("tags") || "").split(","),
   ].map((v) => v.trim()).filter(Boolean))];
   st.tag = st.selectedTags[0] || "전체";
+  // 업무 종류는 컬럼 선택 필터(단일)로 바뀌어 옛 다중선택 URL은 첫 값만 남긴다
+  if (kind === "worklog") st.selectedTags = st.selectedTags.slice(0, 1);
+  // 정렬 폼 제거: 컬럼 머리 클릭으로 가능한 정렬만 남긴다 (업무 종류·메일 건수 등 제외)
+  if (st.sort && !["title", "date", "created", "updated", "body_len"].includes(st.sort))
+    st.sort = null;
 }
 function syncNoteUrl(kind, st) {
   if (st.mode !== "list") return;
@@ -117,12 +122,10 @@ function syncNoteUrl(kind, st) {
   if ((st.page || 1) > 1) url.searchParams.set("page", st.page);
   if (st.sort) { url.searchParams.set("sort", st.sort); url.searchParams.set("dir", st.sortDir); }
   if (st.month) url.searchParams.set("month", st.month);
-  if (st.dateState) url.searchParams.set("date_state", st.dateState);
   if (kind === "project" && st.group !== "전체") url.searchParams.set("group", st.group);
   if (kind === "sermon" && st.category !== "전체") url.searchParams.set("category", st.category);
   if (kind === "sermon" && st.preacher) url.searchParams.set("preacher", st.preacher);
   if (["sermon", "qt"].includes(kind) && st.passage) url.searchParams.set("passage", st.passage);
-  if (kind === "mail" && st.mailState) url.searchParams.set("mail_state", st.mailState);
   if (kind === "worklog") for (const t of st.selectedTags) url.searchParams.append("tag", t);
   history.replaceState(history.state, "", url.pathname + url.search);
 }
@@ -189,16 +192,18 @@ const noteCheckHtml = (n, seq, st) => `
         <span class="note-seq">${seq}</span>
       </label>`;
 
+const projectGroupOf = (n) => noteMeta(n).root || "기타";
 function noteItemHtml(kind, n, seq, st) {
   const badges = noteBadges(kind, n, st);
   return `
-    <div class="note-item ${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}">
+    <div class="note-item ${kind === "project" ? "note-item--project " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}">
       ${noteCheckHtml(n, seq, st)}
       <div class="event-main">
         <div class="event-title">${esc(n.title)}</div>
         ${badges ? `<div class="note-badges">${badges}</div>` : ""}
         ${n.snippet ? `<div class="search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}
       </div>
+      ${kind === "project" ? `<div class="note-col-kind"><span class="badge tag-gray">${esc(projectGroupOf(n))}</span></div>` : ""}
       <div class="note-col-date col-note-date">${n.date ? esc(n.date) : "—"}</div>
       <div class="note-col-date col-created">${noteCreated(n)}</div>
       <div class="note-col-date col-updated">${noteUpdated(n)}</div>
@@ -214,22 +219,9 @@ const NOTE_COLUMNS = [
   { key: "updated", label: "수정날짜", cls: "col-updated" },
   { key: "body_len", label: "본문 길이", cls: "note-col-len" },
 ];
-// 정렬 선택 컨트롤 옵션: 컬럼 헤더 정렬 + 종류별 메타 정렬 (모바일은 헤더가 숨겨져 이걸 쓴다)
-function noteSortOptions(kind) {
-  const base = [
-    ["title", "제목"], ["date", "날짜"], ["created", "등록날짜"],
-    ["updated", "수정날짜"], ["body_len", "본문 길이"],
-  ];
-  if (kind === "worklog") base.splice(1, 0, ["tag", "종류"]);
-  if (kind === "sermon") base.push(["preacher", "설교자"], ["category", "종류"], ["passage", "본문"]);
-  if (kind === "mail") base.push(
-    ["mail_review", "검토 필요"], ["mail_new", "신규"],
-    ["mail_read", "읽음 처리"], ["mail_deleted", "삭제 처리"]);
-  return base;
-}
 const WORKLOG_COLUMNS = [
   { key: "title", label: "제목" },
-  { key: "tag", label: "종류" },
+  { key: "tag", label: "종류", filter: true },
   { key: "date", label: "날짜" },
   { key: "created", label: "등록날짜", cls: "col-date-meta" },
   { key: "updated", label: "수정날짜", cls: "col-date-meta" },
@@ -241,10 +233,31 @@ function sortHeadHtml(st, col) {
   return `<button type="button" class="note-sort-btn ${active ? "active" : ""}"
     data-sort="${col.key}" title="${col.label} 기준 정렬">${col.label}${arrow}</button>`;
 }
-const noteListHeadHtml = (st) => `
-  <div class="note-list-head">
+// 종류 컬럼 머리 선택 필터: 전체+값별 건수 (지출 목록 헤더 필터와 같은 방식)
+function kindFilterHeadHtml({ attr, options, current, total }) {
+  const opt = (v, text) =>
+    `<option value="${esc(v)}" ${String(current) === String(v) ? "selected" : ""}>${esc(text)}</option>`;
+  const active = current && current !== "전체";
+  return `<select class="note-col-filter ${active ? "active" : ""}" ${attr}
+    aria-label="종류 필터">${opt("전체", `종류·전체${total != null ? ` (${num(total, 0)})` : ""}`)}${
+    options.map((o) => opt(o.value, `종류·${o.label} (${num(o.count, 0)})`)).join("")}</select>`;
+}
+function projectGroupOptions(st) {
+  const order = ["synq", "mate", "royaldd", "NAELM", "기타"];
+  return [...(st.groups || [])]
+    .sort((a, b) => (order.indexOf(a.root) + 99 * (order.indexOf(a.root) < 0))
+      - (order.indexOf(b.root) + 99 * (order.indexOf(b.root) < 0)))
+    .map((g) => ({ value: g.root, label: g.root, count: g.c }));
+}
+const noteListHeadHtml = (kind, st) => `
+  <div class="note-list-head ${kind === "project" ? "note-list-head--project" : ""}">
     <span></span>
-    ${NOTE_COLUMNS.map((c) => `<span class="${c.cls || ""}">${sortHeadHtml(st, c)}</span>`).join("")}
+    <span>${sortHeadHtml(st, NOTE_COLUMNS[0])}</span>
+    ${kind === "project" ? `<span class="note-col-kind">${kindFilterHeadHtml({
+      attr: "data-note-group-filter", options: projectGroupOptions(st),
+      current: st.group, total: (st.groups || []).reduce((a, g) => a + g.c, 0) || st.totalAll,
+    })}</span>` : ""}
+    ${NOTE_COLUMNS.slice(1).map((c) => `<span class="${c.cls || ""}">${sortHeadHtml(st, c)}</span>`).join("")}
   </div>`;
 
 // 선택 도구바: 하나라도 선택되면 개수·전체선택·선택 해제·선택삭제 표시
@@ -300,8 +313,8 @@ function paintNoteList(kind, el, st) {
   // 순번은 전체 기준 (페이지 오프셋 + 표시 순서)
   let seq = ((st.page || 1) - 1) * PAGE_SIZE;
   const nextSeq = () => ++seq;
-  const hasFilter = searching || st.month || st.dateState || st.preacher || st.passage
-    || st.mailState || st.selectedTags.length
+  const hasFilter = searching || st.month || st.preacher || st.passage
+    || st.selectedTags.length
     || (kind === "project" && st.group !== "전체")
     || (kind === "sermon" && st.category !== "전체");
   const empty = `<p class="empty">${hasFilter ? "조건에 맞는 항목이 없습니다" : "항목이 없습니다"}</p>`;
@@ -322,11 +335,15 @@ function paintNoteList(kind, el, st) {
     html = rows
       ? `<div class="table-wrap note-table-wrap"><table class="note-table">
           <thead><tr><th class="note-table-check"></th>${WORKLOG_COLUMNS.map((c) =>
-            `<th class="${c.cls || ""}">${sortHeadHtml(st, c)}</th>`).join("")}</tr></thead>
+            `<th class="${c.cls || ""}">${c.filter ? kindFilterHeadHtml({
+              attr: "data-note-tag-filter",
+              options: (st.tags || []).map((t) => ({ value: t.tag, label: t.tag, count: t.c })),
+              current: st.selectedTags[0] || "전체", total: st.totalAll,
+            }) : sortHeadHtml(st, c)}</th>`).join("")}</tr></thead>
           <tbody>${rows}</tbody></table></div>`
       : `<div class="card"><p class="empty">${hasFilter ? "조건에 맞는 항목이 없습니다" : "항목이 없습니다"}</p></div>`;
   } else {
-    html = `<div class="card note-list-card">${noteListHeadHtml(st)}<div class="event-list">${
+    html = `<div class="card note-list-card">${noteListHeadHtml(kind, st)}<div class="event-list">${
       base.map((n) => noteItemHtml(kind, n, nextSeq(), st)).join("") || empty}</div></div>`;
   }
   const countLabel = searching ? "검색 결과"
@@ -353,6 +370,18 @@ function paintNoteList(kind, el, st) {
     syncNoteUrl(kind, st);
     renderNotes(kind);
   }));
+  // 종류 컬럼 선택 필터 (프로젝트 그룹·업무 종류 단일선택)
+  $("[data-note-group-filter]", box)?.addEventListener("change", (e) => {
+    st.group = e.target.value;
+    resetNotePage(kind, st);
+    renderNotes(kind);
+  });
+  $("[data-note-tag-filter]", box)?.addEventListener("change", (e) => {
+    st.selectedTags = e.target.value === "전체" ? [] : [e.target.value];
+    st.tag = st.selectedTags[0] || "전체";
+    resetNotePage(kind, st);
+    renderNotes(kind);
+  });
   $$("[data-note-check]", box).forEach((cb) => {
     cb.addEventListener("click", (e) => e.stopPropagation());
     cb.closest(".note-check")?.addEventListener("click", (e) => e.stopPropagation());
@@ -381,10 +410,8 @@ async function fetchNotePage(kind, st) {
   if (kind === "worklog") for (const t of st.selectedTags) params.append("tag", t);
   if (kind === "sermon" && st.category !== "전체") params.set("category", st.category);
   if (st.month) params.set("month", st.month);
-  if (st.dateState) params.set("date_state", st.dateState);
   if (kind === "sermon" && st.preacher) params.set("preacher", st.preacher);
   if (["sermon", "qt"].includes(kind) && st.passage) params.set("passage", st.passage);
-  if (kind === "mail" && st.mailState) params.set("mail_state", st.mailState);
   if (st.sort) { params.set("sort", st.sort); params.set("dir", st.sortDir); }
   const d = await api("/api/notes?" + params);
   st.list = d.notes;
@@ -397,6 +424,7 @@ async function fetchNotePage(kind, st) {
   if (d.passages) st.passages = d.passages;
   if (d.mail_states) st.mailStates = d.mail_states;
   if (d.total_all != null) st.totalAll = d.total_all;
+  if ("pinned" in d) st.pinned = d.pinned;
   st.results = st.query ? d.notes : null;
   st.resultsQuery = st.query || null;
   return d;
@@ -767,19 +795,20 @@ export async function renderNotes(kind) {
     briefing: ["보고", "아침 브리핑 기록"],
     mail: ["메일", "메일 정리 기록"],
   };
-  const withChips = ["sermon", "project", "worklog", "mail"].includes(kind);
+  const withChips = kind === "sermon"; // 프로젝트·업무·메일 라디오 칩 제거 (2026-12-23)
   const toolbarSkel = (label, cls) => `<label class="note-filter-select ${cls}"><span class="note-filter-label">${label}</span>
       <span class="skel skel-input note-filter-skel" aria-hidden="true"></span></label>`;
   el.innerHTML = `
     ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
+    ${kind === "worklog" ? `<div data-role="note-pinned"><div class="card note-pinned-card note-pinned-skel" aria-hidden="true">
+      <div class="skel skel-line" style="width:180px;height:16px"></div>
+      <div class="skel skel-line" style="width:90px;height:13px"></div></div></div>` : ""}
     <div class="filters note-list-controls">
       <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input note-search-input">
-      <div class="note-filter-toolbar" data-role="note-toolbar" aria-label="노트 필터와 정렬">
+      <div class="note-filter-toolbar" data-role="note-toolbar" aria-label="노트 필터">
         ${toolbarSkel("연월", "note-month-select")}
-        ${toolbarSkel("날짜", "note-date-select")}
         ${kind === "sermon" ? toolbarSkel("설교자", "note-preacher-select") : ""}
         ${["sermon", "qt"].includes(kind) ? toolbarSkel("본문", "note-passage-select") : ""}
-        ${toolbarSkel("정렬", "note-sort-select")}
       </div>
       <button class="btn btn-primary note-add-btn" data-role="note-add">${cfg.addLabel}</button>
     </div>
@@ -811,7 +840,32 @@ export async function renderNotes(kind) {
   else await fetchNotePage(kind, st);
   if (token !== st.renderSeq) return; // stale 목록 렌더 버림
 
-  // ----- 필터 툴바: 종류 칩 + 연월/날짜유무/설교자/본문/메일상태 + 정렬 선택 -----
+  // ----- 업무 고정: 일일 업무 일지는 검색조건보다 위에 따로 고정 -----
+  if (kind === "worklog") {
+    const pinBox = $('[data-role="note-pinned"]', el);
+    if (pinBox) {
+      const p = st.pinned;
+      pinBox.innerHTML = p ? `<div class="card note-pinned-card" data-pinned-note="${p.id}" role="button" tabindex="0"
+          aria-label="${esc(p.title)} 열기">
+          <span class="badge tag-red">고정</span>
+          <span class="note-pinned-title">${esc(p.title)}</span>
+          ${worklogTagPills(p)}
+          <span class="note-pinned-meta">${p.date ? esc(p.date) : ""}${p.body_len != null ? ` · ${num(p.body_len, 0)}자` : ""}</span>
+        </div>` : "";
+      const openPinned = () => {
+        st.selectedId = p.id;
+        st.mode = "read";
+        st.enteredViaPush = true;
+        renderNotes(kind);
+      };
+      pinBox.querySelector("[data-pinned-note]")?.addEventListener("click", openPinned);
+      pinBox.querySelector("[data-pinned-note]")?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPinned(); }
+      });
+    }
+  }
+
+  // ----- 필터 툴바: 연월/설교자/본문 (날짜·정렬 폼 제거) -----
   const opt = (v, text, cur) =>
     `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(text)}</option>`;
   const selectHtml = (role, label, options, cur, cls = "") => `<label class="note-filter-select ${cls}">
@@ -821,16 +875,7 @@ export async function renderNotes(kind) {
     + (st.months || []).map((m) => opt(m.month, `${m.month} (${num(m.c, 0)}건)`, st.month)).join("")
     + (st.month && !(st.months || []).some((m) => m.month === st.month)
       ? opt(st.month, `${st.month} (0)`, st.month) : "");
-  const ds = st.dateStates || {};
-  const dateOpts = opt("", "전체", st.dateState)
-    + opt("has", `날짜 있음 (${num(ds.has_date || 0, 0)})`, st.dateState)
-    + opt("none", `날짜 없음 (${num(ds.no_date || 0, 0)})`, st.dateState);
-  const sortValue = st.sort ? `${st.sort}:${st.sortDir}` : "";
-  const sortOpts = opt("", "기본 날짜순", sortValue)
-    + noteSortOptions(kind).flatMap(([key, label]) => ["asc", "desc"].map((dir) =>
-      opt(`${key}:${dir}`, `${label} ${dir === "asc" ? "오름차순" : "내림차순"}`, sortValue))).join("");
-  let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select")
-    + selectHtml("dateState", "날짜", dateOpts, st.dateState, "note-date-select");
+  let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select");
   if (kind === "sermon") {
     const preOpts = opt("", "전체", st.preacher)
       + (st.preachers || []).map((x) => opt(x.preacher,
@@ -845,24 +890,10 @@ export async function renderNotes(kind) {
         ? opt(st.passage, `${st.passage} (0)`, st.passage) : "");
     toolbar += selectHtml("passage", "본문", passOpts, st.passage, "note-passage-select");
   }
-  toolbar += `<label class="note-filter-select note-sort-select"><span class="note-filter-label">정렬</span>
-    <select data-note-sort-select aria-label="정렬" class="${sortValue ? "active" : ""}">${sortOpts}</select></label>`;
   const toolbarBox = $('[data-role="note-toolbar"]', el);
   if (toolbarBox) toolbarBox.innerHTML = toolbar;
 
   let tabs = "";
-  if (kind === "project" && st.groups?.length) {
-    const order = ["synq", "mate", "royaldd", "NAELM", "기타"];
-    const names = [...st.groups.map((g) => g.root)]
-      .sort((a, b) => (order.indexOf(a) + 99 * (order.indexOf(a) < 0)) - (order.indexOf(b) + 99 * (order.indexOf(b) < 0)));
-    const totalAll = st.groups.reduce((a, g) => a + g.c, 0);
-    tabs = filterChips(
-      ["전체", ...names].map((g) => ({
-        id: g, label: g,
-        count: g === "전체" ? totalAll : st.groups.find((x) => x.root === g)?.c,
-      })),
-      st.group, { name: "project-group", label: "프로젝트 그룹" });
-  }
   if (kind === "sermon" && st.tags?.length) {
     const catNames = st.tags.map((t) => t.tag ?? "__none__");
     tabs = filterChips(
@@ -874,29 +905,6 @@ export async function renderNotes(kind) {
       })),
       st.category, { name: "sermon-category", label: "설교 종류" });
   }
-  if (kind === "worklog" && st.tags?.length) {
-    // 종류 다중선택 칩: 여러 개 고르면 하나라도 붙은 일지를 보여준다. 전체 칩은 해제.
-    const allActive = st.selectedTags.length === 0;
-    tabs = `<div class="filter-chips" role="group" aria-label="업무 종류 (다중선택)">
-      <button type="button" class="filter-chip ${allActive ? "active" : ""}" data-worklog-tag-all
-        aria-pressed="${allActive}">전체<span class="filter-chip-count">${num(st.totalAll || 0, 0)}</span></button>
-      ${st.tags.map((t) => {
-        const on = st.selectedTags.includes(t.tag);
-        return `<button type="button" class="filter-chip ${on ? "active" : ""}"
-          data-worklog-tag="${esc(t.tag)}" aria-pressed="${on}">${esc(t.tag)}<span class="filter-chip-count">${num(t.c, 0)}</span></button>`;
-      }).join("")}
-    </div>`;
-  }
-  if (kind === "mail") {
-    const ms = st.mailStates || {};
-    tabs = filterChips([
-      { id: "", label: "전체", count: st.totalAll },
-      { id: "review", label: "검토 필요 있음", count: ms.review || 0 },
-      { id: "new", label: "신규 있음", count: ms.new || 0 },
-      { id: "read", label: "읽음 처리 있음", count: ms.read || 0 },
-      { id: "deleted", label: "삭제 처리 있음", count: ms.deleted || 0 },
-    ], st.mailState, { name: "mail-state", label: "메일 상태" });
-  }
   const chipsBox = $('[data-role="note-chips"]', el);
   if (chipsBox) chipsBox.innerHTML = tabs;
   const rerender = () => { resetNotePage(kind, st); renderNotes(kind); };
@@ -904,34 +912,8 @@ export async function renderNotes(kind) {
     st[sel.dataset.noteFilter] = sel.value;
     rerender();
   }));
-  $("[data-note-sort-select]", el)?.addEventListener("change", (e) => {
-    const [key, dir] = e.target.value.split(":");
-    st.sort = key || null;
-    st.sortDir = dir || "desc";
-    rerender();
-  });
-  $$('input[name="project-group"]', el).forEach((r) => r.addEventListener("change", () => {
-    st.group = r.value;
-    rerender();
-  }));
   $$('input[name="sermon-category"]', el).forEach((r) => r.addEventListener("change", () => {
     st.category = r.value;
-    rerender();
-  }));
-  $$('input[name="mail-state"]', el).forEach((r) => r.addEventListener("change", () => {
-    st.mailState = r.value;
-    rerender();
-  }));
-  $("[data-worklog-tag-all]", el)?.addEventListener("click", () => {
-    st.selectedTags = [];
-    st.tag = "전체";
-    rerender();
-  });
-  $$("[data-worklog-tag]", el).forEach((b) => b.addEventListener("click", () => {
-    const t = b.dataset.worklogTag;
-    st.selectedTags = st.selectedTags.includes(t)
-      ? st.selectedTags.filter((x) => x !== t) : [...st.selectedTags, t];
-    st.tag = st.selectedTags[0] || "전체";
     rerender();
   }));
   paintNoteList(kind, el, st);

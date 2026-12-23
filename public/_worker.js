@@ -5099,6 +5099,9 @@ async function handleNotes(request, db, url, segs, actor) {
       binds.push(likePat(nq), likePat(nq), likePat(nq), likePat(nq));
     }
     const pg = pageParams(url, nq ? 200 : 1000, 1000);
+    // 업무 고정 문서(일일 업무 일지)는 목록에서 빼고 pinned로 따로 내려준다
+    const PINNED_WORKLOG = "replace(title, ' ', '') = '일일업무일지'";
+    if (kind === "worklog") sql += ` AND NOT (${PINNED_WORKLOG})`;
     const group = (url.searchParams.get("group") || "").trim();
     if (kind === "project" && group) {
       if (group === "기타") sql += " AND COALESCE(json_extract(meta, '$.root'), '기타') = '기타'";
@@ -5189,21 +5192,29 @@ async function handleNotes(request, db, url, segs, actor) {
       sql += " ORDER BY date DESC, id DESC LIMIT ? OFFSET ?";
     }
     binds.push(pg.limit, pg.offset);
+    const facetExcl = kind === "worklog" ? ` AND NOT (${PINNED_WORKLOG})` : "";
     const facetQueries = {
       months: db.prepare(
         `SELECT substr(date, 1, 7) AS month, COUNT(*) AS c FROM notes
-         WHERE user_id = ? AND kind = ? AND date IS NOT NULL AND date <> ''
+         WHERE user_id = ? AND kind = ? AND date IS NOT NULL AND date <> ''${facetExcl}
          GROUP BY month ORDER BY month DESC`)
         .bind(USER_ID, kind).all().then((r) => r.results),
       total_all: db.prepare(
-        "SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND kind = ?")
+        `SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND kind = ?${facetExcl}`)
         .bind(USER_ID, kind).first().then((r) => r?.c ?? 0),
       date_states: db.prepare(
         `SELECT SUM(CASE WHEN date IS NOT NULL AND date <> '' THEN 1 ELSE 0 END) AS has_date,
                 SUM(CASE WHEN date IS NULL OR date = '' THEN 1 ELSE 0 END) AS no_date
-         FROM notes WHERE user_id = ? AND kind = ?`)
+         FROM notes WHERE user_id = ? AND kind = ?${facetExcl}`)
         .bind(USER_ID, kind).first(),
     };
+    if (kind === "worklog")
+      facetQueries.pinned = db.prepare(
+        `SELECT id, kind, title, date, meta, created_at, updated_at, version,
+                length(COALESCE(body, '')) AS body_len
+         FROM notes WHERE user_id = ? AND kind = 'worklog' AND ${PINNED_WORKLOG}
+         ORDER BY id LIMIT 1`)
+        .bind(USER_ID).first().then((r) => r ?? null);
     if (kind === "project")
       facetQueries.groups = db.prepare(
         `SELECT COALESCE(json_extract(meta, '$.root'), '기타') AS root, COUNT(*) AS c
@@ -5249,7 +5260,8 @@ async function handleNotes(request, db, url, segs, actor) {
       facetQueries.tags = db.prepare(
         `SELECT je.value AS tag, COUNT(*) AS c
          FROM notes, json_each(json_extract(meta, '$.종류')) je
-         WHERE user_id = ? AND kind = 'worklog' GROUP BY je.value ORDER BY c DESC, tag`)
+         WHERE notes.user_id = ? AND kind = 'worklog' AND NOT (${PINNED_WORKLOG})
+         GROUP BY je.value ORDER BY c DESC, tag`)
         .bind(USER_ID).all().then((r) => r.results);
     const facetKeys = Object.keys(facetQueries);
     const [rows, countRes, ...facetVals] = await Promise.all([
@@ -5266,6 +5278,7 @@ async function handleNotes(request, db, url, segs, actor) {
       ...(facets.preachers ? { preachers: facets.preachers } : {}),
       ...(facets.passages ? { passages: facets.passages } : {}),
       ...(facets.mail_states ? { mail_states: facets.mail_states } : {}),
+      ...("pinned" in facets ? { pinned: facets.pinned } : {}),
     });
   }
   if (request.method === "GET" && segs.length === 2) {

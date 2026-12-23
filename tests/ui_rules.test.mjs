@@ -305,16 +305,17 @@ const readText = (relPath) => {
   check("둥근 칩", /\.filter-chip \{[^}]*border-radius: 999px/.test(css));
   check("선택 검정 배경", /\.filter-chip\.active \{[^}]*background: var\(--primary\)[^}]*color: var\(--primary-foreground\)/.test(css));
 
-  // 설교·업무 필터 둘 다 공통 컴포넌트 사용, 옛 디자인 잔재 없음
+  // 설교만 칩, 업무·프로젝트는 종류 컬럼 선택 필터
   check("설교 필터 컴포넌트", notes.includes('name: "sermon-category"'));
-  check("업무 필터 컴포넌트(다중선택 칩)", notes.includes("data-worklog-tag")
-    && notes.includes("selectedTags"));
+  check("업무 종류 컬럼 필터", notes.includes("data-note-tag-filter")
+    && notes.includes("selectedTags") && !notes.includes("data-worklog-tag"));
   check("옛 라디오/탭 잔재 없음", !notes.includes("note-radio") && !notes.includes("proj-tab")
     && !css.includes(".note-radio") && !css.includes(".proj-tab"));
 
-  // 프로젝트: 그룹 탭·섹션 없이 행 뱃지 + 클릭 필터
-  check("프로젝트 그룹 칩 필터", notes.includes('name: "project-group"') && notes.includes('input[name="project-group"]'));
-  check("행 뱃지 없음", !notes.includes("data-group-badge") && !notes.includes("data-group-clear"));
+  // 프로젝트: 그룹 칩 없이 종류 컬럼 + 컬럼 머리 선택 필터
+  check("프로젝트 종류 컬럼 필터", notes.includes("data-note-group-filter")
+    && notes.includes("note-col-kind") && !notes.includes('name: "project-group"'));
+  check("옛 그룹 배지 클릭 없음", !notes.includes("data-group-badge") && !notes.includes("data-group-clear"));
   check("그룹 섹션 제목 없음", !notes.includes("note-section-title"));
 }
 

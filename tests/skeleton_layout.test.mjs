@@ -53,12 +53,15 @@ check("노트: 종류 seg·상단 한 줄 폼·칩·목록/표 구분",
   skeletonHtml("qt").includes("skel-seg") && skeletonHtml("qt").includes("note-filter-toolbar") &&
   !skeletonHtml("qt").includes("skel-chips") &&
   skeletonHtml("sermon").includes("skel-chips") && skeletonHtml("sermon").includes("note-preacher-select") &&
-  skeletonHtml("project").includes("skel-chips") &&
-  skeletonHtml("worklog").includes("skel-chips") && skeletonHtml("worklog").includes("skel-trow") &&
+  !skeletonHtml("project").includes("skel-chips") &&
+  !skeletonHtml("worklog").includes("skel-chips") && skeletonHtml("worklog").includes("skel-trow") &&
+  skeletonHtml("worklog").includes("note-pinned-skel") &&
+  skeletonHtml("worklog").indexOf("note-pinned-skel") < skeletonHtml("worklog").indexOf("note-list-controls") &&
   !skeletonHtml("briefing").includes("skel-seg") && !skeletonHtml("briefing").includes("skel-chips") &&
-  skeletonHtml("briefing").includes("note-sort-select") &&
+  !skeletonHtml("briefing").includes("note-sort-select") &&
+  !skeletonHtml("briefing").includes("note-date-select") &&
   skeletonHtml("briefing").includes("skel-note-row") &&
-  skeletonHtml("mail").includes("skel-chips") &&
+  !skeletonHtml("mail").includes("skel-chips") &&
   skeletonHtml("mail").includes("skel-note-row"));
 
 const views = ["home", "stocks", "calendar", "assets", "expenses", "admin", "tx", "reports",

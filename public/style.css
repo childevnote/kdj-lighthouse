@@ -2270,6 +2270,39 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .note-table { font-size: 14px; }
 .note-table tbody td { padding: 16px 10px; }
 .note-table-title { font-size: 15.5px; font-weight: 700; }
+/* 프로젝트 종류 컬럼 (그룹 선택 필터) */
+.note-list-head--project, .note-item--project {
+  grid-template-columns: 76px minmax(0, 1fr) 132px 96px 96px 96px 84px;
+}
+.note-col-kind { min-width: 0; }
+.note-col-kind .badge {
+  display: inline-block; max-width: 100%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
+}
+/* 종류 컬럼 머리 선택 필터 (프로젝트·업무 공용, 지출 헤더 필터와 같은 모양) */
+.note-list-head .csel, .note-table th .csel { width: 100%; }
+.note-list-head .csel-btn, .note-table th .csel-btn {
+  height: 32px; min-height: 32px; padding: 0 8px; font-size: 12.5px; font-weight: 700;
+  color: var(--muted-foreground); border-color: transparent; background: transparent;
+}
+.note-list-head .csel-btn:hover, .note-table th .csel-btn:hover {
+  background: var(--accent); color: var(--foreground);
+}
+.note-list-head .csel:has(> select.active) .csel-btn,
+.note-table th .csel:has(> select.active) .csel-btn {
+  color: var(--foreground); border-color: var(--foreground); background: var(--accent);
+}
+/* 업무 고정 카드: 일일 업무 일지 (검색조건 위) */
+.note-pinned-card {
+  display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap;
+  border-radius: 16px; padding: var(--sp-4) 20px; margin-bottom: var(--sp-4);
+  cursor: pointer; min-width: 0;
+}
+.note-pinned-card:hover { background: var(--accent); }
+.note-pinned-title { font-size: 16.5px; font-weight: 750; letter-spacing: -0.015em; min-width: 0; overflow-wrap: anywhere; }
+.note-pinned-meta { margin-left: auto; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.note-pinned-skel { cursor: default; justify-content: space-between; }
+.note-pinned-skel:hover { background: var(--card); }
 /* 상단 툴바 카드: 검색(돋보기) + 라벨 내장 필터 박스 + 정렬 + 문서 추가(우측 끝) 한 줄 */
 .note-list-controls {
   flex-wrap: nowrap; min-width: 0; gap: var(--sp-3);
@@ -2308,10 +2341,8 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   border-color: transparent; box-shadow: none;
 }
 .note-month-select { width: 172px; }
-.note-date-select { width: 116px; }
 .note-preacher-select { width: 132px; }
 .note-passage-select { width: 120px; }
-.note-sort-select { width: 156px; }
 .note-filter-skel { height: 20px; flex: 1 1 auto; min-width: 0; }
 .note-add-btn, .note-add-skel {
   margin-left: auto; flex: 0 0 auto; height: 48px; min-height: 48px;
@@ -2331,10 +2362,8 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   .note-filter-label { font-size: 12px; }
   .note-filter-select .csel-btn { font-size: 13px; }
   .note-month-select { width: 140px; }
-  .note-date-select { width: 92px; }
   .note-preacher-select { width: 102px; }
   .note-passage-select { width: 94px; }
-  .note-sort-select { width: 126px; }
   .note-add-btn, .note-add-skel { padding: 0 12px; font-size: 13.5px; }
 }
 /* 전역 검색 종류 칩 */
@@ -2391,6 +2420,23 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   .note-table { min-width: 460px; }
   .note-table-title { min-width: 140px; }
   .note-sort-btn { min-height: 40px; }
+  .note-list-head--project, .note-item--project {
+    grid-template-columns: 44px minmax(0, 1fr) 72px 68px; column-gap: 5px;
+  }
+  /* 업무 표 모바일: 가로 스크롤 없이 종류 필터까지 한 화면에 (본문 길이 열 숨김) */
+  .note-table { min-width: 0; width: 100%; table-layout: fixed; }
+  .note-table tbody td { padding: 12px 6px; }
+  .note-table-check { width: 48px; }
+  .note-table th:nth-child(3), .note-table td:nth-child(3) { width: 100px; }
+  .note-table th:nth-child(4), .note-table td:nth-child(4) { width: 72px; }
+  .note-table th:nth-child(7), .note-table td:nth-child(7) { display: none; }
+  .note-table-title { min-width: 0; }
+  .note-table-tags { white-space: normal; }
+  .note-table-tags .badge { margin-bottom: 2px; }
+  .note-item--project .note-seq, .note-table .note-seq { min-width: 16px; }
+  .note-list-head .csel-btn, .note-table th .csel-btn { height: 40px; min-height: 40px; }
+  .note-pinned-card { padding: var(--sp-3) 14px; border-radius: 14px; }
+  .note-pinned-meta { margin-left: 0; }
 }
 
 /* iOS 포커스 확대 방지: 입력 요소 글자가 16px 미만이면 Safari가 화면을 확대한다.
