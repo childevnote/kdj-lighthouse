@@ -5,26 +5,33 @@ import {
 } from "./js/core.js";
 import { hideTip, viewShellHtml, initCustomSelects, closeTopModal } from "./js/ui.js";
 import { renderHome } from "./js/views/home.js";
-import { renderStocks } from "./js/views/stocks.js";
-import { renderAssets } from "./js/views/assets.js";
 import { renderCalendar, initCalendarEvents } from "./js/views/calendar.js";
-import { renderExpenses } from "./js/views/expenses.js";
 import { renderTx, renderReports, reportState } from "./js/views/records.js";
 import {
   noteState, initGlobalNotesSearch,
   renderQt, renderSermon, renderResume, renderProject, renderWorklog,
   renderBriefing, renderMail,
 } from "./js/views/notes.js";
-import { renderAdmin } from "./js/views/admin.js";
-import { renderWorkout } from "./js/views/workout.js";
 import { initMotion, animateViewEnter, syncIndicatorNow } from "./js/motion.js";
+
+const viewModCache = new Map();
+const lazyView = (path, exportName) => async (...args) => {
+  let p = viewModCache.get(path);
+  if (!p) {
+    p = import(path).catch((err) => { viewModCache.delete(path); throw err; });
+    viewModCache.set(path, p);
+  }
+  const mod = await p;
+  return mod[exportName](...args);
+};
+const renderWorkout = lazyView("./js/views/workout.js", "renderWorkout");
 
 const renderers = {
   home: renderHome,
-  stocks: renderStocks,
-  assets: renderAssets,
+  stocks: lazyView("./js/views/stocks.js", "renderStocks"),
+  assets: lazyView("./js/views/assets.js", "renderAssets"),
   calendar: renderCalendar,
-  expenses: renderExpenses,
+  expenses: lazyView("./js/views/expenses.js", "renderExpenses"),
   tx: renderTx,
   reports: renderReports,
   qt: renderQt,
@@ -34,7 +41,7 @@ const renderers = {
   worklog: renderWorklog,
   briefing: renderBriefing,
   mail: renderMail,
-  admin: renderAdmin,
+  admin: lazyView("./js/views/admin.js", "renderAdmin"),
   workout: renderWorkout,
 };
 

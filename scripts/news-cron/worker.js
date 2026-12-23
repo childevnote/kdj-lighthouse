@@ -37,6 +37,56 @@ const NEWS_SOURCES = {
   ],
 };
 
+function safePublicHttpUrl(raw) {
+  try {
+    const u = new URL(String(raw || "").trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h || h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")
+      || h === "::1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd")
+      || /^127\./.test(h) || /^10\./.test(h) || /^0\./.test(h)
+      || /^192\.168\./.test(h) || /^169\.254\./.test(h)
+      || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) {
+      return null;
+    }
+    return u.href;
+  } catch { return null; }
+}
+function compileMustRegex(pattern) {
+  const s = String(pattern || "");
+  if (!s || s.length > 200) return null;
+  try { return new RegExp(s, "i"); } catch { return null; }
+}
+async function readResponseTextLimited(r, maxBytes) {
+  const cl = Number(r.headers?.get?.("content-length") || "");
+  if (Number.isFinite(cl) && cl > maxBytes) return "";
+  if (!r.body || typeof r.body.getReader !== "function") {
+    const text = await r.text();
+    return text.length > maxBytes ? text.slice(0, maxBytes) : text;
+  }
+  const reader = r.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const room = maxBytes - total;
+      if (room <= 0) { try { await reader.cancel(); } catch {} break; }
+      const slice = value.byteLength > room ? value.subarray(0, room) : value;
+      chunks.push(slice);
+      total += slice.byteLength;
+      if (total >= maxBytes) { try { await reader.cancel(); } catch {} break; }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  const merged = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+  return new TextDecoder().decode(merged);
+}
+
 // 종목 뉴스 대상은 DB settings.news_stocks가 정본 (개인 포지션 하드코딩 금지)
 async function newsStockSources(db) {
   let list = null;
@@ -48,11 +98,14 @@ async function newsStockSources(db) {
   if (!Array.isArray(list) || !list.length) {
     return [{ tag: null, url: bingNewsUrl("증시") }];
   }
-  return list.filter((x) => x && x.query).map((x) => ({
-    tag: x.tag || null,
-    url: bingNewsUrl(String(x.query), Number(x.interval) || 7),
-    ...(x.must ? { must: new RegExp(String(x.must), "i") } : {}),
-  }));
+  return list.filter((x) => x && x.query).map((x) => {
+    const must = x.must ? compileMustRegex(x.must) : null;
+    return {
+      tag: x.tag || null,
+      url: bingNewsUrl(String(x.query), Number(x.interval) || 7),
+      ...(must ? { must } : {}),
+    };
+  });
 }
 
 const PER_SOURCE_CAP = { stocks: 2, domestic: 2, macro: 3 };
@@ -135,11 +188,15 @@ export function parseRssItems(xml, { source = null, tag = null, must = null } = 
     if (items.length >= 12) break;
     const raw = m[1];
     let title = rssField(raw, "title");
-    let link = rssField(raw, "link");
-    if (!title || !/^https?:\/\//i.test(link)) continue;
-    const apiclick = link.match(/bing\.com\/news\/apiclick\.aspx\?[^#]*[?&]url=([^&]+)/);
+    let link = safePublicHttpUrl(rssField(raw, "link"));
+    if (!title || !link) continue;
+    const apiclick = link.match(/bing\.com\/news\/apiclick\.aspx\?(?:[^#]*&)?url=([^&]+)/);
     if (apiclick) {
-      try { link = decodeURIComponent(apiclick[1]); } catch { /* 원본 유지 */ }
+      try {
+        const decoded = safePublicHttpUrl(decodeURIComponent(apiclick[1]));
+        if (!decoded) continue;
+        link = decoded;
+      } catch { continue; }
     }
     if (must && !must.test(title)) continue;
     if (/^\[알림\]/.test(title) || /저작권 고지/.test(title)) continue;
@@ -174,10 +231,11 @@ export function parseTrendsItems(xml) {
     const artSource = news ? rssField(news, "ht:news_item_source") : "";
     const snippet = news ? rssField(news, "ht:news_item_snippet") : "";
     const pub = Date.parse(rssField(raw, "pubDate") || rssField(raw, "dc:date") || "");
+    const safeLink = safePublicHttpUrl(artUrl) || safePublicHttpUrl(rssField(raw, "link"))
+      || "https://trends.google.com/trending?geo=KR";
     items.push({
       title: artTitle || keyword,
-      link: /^https?:\/\//i.test(artUrl) ? artUrl
-        : (rssField(raw, "link") || "https://trends.google.com/trending?geo=KR"),
+      link: safeLink,
       source: artSource || "구글 트렌드",
       tag: `${rank}위 ${keyword}`,
       rank,
@@ -246,9 +304,10 @@ async function fetchSources(sources, fetchFn) {
           signal: AbortSignal.timeout(8000),
         });
         if (!r.ok) throw new Error(`rss ${r.status}`);
+        const xml = await readResponseTextLimited(r, 2 * 1024 * 1024);
         settled[i] = sources[i].kind === "trends"
-          ? parseTrendsItems(await r.text())
-          : parseRssItems(await r.text(), sources[i]);
+          ? parseTrendsItems(xml)
+          : parseRssItems(xml, sources[i]);
       } catch { settled[i] = []; }
     }
   }));
@@ -272,13 +331,25 @@ export function extractArticleText(html) {
 
 async function fetchArticleText(link, fetchFn) {
   try {
-    const r = await fetchFn(link, {
-      headers: { "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131 Safari/537.36" },
-      signal: AbortSignal.timeout(8000),
-      redirect: "follow",
-    });
-    if (!r.ok) return "";
-    return extractArticleText(await r.text());
+    let cur = safePublicHttpUrl(link);
+    for (let hop = 0; cur && hop < 4; hop++) {
+      const r = await fetchFn(cur, {
+        headers: { "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131 Safari/537.36" },
+        signal: AbortSignal.timeout(8000),
+        redirect: "manual",
+      });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers?.get?.("location");
+        if (!loc) return "";
+        cur = safePublicHttpUrl(new URL(loc, cur).href);
+        continue;
+      }
+      if (!r.ok) return "";
+      const ct = (r.headers?.get?.("content-type") || "").toLowerCase();
+      if (ct && !ct.includes("html") && !ct.includes("text/plain") && !ct.includes("xml")) return "";
+      return extractArticleText(await readResponseTextLimited(r, 1024 * 1024));
+    }
+    return "";
   } catch { return ""; }
 }
 

@@ -47,8 +47,11 @@ check("관리 변경기록 검색은 목록만 다시 그림",
 check("전역 검색은 결과 상자만 다시 그림",
   notes.includes("bindSearchInput(gsInput, async (q) => {")
   && notes.includes("gsResults.innerHTML"));
-check("운동 종목 검색은 포커스·커서 복원",
-  workout.includes('input?.focus({ preventScroll: true })')
-  && workout.includes("input?.setSelectionRange(pos, pos)"));
+const workoutSearch = workout.slice(workout.indexOf('[data-workout-catalog-search]') - 10,
+  workout.indexOf('// 루틴: 추가·전환·삭제는 즉시 반영'));
+check("운동 종목 검색은 목록·건수만 부분 갱신 (입력칸 유지)",
+  workoutSearch.includes(".workout-db-count")
+  && workoutSearch.includes(".workout-db-list")
+  && !workoutSearch.includes("draw(el, monday)"));
 
 finish("search focus");

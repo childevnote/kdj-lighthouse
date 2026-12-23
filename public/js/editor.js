@@ -949,12 +949,13 @@ export function createBlockEditor(container, initialBody,
   function undoRedo(delta) {
     const next = historyIdx + delta;
     if (next < 0 || next >= history.length) return;
+    clearTimeout(historyTimer);
     historyIdx = next;
     restoring = true;
     blocks = parseBlocks(history[historyIdx]);
     if (!blocks.length) blocks = [mkBlock("paragraph", "")];
     dirty = true;
-    renderAll();
+    renderAll({ skipSync: true });
     restoring = false;
     onChange?.();
   }
@@ -971,7 +972,7 @@ export function createBlockEditor(container, initialBody,
     blocks = parseBlocks(body);
     if (!blocks.length) blocks = [mkBlock("paragraph", "")];
     dirty = true;
-    renderAll();
+    renderAll({ skipSync: true });
   }
 
   // DOM → 블록 raw 동기화 (편집된 블록만)
@@ -1043,7 +1044,10 @@ export function createBlockEditor(container, initialBody,
   }
 
   // ---------- 렌더링 ----------
-  function renderAll() {
+  function renderAll({ skipSync = false } = {}) {
+    if (!skipSync && !restoring && container.isConnected) {
+      $$(".blk", container).forEach((el) => syncBlockFromDom(el));
+    }
     activeBlk = null;
     multiSelectMode = false; // DOM 교체로 선택이 사라지므로 다중 선택 모드 해제
     mouseDrag = null;
@@ -1687,6 +1691,7 @@ export function createBlockEditor(container, initialBody,
 
     let last = null;
     for (let i = 0; i < files.length; i++) {
+      if (lifecycle.signal.aborted) return;
       const file = files[i];
       const placeholder = placeholders[i];
       const st = placeholder.uploadState;
@@ -1696,11 +1701,13 @@ export function createBlockEditor(container, initialBody,
       paintUploadBlock(placeholder);
       try {
         const lines = await uploadMediaFile(file, (msg, info = {}) => {
+          if (lifecycle.signal.aborted) return;
           st.message = msg.replace(`${st.name} `, "");
           st.percent = info.percent ?? null;
           placeholder.raw = `⏳ ${msg}`;
           paintUploadBlock(placeholder);
         });
+        if (lifecycle.signal.aborted) return;
         st.state = "done";
         st.message = "업로드 완료";
         st.percent = 100;
@@ -1709,6 +1716,7 @@ export function createBlockEditor(container, initialBody,
         replaceBlock(placeholder, mediaBlocks);
         last = mediaBlocks[mediaBlocks.length - 1];
       } catch (e) {
+        if (lifecycle.signal.aborted) return;
         st.state = "error";
         st.message = friendlyErrorMessage(e);
         st.percent = null;
@@ -1718,6 +1726,7 @@ export function createBlockEditor(container, initialBody,
       }
       notify();
     }
+    if (lifecycle.signal.aborted) return;
     // 미디어 뒤에 이어 쓸 빈 문단 보장
     if (last && last.type === "media") {
       const list = findParentList(last.id);

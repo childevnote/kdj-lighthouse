@@ -175,9 +175,45 @@ function withSecurityHeaders(res) {
   });
 }
 
-async function parseJsonBody(request) {
+async function readTextLimited(request, maxBytes) {
+  const cl = Number(request.headers.get("content-length") || "");
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    throw new HttpError(413, "요청 본문이 너무 큽니다.");
+  }
+  if (!request.body || typeof request.body.getReader !== "function") {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new HttpError(413, "요청 본문이 너무 큽니다.");
+    }
+    return text;
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
   try {
-    const data = await request.json();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        throw new HttpError(413, "요청 본문이 너무 큽니다.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* ignore */ }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) { merged.set(c, offset); offset += c.byteLength; }
+  return new TextDecoder().decode(merged);
+}
+
+async function parseJsonBody(request, maxBytes = 4 * 1024 * 1024) {
+  try {
+    const raw = await readTextLimited(request, maxBytes);
+    const data = JSON.parse(raw);
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       throw new HttpError(400, "JSON 객체가 필요합니다.");
     }
@@ -628,6 +664,21 @@ async function verifyRpHash(authData, rpId) {
   return timingSafeEq(b64u(authData.slice(0, 32)), b64u(rpHash));
 }
 
+function csrfDenied(request, origin) {
+  if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") {
+    return null;
+  }
+  const sfs = (request.headers.get("sec-fetch-site") || "").toLowerCase();
+  if (sfs === "cross-site") {
+    return json({ error: "교차 출처 요청은 거부됩니다." }, 403);
+  }
+  const reqOrigin = request.headers.get("origin");
+  if (reqOrigin && reqOrigin !== origin) {
+    return json({ error: "교차 출처 요청은 거부됩니다." }, 403);
+  }
+  return null;
+}
+
 async function authRoute(request, env, url) {
   const db = env.DB;
   const rpId = url.hostname;
@@ -639,10 +690,8 @@ async function authRoute(request, env, url) {
       if (request.method !== "POST") {
         return json({ error: "POST로만 로그아웃할 수 있습니다." }, 405);
       }
-      const reqOrigin = request.headers.get("origin");
-      if (reqOrigin && reqOrigin !== origin) {
-        return json({ error: "교차 출처 로그아웃 요청은 거부됩니다." }, 403);
-      }
+      const denied = csrfDenied(request, origin);
+      if (denied) return json({ error: "교차 출처 로그아웃 요청은 거부됩니다." }, 403);
       return new Response(null, {
         status: 302,
         headers: {
@@ -653,6 +702,8 @@ async function authRoute(request, env, url) {
         },
       });
     }
+    const denied = csrfDenied(request, origin);
+    if (denied) return denied;
     if (request.method === "POST" && path === "/auth/login/options") {
       const retry = await authRateRetryAfter(db, "login", request)
         || await authRateRetryAfter(db, "login-options", request);
@@ -864,6 +915,9 @@ function validateNote(b, isUpdate = false) {
   if (b.date && !isValidDateStr(b.date)) return "날짜 형식이 올바르지 않습니다.";
   if (b.body !== undefined && b.body !== null && typeof b.body !== "string") {
     return "본문은 문자열이어야 합니다.";
+  }
+  if (typeof b.meta === "string" && b.meta.trim() !== "") {
+    try { JSON.parse(b.meta); } catch { return "메타데이터(meta) JSON 형식이 올바르지 않습니다."; }
   }
   return null;
 }
@@ -1219,6 +1273,15 @@ async function execBatch(db, descs) {
   return results;
 }
 
+const isUnrestorableSettingRow = (row) => {
+  if (row?.entity !== "settings") return false;
+  let before = null;
+  if (row.before_json) { try { before = JSON.parse(row.before_json); } catch { return true; } }
+  const key = before?.key ?? row.entity_id;
+  if (!key || typeof key !== "string" || PROTECTED_SETTING_KEYS.has(key)) return true;
+  return before != null && !("key" in before && "value" in before);
+};
+
 // history 행 1건의 역적용 문장 + 복원 기록 문장 생성
 function inverseDescs(row, current, batchId) {
   const before = row.before_json ? JSON.parse(row.before_json) : null;
@@ -1233,6 +1296,9 @@ function inverseDescs(row, current, batchId) {
     throw new HttpError(400, "변경 기록 정리 기록은 복원할 수 없습니다.");
   }
   if (row.entity === "settings") {
+    if (isUnrestorableSettingRow(row)) {
+      throw new HttpError(400, "보안·전용 설정 기록은 복원할 수 없습니다.");
+    }
     if (!before) {
       descs.push({ sql: "DELETE FROM settings WHERE user_id = ? AND key = ?", binds: [USER_ID, row.entity_id] });
     } else {
@@ -1388,6 +1454,9 @@ async function handleAdminHistory(request, env, db, url, segs) {
     if (target.entity === "history") {
       return json({ error: "변경 기록 정리 기록은 복원할 수 없습니다." }, 400);
     }
+    if (mode === "single" && isUnrestorableSettingRow(target)) {
+      return json({ error: "보안·전용 설정 기록은 복원할 수 없습니다." }, 400);
+    }
     const rows = mode === "point"
       ? (await db.prepare(
           "SELECT id, created_at, actor, menu, title, action, summary FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?")
@@ -1429,17 +1498,26 @@ async function handleAdminHistory(request, env, db, url, segs) {
     if (rows.some((r) => r.entity === "files" || r.entity === "history")) {
       return json({ error: "파일 삭제·변경 기록 정리 기록이 포함돼 있어 복원할 수 없습니다." }, 400);
     }
+    if (mode === "single" && isUnrestorableSettingRow(rows[0])) {
+      return json({ error: "보안·전용 설정 기록은 복원할 수 없습니다." }, 400);
+    }
+    const restorableRows = mode === "point"
+      ? rows.filter((r) => !isUnrestorableSettingRow(r))
+      : rows;
+    if (!restorableRows.length) {
+      return json({ error: "보안·전용 설정 기록은 복원할 수 없습니다." }, 400);
+    }
     const batchId = "restore-" + Date.now().toString(36) + "-" +
-      Math.random().toString(36).slice(2, 8);
+      crypto.randomUUID().slice(0, 8);
     // 현재 상태는 역적용 전에 전부 읽어 복원 기록의 before로 남긴다.
     // 같은 대상이 여러 번 바뀌었으면 역순 적용이므로 첫(최신) 현재 상태만 정확하면 된다.
     const descs = [];
-    for (const row of rows) {
+    for (const row of restorableRows) {
       const current = await currentStateOf(db, row);
       descs.push(...inverseDescs(row, current, batchId));
     }
     await execBatch(db, descs);
-    return json({ ok: true, restored: rows.length, batch_id: batchId });
+    return json({ ok: true, restored: restorableRows.length, batch_id: batchId });
   }
 
   return null;
@@ -2054,6 +2132,17 @@ const yahooNewsUrl = (ticker) =>
 // 종목 뉴스 대상은 개인 포지션이라 코드에 두지 않는다.
 // DB settings.news_stocks ([{tag,query,interval?,must?,ticker?,google_query?}])가 정본,
 // 없으면 일반 증시 뉴스 1건으로 폴백한다.
+const safeHttpUrl = (raw) => {
+  try {
+    const u = new URL(String(raw || "").trim());
+    return (u.protocol === "https:" || u.protocol === "http:") ? u.href : null;
+  } catch { return null; }
+};
+function compileMustRegex(pattern) {
+  const s = String(pattern || "");
+  if (!s || s.length > 200) return null;
+  try { return new RegExp(s, "i"); } catch { return null; }
+}
 async function newsStockSources(db) {
   let list = null;
   try {
@@ -2065,13 +2154,16 @@ async function newsStockSources(db) {
   if (!Array.isArray(list) || !list.length) {
     return [{ tag: null, url: bingNewsUrl("증시") }];
   }
-  return list.filter((x) => x && x.query).map((x) => ({
-    tag: x.tag || null,
-    url: bingNewsUrl(String(x.query), Number(x.interval) || 7),
-    ...(x.must ? { must: new RegExp(String(x.must), "i") } : {}),
-    _googleQuery: x.google_query || x.query,
-    _ticker: x.ticker || null,
-  }));
+  return list.filter((x) => x && x.query).map((x) => {
+    const must = x.must ? compileMustRegex(x.must) : null;
+    return {
+      tag: x.tag || null,
+      url: bingNewsUrl(String(x.query), Number(x.interval) || 7),
+      ...(must ? { must } : {}),
+      _googleQuery: x.google_query || x.query,
+      _ticker: x.ticker || null,
+    };
+  });
 }
 
 const NEWS_FALLBACK = {
@@ -2079,10 +2171,12 @@ const NEWS_FALLBACK = {
 };
 
 function decodeXmlEntities(s) {
+  const safeCodePoint = (n) =>
+    (Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "");
   return String(s ?? "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => safeCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => safeCodePoint(Number(d)))
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
     .replace(/&nbsp;/g, " ")
@@ -2131,12 +2225,16 @@ function parseRssItems(xml, { source = null, tag = null, must = null } = {}) {
   for (const m of text.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/g)) {
     const raw = m[1];
     let title = rssField(raw, "title");
-    let link = rssField(raw, "link");
-    if (!title || !/^https?:\/\//i.test(link)) continue;
-    // Bing 뉴스 링크는 apiclick 리다이렉트라 실제 기사 URL을 꺼낸다
-    const apiclick = link.match(/bing\.com\/news\/apiclick\.aspx\?[^#]*[?&]url=([^&]+)/);
+    let link = safeHttpUrl(rssField(raw, "link"));
+    if (!title || !link) continue;
+    // Bing 뉴스 링크는 apiclick 리다이렉트라 실제 기사 URL을 꺼낸 뒤 스킴을 재검증한다
+    const apiclick = link.match(/bing\.com\/news\/apiclick\.aspx\?(?:[^#]*&)?url=([^&]+)/);
     if (apiclick) {
-      try { link = decodeURIComponent(apiclick[1]); } catch { /* 원본 링크 유지 */ }
+      try {
+        const decoded = safeHttpUrl(decodeURIComponent(apiclick[1]));
+        if (!decoded) continue;
+        link = decoded;
+      } catch { continue; }
     }
     if (must && !must.test(title)) continue;
     // 연합뉴스 저작권 고지 같은 비기사 항목 제외
@@ -2179,9 +2277,11 @@ function parseTrendsItems(xml) {
     const artUrl = news ? rssField(news, "ht:news_item_url") : "";
     const artSource = news ? rssField(news, "ht:news_item_source") : "";
     const pub = parseNewsDate(raw);
+    const safeLink = safeHttpUrl(artUrl) || safeHttpUrl(rssField(raw, "link"))
+      || "https://trends.google.com/trending?geo=KR";
     items.push({
       title: artTitle || keyword,
-      link: /^https?:\/\//i.test(artUrl) ? artUrl : (rssField(raw, "link") || "https://trends.google.com/trending?geo=KR"),
+      link: safeLink,
       source: artSource || "구글 트렌드",
       tag: `${rank}위 ${keyword}`,
       published_at: Number.isFinite(pub) ? new Date(pub).toISOString() : null,
@@ -2781,17 +2881,12 @@ async function handleReports(request, env, db, url, segs, actor) {
         ? "user_id = ? AND (date LIKE ? ESCAPE '\\' OR kind LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"
         : "user_id = ?";
       const dateBinds = rq ? [USER_ID, likePat(rq), likePat(rq), likePat(rq)] : [USER_ID];
-      const [datesRes, countRes] = await Promise.all([
-        db.prepare(`SELECT DISTINCT date FROM reports WHERE ${dateWhere} ORDER BY date DESC LIMIT ? OFFSET ?`)
-          .bind(...dateBinds, limit, pg.offset).all(),
-        db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM reports WHERE ${dateWhere}`)
-          .bind(...dateBinds).first(),
-      ]);
+      const countRes = await db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM reports WHERE ${dateWhere}`)
+        .bind(...dateBinds).first();
       total = countRes?.c ?? 0;
-      const dates = datesRes.results.map((r) => r.date);
-      if (!dates.length) return json({ reports: [], total, page: pg.page, per_page: pg.per_page });
-      sql += ` AND date IN (${dates.map(() => "?").join(",")}) ORDER BY date DESC`;
-      binds.push(...dates);
+      if (!total) return json({ reports: [], total, page: pg.page, per_page: pg.per_page });
+      sql += ` AND date IN (SELECT DISTINCT date FROM reports WHERE ${dateWhere} ORDER BY date DESC LIMIT ? OFFSET ?) ORDER BY date DESC, id DESC`;
+      binds.push(...dateBinds, limit, pg.offset);
       const rows = (await db.prepare(sql).bind(...binds).all()).results;
       return json({ reports: mergeReportRows(rows), total, page: pg.page, per_page: pg.per_page });
     }
@@ -4222,7 +4317,10 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
 
 // 단축어 본문은 JSON { "text": "..." } 한 가지 형식만 받는다.
 async function parseShortcutText(request) {
-  const raw = await request.text().catch(() => "");
+  const raw = await readTextLimited(request, 256 * 1024).catch((e) => {
+    if (e instanceof HttpError) throw e;
+    return "";
+  });
   let parsed = null;
   try { parsed = JSON.parse(raw); } catch { return null; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
@@ -4570,10 +4668,14 @@ function parseBenefitOcr(text) {
           /^(토스프라임|페이스페이).*(캐시백|적립|할인)$/.test(merchant)) {
         merchant = lastTextLine;
       }
-      if (merchant) dates.push({ date, merchant });
+      if (merchant) {
+        dates.push({ date, merchant });
+        lastTextLine = "";
+      }
       continue;
     }
-    const am = line.match(/\+?\s*(\d[\d,]*)\s*원/);
+    const am = line.match(/([+\-−–—])?\s*(\d[\d,]*)\s*원/);
+    const isNegAmount = Boolean(am && /[\-−–—]/.test(am[1] || ""));
     if (/총\s*받은|합계|총액/.test(line)) {
       // 합계 금액이 같은 줄에 있으면 그 금액만 버리고, 다음 줄에
       // 있으면 다음 금액 하나만 버린다 (첫 항목 금액을 버리지 않게).
@@ -4589,9 +4691,13 @@ function parseBenefitOcr(text) {
     const kw = isTabLine ? null : kindWordOf(line);
     if (kw) kindWords.push(kw);
     if (am) {
-      const amount = Number(am[1].replace(/,/g, ""));
-      if (skipNextAmount) { skipNextAmount = false; continue; }
-      if (amount > 0) amounts.push(amount);
+      const amount = Number(am[2].replace(/,/g, ""));
+      if (skipNextAmount) {
+        skipNextAmount = false;
+        const looksLikeItem = dates.length > 0 || /%|할인|적립|캐시백/.test(line);
+        if (!looksLikeItem) continue;
+      }
+      if (!isNegAmount && amount > 0) amounts.push(amount);
       continue;
     }
     // 제목 첫 줄(종류 단어 없이 %·카드·페이 표기만 있는 줄)은 가맹점이
@@ -5134,27 +5240,34 @@ async function handleNotes(request, db, url, segs, actor) {
     sql += " AND pinned_at IS NULL";
     const group = (url.searchParams.get("group") || "").trim();
     if (kind === "project" && group) {
-      if (group === "기타") sql += " AND COALESCE(json_extract(meta, '$.root'), '기타') = '기타'";
-      else { sql += " AND json_extract(meta, '$.root') = ?"; binds.push(group); }
+      if (group === "기타") sql += " AND COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.root') END, '기타') = '기타'";
+      else { sql += " AND json_valid(meta) AND json_extract(meta, '$.root') = ?"; binds.push(group); }
     }
     // 설교노트 종류 필터: meta.category 단일 값
     const category = (url.searchParams.get("category") || "").trim();
     if (kind === "sermon" && category === "__none__") {
-      sql += " AND json_extract(meta, '$.category') IS NULL";
+      sql += " AND (NOT json_valid(meta) OR json_extract(meta, '$.category') IS NULL)";
     } else if (kind === "sermon" && category) {
-      sql += " AND json_extract(meta, '$.category') = ?";
+      sql += " AND json_valid(meta) AND json_extract(meta, '$.category') = ?";
       binds.push(category);
     }
-    // 업무 일지 종류 필터: meta.종류는 JSON 배열 문자열('["업무","환경"]').
+    // 업무 일지 종류 필터: meta.종류는 JSON 배열 문자열('["업무","환경"]') 또는 배열.
     // tag 반복 파라미터·tags 쉼표 목록으로 다중선택(선택 중 하나라도 있으면 표시).
+    const WORKLOG_TAGS_SQL = `CASE WHEN json_valid(meta) THEN
+      CASE WHEN json_valid(json_extract(meta, '$.종류')) THEN
+        CASE WHEN json_type(json_extract(meta, '$.종류')) = 'array'
+             THEN json_extract(meta, '$.종류') ELSE '[]' END
+      ELSE '[]' END
+    ELSE '[]' END`;
     const selectedTags = [...new Set([
       ...url.searchParams.getAll("tag"),
       ...(url.searchParams.get("tags") || "").split(","),
     ].map((v) => v.trim()).filter(Boolean))];
     if (kind === "worklog" && selectedTags.length) {
-      sql += ` AND EXISTS (SELECT 1 FROM json_each(json_extract(meta, '$.종류'))
-                 WHERE value IN (${selectedTags.map(() => "?").join(",")}))`;
-      binds.push(...selectedTags);
+      sql += ` AND json_valid(meta) AND EXISTS (
+                 SELECT 1 FROM json_each(${WORKLOG_TAGS_SQL})
+                 WHERE value IN (SELECT value FROM json_each(?)))`;
+      binds.push(JSON.stringify(selectedTags));
     }
     // 공통 연월·날짜 유무 필터 (날짜형 노트가 쌓이는 전 종류)
     const month = (url.searchParams.get("month") || "").trim();
@@ -5168,20 +5281,20 @@ async function handleNotes(request, db, url, segs, actor) {
     // 설교자·본문 필터 (설교 본문은 배열, 묵상 본문은 문자열)
     const preacher = (url.searchParams.get("preacher") || "").trim();
     if (kind === "sermon" && preacher === "__none__") {
-      sql += " AND COALESCE(json_extract(meta, '$.preacher'), '') = ''";
+      sql += " AND COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.preacher') END, '') = ''";
     } else if (kind === "sermon" && preacher) {
-      sql += " AND json_extract(meta, '$.preacher') = ?";
+      sql += " AND json_valid(meta) AND json_extract(meta, '$.preacher') = ?";
       binds.push(preacher);
     }
     const passage = (url.searchParams.get("passage") || "").trim();
     if (kind === "sermon" && passage) {
-      sql += ` AND EXISTS (SELECT 1 FROM json_each(
+      sql += ` AND json_valid(meta) AND EXISTS (SELECT 1 FROM json_each(
                  CASE WHEN json_type(meta, '$.passage') = 'array'
                       THEN json_extract(meta, '$.passage') ELSE '[]' END)
                  WHERE value = ?)`;
       binds.push(passage);
     } else if (kind === "qt" && passage) {
-      sql += " AND json_extract(meta, '$.passage') = ?";
+      sql += " AND json_valid(meta) AND json_extract(meta, '$.passage') = ?";
       binds.push(passage);
     }
     // 메일 상태 필터: 건수가 0보다 큰 기록만
@@ -5189,26 +5302,27 @@ async function handleNotes(request, db, url, segs, actor) {
       review: "검토 필요", new: "신규", read: "읽음 처리", deleted: "삭제 처리",
     };
     const mailState = (url.searchParams.get("mail_state") || "").trim();
-    if (kind === "mail" && MAIL_STATE_KEYS[mailState]) {
-      sql += ` AND CAST(COALESCE(json_extract(meta, '$."${MAIL_STATE_KEYS[mailState]}"'), 0) AS REAL) > 0`;
+    if (kind === "mail" && Object.hasOwn(MAIL_STATE_KEYS, mailState)) {
+      sql += ` AND json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."${MAIL_STATE_KEYS[mailState]}"'), 0) AS REAL) > 0`;
     }
     const countSql = sql.replace(/^SELECT [\s\S]*? FROM notes/, "SELECT COUNT(*) AS c FROM notes");
     const countBinds = nq ? binds.slice(2) : [...binds]; // 스니펫 플레이스홀더 2개 제외
     // 목록 컬럼 정렬 (화이트리스트). 기본은 날짜 내림차순, 검색은 제목 일치 우선.
+    const jv = (expr, fallback = "''") => `CASE WHEN json_valid(meta) THEN ${expr} ELSE ${fallback} END`;
     const SORT_EXPR = {
       title: "title", date: "date",
       // 등록날짜 표시는 meta 생성 일시 우선이라 정렬 기준도 표시값과 맞춘다
-      created: 'COALESCE(json_extract(meta, \'$.notion_created\'), json_extract(meta, \'$."생성 일시"\'), created_at)',
+      created: `COALESCE(${jv('json_extract(meta, \'$.notion_created\')', 'NULL')}, ${jv('json_extract(meta, \'$."생성 일시"\')', 'NULL')}, created_at)`,
       updated: "updated_at",
       body_len: "length(COALESCE(body, ''))",
-      tag: "COALESCE(json_extract(json_extract(meta, '$.종류'), '$[0]'), '')",
-      preacher: "COALESCE(json_extract(meta, '$.preacher'), '')",
-      category: "COALESCE(json_extract(meta, '$.category'), '')",
-      passage: "COALESCE(json_extract(meta, '$.passage[0]'), json_extract(meta, '$.passage'), '')",
-      mail_new: 'CAST(COALESCE(json_extract(meta, \'$."신규"\'), 0) AS REAL)',
-      mail_read: 'CAST(COALESCE(json_extract(meta, \'$."읽음 처리"\'), 0) AS REAL)',
-      mail_review: 'CAST(COALESCE(json_extract(meta, \'$."검토 필요"\'), 0) AS REAL)',
-      mail_deleted: 'CAST(COALESCE(json_extract(meta, \'$."삭제 처리"\'), 0) AS REAL)',
+      tag: `COALESCE(json_extract(${WORKLOG_TAGS_SQL}, '$[0]'), '')`,
+      preacher: `COALESCE(${jv("json_extract(meta, '$.preacher')", "NULL")}, '')`,
+      category: `COALESCE(${jv("json_extract(meta, '$.category')", "NULL")}, '')`,
+      passage: `COALESCE(${jv("json_extract(meta, '$.passage[0]')", "NULL")}, ${jv("json_extract(meta, '$.passage')", "NULL")}, '')`,
+      mail_new: jv('CAST(COALESCE(json_extract(meta, \'$."신규"\'), 0) AS REAL)', "0"),
+      mail_read: jv('CAST(COALESCE(json_extract(meta, \'$."읽음 처리"\'), 0) AS REAL)', "0"),
+      mail_review: jv('CAST(COALESCE(json_extract(meta, \'$."검토 필요"\'), 0) AS REAL)', "0"),
+      mail_deleted: jv('CAST(COALESCE(json_extract(meta, \'$."삭제 처리"\'), 0) AS REAL)', "0"),
     };
     const sortKey = url.searchParams.get("sort");
     const sortDir = url.searchParams.get("dir") === "asc" ? "ASC" : "DESC";
@@ -5246,24 +5360,24 @@ async function handleNotes(request, db, url, segs, actor) {
       .bind(USER_ID, kind).all().then((r) => r.results);
     if (kind === "project")
       facetQueries.groups = db.prepare(
-        `SELECT COALESCE(json_extract(meta, '$.root'), '기타') AS root, COUNT(*) AS c
+        `SELECT COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.root') END, '기타') AS root, COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = 'project'${facetExcl} GROUP BY root`)
         .bind(USER_ID).all().then((r) => r.results);
     if (kind === "sermon") {
       facetQueries.tags = db.prepare(
-        `SELECT json_extract(meta, '$.category') AS tag, COUNT(*) AS c
+        `SELECT CASE WHEN json_valid(meta) THEN json_extract(meta, '$.category') END AS tag, COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY tag ORDER BY c DESC, tag`)
         .bind(USER_ID).all().then((r) => r.results);
       facetQueries.preachers = db.prepare(
-        `SELECT COALESCE(NULLIF(json_extract(meta, '$.preacher'), ''), '__none__') AS preacher,
+        `SELECT COALESCE(NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.preacher') END, ''), '__none__') AS preacher,
                 COUNT(*) AS c FROM notes
          WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY preacher ORDER BY c DESC, preacher`)
         .bind(USER_ID).all().then((r) => r.results);
       facetQueries.passages = db.prepare(
         `SELECT je.value AS passage, COUNT(*) AS c
-         FROM notes, json_each(CASE WHEN json_type(meta, '$.passage') = 'array'
+         FROM notes, json_each(CASE WHEN json_valid(meta) AND json_type(meta, '$.passage') = 'array'
               THEN json_extract(meta, '$.passage') ELSE '[]' END) je
          WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY je.value ORDER BY c DESC, passage`)
@@ -5273,22 +5387,22 @@ async function handleNotes(request, db, url, segs, actor) {
       facetQueries.passages = db.prepare(
         `SELECT json_extract(meta, '$.passage') AS passage, COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = 'qt'${facetExcl}
-           AND COALESCE(json_extract(meta, '$.passage'), '') <> ''
+           AND json_valid(meta) AND COALESCE(json_extract(meta, '$.passage'), '') <> ''
          GROUP BY passage ORDER BY c DESC, passage`)
         .bind(USER_ID).all().then((r) => r.results);
     if (kind === "mail")
       facetQueries.mail_states = db.prepare(
         `SELECT
-           SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."검토 필요"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS review,
-           SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."신규"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS new,
-           SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."읽음 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS read,
-           SUM(CASE WHEN CAST(COALESCE(json_extract(meta, '$."삭제 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS deleted
+           SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."검토 필요"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS review,
+           SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."신규"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS new,
+           SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."읽음 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS read,
+           SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."삭제 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS deleted
          FROM notes WHERE user_id = ? AND kind = 'mail'${facetExcl}`)
         .bind(USER_ID).first();
     if (kind === "worklog")
       facetQueries.tags = db.prepare(
         `SELECT je.value AS tag, COUNT(*) AS c
-         FROM notes, json_each(json_extract(meta, '$.종류')) je
+         FROM notes, json_each(${WORKLOG_TAGS_SQL}) je
          WHERE notes.user_id = ? AND kind = 'worklog' AND notes.pinned_at IS NULL
          GROUP BY je.value ORDER BY c DESC, tag`)
         .bind(USER_ID).all().then((r) => r.results);
@@ -6458,12 +6572,23 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       // 종목 교체처럼 사용자가 화면에서 한 가벼운 변경은 변경 기록을 남기지 않는다.
       // 기록 생략은 세션 사용자 요청에서만 허용한다 (API 토큰·스킬은 항상 기록).
       const skipHistory = actor === "사용자" && b.skip_history === true;
-      await atomicWrite(db, [{
-        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
-         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-        binds: [USER_ID, JSON.stringify(plan)],
-      }], skipHistory ? [] : [rowChangeDesc(actor, "settings", before,
-        { key: "workout_plan", value: JSON.stringify(plan) })]);
+      const nextValue = JSON.stringify(plan);
+      const writeDesc = before
+        ? {
+            sql: "UPDATE settings SET value = ? WHERE user_id = ? AND key = 'workout_plan' AND value IS ?",
+            binds: [nextValue, USER_ID, before.value],
+          }
+        : {
+            sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
+                  ON CONFLICT(user_id, key) DO NOTHING`,
+            binds: [USER_ID, nextValue],
+          };
+      const results = await atomicWrite(db, [writeDesc],
+        skipHistory ? [] : [rowChangeDesc(actor, "settings", before,
+          { key: "workout_plan", value: nextValue }, null, true)]);
+      if (!(results[0]?.meta?.changes > 0)) {
+        return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
       return json({ ok: true, plan });
     }
     return json({ error: "not found" }, 404);
@@ -6508,14 +6633,15 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     }
     const toFailure = b.to_failure ? 1 : 0;
     const done = b.done ? 1 : 0;
-    // 기록 연결은 종목 고정 ID 기준 (구버전 클라이언트는 종목명 폴백)
-    const before = exerciseId
-      ? await db.prepare(
+    const findWorkoutBefore = () => exerciseId
+      ? db.prepare(
         "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise_id = ? AND set_no = ?"
       ).bind(USER_ID, date, exerciseId, setNo).first()
-      : await db.prepare(
+      : db.prepare(
         "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
       ).bind(USER_ID, date, exercise, setNo).first();
+    // 기록 연결은 종목 고정 ID 기준 (구버전 클라이언트는 종목명 폴백)
+    let before = await findWorkoutBefore();
     // 횟수가 0이거나 비어 있으면 기록하지 않는다. 기존 기록이 있으면 지운다.
     if (reps == null || reps === 0) {
       if (before) {
@@ -6527,24 +6653,56 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       return json({ ok: true, deleted: !!before, item: null });
     }
     const now = new Date().toISOString();
-    const rowId = before?.id ?? await nextRowId(db, "workout_logs");
-    const after = { ...before, id: rowId, user_id: USER_ID, date, exercise,
-      exercise_id: exerciseId ?? before?.exercise_id ?? null,
-      set_no: setNo, weight, reps, to_failure: toFailure, done,
-      created_at: before?.created_at || now, updated_at: now };
-    await atomicWrite(db, [{
-      sql: `INSERT INTO workout_logs
-         (id, user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         exercise = excluded.exercise, exercise_id = excluded.exercise_id,
-         weight = excluded.weight, reps = excluded.reps,
-         to_failure = excluded.to_failure, done = excluded.done,
-         updated_at = excluded.updated_at`,
-      binds: [rowId, USER_ID, date, exercise, after.exercise_id, setNo, weight, reps,
-        toFailure, done, after.created_at, now],
-    }], [rowChangeDesc(actor, "workout_logs", before, after)]);
-    return json({ ok: true, item: after });
+    if (before) {
+      const after = { ...before, user_id: USER_ID, date, exercise,
+        exercise_id: exerciseId ?? before?.exercise_id ?? null,
+        set_no: setNo, weight, reps, to_failure: toFailure, done,
+        created_at: before.created_at || now, updated_at: now };
+      await atomicWrite(db, [{
+        sql: `UPDATE workout_logs
+              SET exercise = ?, exercise_id = ?, weight = ?, reps = ?,
+                  to_failure = ?, done = ?, updated_at = ?
+              WHERE id = ? AND user_id = ?`,
+        binds: [exercise, after.exercise_id, weight, reps, toFailure, done, now, before.id, USER_ID],
+      }], [rowChangeDesc(actor, "workout_logs", before, after)]);
+      return json({ ok: true, item: after });
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const rowId = await nextRowId(db, "workout_logs");
+      const after = { id: rowId, user_id: USER_ID, date, exercise,
+        exercise_id: exerciseId ?? null,
+        set_no: setNo, weight, reps, to_failure: toFailure, done,
+        created_at: now, updated_at: now };
+      try {
+        await atomicWrite(db, [{
+          sql: `INSERT INTO workout_logs
+             (id, user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          binds: [rowId, USER_ID, date, exercise, after.exercise_id, setNo, weight, reps,
+            toFailure, done, now, now],
+        }], [rowChangeDesc(actor, "workout_logs", null, after)]);
+        return json({ ok: true, item: after });
+      } catch (e) {
+        const msg = String(e?.message || e);
+        if (!/UNIQUE constraint failed/i.test(msg)) throw e;
+        before = await findWorkoutBefore();
+        if (before) {
+          const updated = { ...before, user_id: USER_ID, date, exercise,
+            exercise_id: exerciseId ?? before.exercise_id ?? null,
+            set_no: setNo, weight, reps, to_failure: toFailure, done,
+            created_at: before.created_at || now, updated_at: now };
+          await atomicWrite(db, [{
+            sql: `UPDATE workout_logs
+                  SET exercise = ?, exercise_id = ?, weight = ?, reps = ?,
+                      to_failure = ?, done = ?, updated_at = ?
+                  WHERE id = ? AND user_id = ?`,
+            binds: [exercise, updated.exercise_id, weight, reps, toFailure, done, now, before.id, USER_ID],
+          }], [rowChangeDesc(actor, "workout_logs", before, updated)]);
+          return json({ ok: true, item: updated });
+        }
+        if (attempt === 2) throw e;
+      }
+    }
   }
   return json({ error: "not found" }, 404);
 }
@@ -6693,16 +6851,17 @@ async function handleRegistry(request, env, db, segs, actor) {
 // 업로드는 세션 전용 (files는 토큰 허용 목록에 없음). 원본 그대로 저장하되
 // HEIC/TIFF는 클라이언트가 변환한 WebP 표시본만 받는다 (원본 미보관).
 async function handleFileUpload(request, db, actor) {
-  const body = await parseJsonBody(request);
+  const body = await parseJsonBody(request, 30 * 1024 * 1024);
   const check = (f) => {
     if (!f || typeof f !== "object") throw new HttpError(400, "파일 정보가 필요합니다.");
     const name = String(f.name || "파일").slice(0, 200);
     const mime = String(f.mime || "").split(";")[0].trim().toLowerCase();
     const data = String(f.data || "");
-    if (!/^[A-Za-z0-9+/=]+$/.test(data) || !data) {
+    if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
       throw new HttpError(400, "파일 데이터가 올바르지 않습니다.");
     }
-    const size = Math.floor((data.length * 3) / 4);
+    const pad = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+    const size = Math.floor((data.length * 3) / 4) - pad;
     const isVideo = UPLOAD_VIDEO_MIMES.has(mime);
     const isImage = UPLOAD_IMAGE_MIMES.has(mime);
     const isFile = UPLOAD_FILE_MIMES.has(mime);
@@ -6845,8 +7004,14 @@ async function handleBackup(db) {
 // 전체를 한 batch(트랜잭션)로 실행해 중간 실패 시 기존 데이터가 그대로 남는다.
 // 인증 비밀(passkeys·shortcut_tokens·session_version)은 백업에 없어 건드리지 않는다.
 async function handleBackupImport(request, db) {
-  const raw = await request.text().catch(() => "");
-  if (!raw || raw.length > 64 * 1024 * 1024) {
+  let raw = "";
+  try {
+    raw = await readTextLimited(request, 64 * 1024 * 1024);
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: "백업 파일이 너무 큽니다." }, e.status);
+    raw = "";
+  }
+  if (!raw) {
     return json({ error: "백업 파일이 비었거나 너무 큽니다." }, 400);
   }
   let data;
@@ -6863,8 +7028,7 @@ async function handleBackupImport(request, db) {
   await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db),
     ensureWorkouts(db), ensureVersionColumns(db), ensureNotePins(db), ensureBenefitLedger(db),
     ensureExpenseSource(db), ensureIdempotency(db)]);
-  const descs = [];
-  const counts = {};
+  const plans = [];
   for (const t of BACKUP_TABLES) {
     if (t === "users") continue; // 사용자 행은 교체하지 않는다 (세션·FK 유지)
     const rows = data.tables[t];
@@ -6875,15 +7039,35 @@ async function handleBackupImport(request, db) {
     const cols = (await db.prepare(`PRAGMA table_info(${t})`).all()).results
       .map((c) => c.name);
     if (!cols.length) continue;
+    const hasUserId = cols.includes("user_id");
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        return json({ error: `백업 행 형식이 올바르지 않습니다: ${t}` }, 400);
+      }
+      if (hasUserId && "user_id" in row && Number(row.user_id) !== USER_ID) {
+        return json({ error: `백업 user_id가 일치하지 않습니다: ${t}` }, 400);
+      }
+      if (t === "notes" && typeof row.meta === "string" && row.meta !== "") {
+        try { JSON.parse(row.meta); } catch {
+          return json({ error: "노트 meta JSON 형식이 올바르지 않습니다." }, 400);
+        }
+      }
+    }
+    plans.push({ t, cols, rows });
+  }
+  const descs = [];
+  const counts = {};
+  // FK 자식 테이블부터 삭제(예: shortcut_benefit_lines → expenses)
+  for (let i = plans.length - 1; i >= 0; i--) {
+    const { t } = plans[i];
     // 세션 버전은 삭제·복원하지 않는다 (복원 시 옛 세션 부활 및 현재 세션 만료 방지)
     descs.push({
       sql: t === "settings" ? "DELETE FROM settings WHERE key != 'session_version'" : `DELETE FROM ${t}`,
       binds: [],
     });
+  }
+  for (const { t, cols, rows } of plans) {
     for (const row of rows) {
-      if (!row || typeof row !== "object" || Array.isArray(row)) {
-        return json({ error: `백업 행 형식이 올바르지 않습니다: ${t}` }, 400);
-      }
       // 세션 버전은 복원하지 않는다 (옛 세션 부활 방지)
       if (t === "settings" && row.key === "session_version") continue;
       const useCols = cols.filter((c) => c in row);
@@ -7165,7 +7349,14 @@ async function onRequest(context) {
       // 화면 JS 오류 원문 기록 (세션 전용 — API 토큰 화이트리스트에도 없음).
       // 화면에는 공통 안내만 보이고, 원문은 여기서 api_errors로 남긴다.
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
-      const body = await request.json().catch(() => ({}));
+      let body = {};
+      try {
+        body = await parseJsonBody(request, 16 * 1024);
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 413) {
+          return json({ error: e.message }, 413);
+        }
+      }
       const message = String(body?.message || "").slice(0, 1000);
       if (message) {
         const ctxLabel = [body?.context, body?.path].filter(Boolean).join(" ").slice(0, 160);
@@ -8019,6 +8210,10 @@ async function handleFetch(request, env, ctx) {
       if (!tokenAllowed(request.method, path)) {
         return json({ error: "forbidden" }, 403);
       }
+    }
+    if (!isShortcutPost && authed && !authorized(request, env)) {
+      const denied = csrfDenied(request, url.origin);
+      if (denied) return denied;
     }
     return onRequest({ request, env, ctx, params: { path } });
   }

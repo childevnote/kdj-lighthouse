@@ -905,7 +905,7 @@ html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
 .note-head { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
 .note-head .btn { display: inline-flex; align-items: center; text-decoration: none; }
 .note-save-status { color: var(--muted-foreground); font-size: 13px; white-space: nowrap; }
-.note-save-status.fail { color: var(--destructive, #991b1b); cursor: pointer; font-weight: 650; }
+.note-save-status.fail { color: var(--up); cursor: pointer; font-weight: 650; }
 .note-title { font-size: 25px; font-weight: 800; letter-spacing: -0.02em; margin: 0 0 8px; }
 .note-meta { color: var(--muted-foreground); font-size: 13.5px; margin-bottom: 22px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .note-doc { padding: 28px 32px; }
@@ -1006,7 +1006,7 @@ html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
 .blk-menu { max-height: 70vh; }
 .blk-menu-label { font-size: 12px; font-weight: 700; color: var(--muted-foreground); padding: 6px 10px 2px; }
 .blk-menu-sep { border-top: 1px solid var(--border); margin: 6px 4px; }
-.blk-menu-danger { color: var(--destructive, #991b1b); }
+.blk-menu-danger { color: var(--up); }
 .fmt-bar {
   position: absolute; z-index: 95; display: flex; gap: 2px; padding: 4px;
   background: var(--card); border: 1px solid var(--border); border-radius: 10px;
@@ -2066,7 +2066,7 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   background: color-mix(in srgb, var(--down) 16%, transparent); border-radius: 6px;
 }
 .fmt-bar { flex-wrap: wrap; max-width: calc(100vw - 16px); }
-.fmt-color-a { border-bottom: 3px solid var(--destructive, #991b1b); font-weight: 800; }
+.fmt-color-a { border-bottom: 3px solid var(--up); font-weight: 800; }
 .fmt-color-pop {
   position: absolute; top: calc(100% + 6px); right: 0; width: 230px; padding: 8px;
   background: var(--card); border: 1px solid var(--border); border-radius: 12px;
@@ -2144,7 +2144,7 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .news-tag-sub { opacity: .65; }
 .md-date-mention {
   display: inline-block; padding: 0 6px; border-radius: 6px;
-  background: var(--accent-soft, rgba(30,64,175,.14)); color: var(--accent, #1e40af);
+  background: color-mix(in srgb, var(--down) 14%, transparent); color: var(--down);
   font-size: .92em; font-weight: 600; white-space: nowrap;
 }
 .md-figure { margin: 8px 0; }
@@ -2157,20 +2157,20 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .md-align-right figcaption { text-align: right; }
 .md-pdf iframe {
   width: 100%; height: min(70vh, 640px); border: 1px solid var(--border);
-  border-radius: 10px; background: var(--surface);
+  border-radius: 10px; background: var(--card);
 }
 .md-pdf .md-file-link { display: inline-block; margin-top: 6px; }
 .md-audio { width: 100%; margin: 6px 0; }
 .md-embed iframe {
-  border-radius: 10px; background: var(--surface-muted, #f2f2f2);
+  border-radius: 10px; background: var(--muted);
 }
 .md-math { overflow-x: auto; padding: 6px 0; text-align: center; }
 .md-math-inline { white-space: nowrap; }
 .md-mermaid { overflow-x: auto; text-align: center; padding: 8px 0; }
 .md-mermaid svg { max-width: 100%; height: auto; }
-.md-mermaid-error { color: var(--danger, #991b1b); font-size: 13px; }
+.md-mermaid-error { color: var(--up); font-size: 13px; }
 .md-sync {
-  border: 1px solid var(--border); border-left: 3px solid var(--accent, #1e40af);
+  border: 1px solid var(--border); border-left: 3px solid var(--down);
   border-radius: 10px; padding: 8px 12px; margin: 8px 0;
 }
 .md-sync-label { font-size: 12px; font-weight: 700; color: var(--muted-foreground); margin-bottom: 4px; }
@@ -2185,26 +2185,26 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px;
 }
 .blk-table-tools button {
-  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
   border-radius: 7px; padding: 3px 8px; font-size: 12px; cursor: pointer;
 }
-.blk-table-tools button.active { background: var(--accent-soft, rgba(30,64,175,.14)); font-weight: 700; }
+.blk-table-tools button.active { background: color-mix(in srgb, var(--down) 14%, transparent); font-weight: 700; }
 .blk-tool-sep { width: 1px; height: 16px; background: var(--border); margin: 0 3px; }
 .blk-table-colors { display: inline-flex; gap: 2px; }
 .blk-cell-color { width: 22px; padding: 3px 0 !important; text-align: center; }
-.blk-cell-focus { outline: 2px solid var(--accent, #1e40af); outline-offset: -2px; }
+.blk-cell-focus { outline: 2px solid var(--down); outline-offset: -2px; }
 .blk-image-wrap { position: relative; }
 .blk-image-tools {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px;
 }
 .blk-image-tools button {
-  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
   border-radius: 7px; padding: 3px 9px; font-size: 12px; cursor: pointer;
 }
-.blk-image-tools button.active { background: var(--accent-soft, rgba(30,64,175,.14)); font-weight: 700; }
+.blk-image-tools button.active { background: color-mix(in srgb, var(--down) 14%, transparent); font-weight: 700; }
 .blk-image-resize {
   position: absolute; right: 2px; bottom: 34px; width: 14px; height: 14px;
-  border-right: 3px solid var(--accent, #1e40af); border-bottom: 3px solid var(--accent, #1e40af);
+  border-right: 3px solid var(--down); border-bottom: 3px solid var(--down);
   border-bottom-right-radius: 6px; cursor: nwse-resize; touch-action: none;
 }
 /* 드래그 범위: 얇은 테두리 + 아주 연한 채움만 (선택 표시는 블록 하이라이트가 담당) */
@@ -2213,15 +2213,15 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   border: 1px solid color-mix(in srgb, var(--down) 55%, transparent);
   background: color-mix(in srgb, var(--down) 4%, transparent); border-radius: 4px;
 }
-.blk-drop-left { box-shadow: -3px 0 0 var(--accent, #1e40af); }
-.blk-drop-right { box-shadow: 3px 0 0 var(--accent, #1e40af); }
+.blk-drop-left { box-shadow: -3px 0 0 var(--down); }
+.blk-drop-right { box-shadow: 3px 0 0 var(--down); }
 .blk-anchor-flash { animation: blk-anchor-flash 1.6s ease; border-radius: 8px; }
 @keyframes blk-anchor-flash {
   0%, 40% { background: rgba(255, 210, 80, .45); }
   100% { background: transparent; }
 }
 .blk-code-langsel {
-  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
   border-radius: 7px; padding: 2px 6px; font-size: 12px;
 }
 .blk-math-src { font-family: ui-monospace, monospace; font-size: 13px; color: var(--muted-foreground); }
@@ -2743,7 +2743,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   color: var(--muted-foreground); }
 .workout-ex-card .workout-check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .workout-ex-card .workout-check:focus-within { outline: 2px solid var(--foreground); outline-offset: 1px; }
-.workout-ex-card .workout-failure-check.active { background: var(--accent); border-color: #9a3412; color: #9a3412; }
+.workout-ex-card .workout-failure-check.active { background: color-mix(in srgb, var(--up) 12%, transparent); border-color: var(--up); color: var(--up); }
 .workout-ex-card .workout-done-check.active { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
 .workout-ex-foot { display: grid; grid-template-columns: 1fr 1fr; margin-top: var(--sp-4);
   border-top: 1px solid var(--border); }
@@ -2925,7 +2925,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-history-badge { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 5px;
   font-size: 11px; font-weight: 750; line-height: 1.3; background: var(--muted); color: var(--muted-foreground); }
 .workout-history-badge.done { background: color-mix(in srgb, var(--foreground) 10%, transparent); color: var(--foreground); }
-.workout-history-badge.failure { background: color-mix(in srgb, var(--danger, #e11d48) 12%, transparent); color: var(--danger, #e11d48); }
+.workout-history-badge.failure { background: color-mix(in srgb, var(--up) 12%, transparent); color: var(--up); }
 .workout-routine-list { display: flex; flex-direction: column; gap: var(--sp-3); }
 .workout-routine-row { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
 .workout-routine-row.active { border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); }

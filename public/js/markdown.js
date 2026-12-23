@@ -17,47 +17,56 @@ export const BG_COLORS = [
 ];
 
 export function mdInline(s) {
-  // 인라인 코드(`...`)는 마크다운·수식·태그 제거에 손상되지 않게 자리표시로 먼저 보호한다
-  const codes = [];
-  const holdCode = (raw) => {
-    codes.push(`<code>${esc(raw)}</code>`);
-    return `\u0004${codes.length - 1}\u0005`;
+  let raw = String(s);
+  let mark = "\u0007";
+  while (raw.includes(mark)) mark += "_";
+  const tokens = [];
+  const hold = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `${mark}T${idx}${mark}`;
   };
-  s = String(s).replace(/`([^`]+)`/g, (m, code) => holdCode(code));
-  // 색상 span은 자리표시로 보호했다가 렌더링 후 복원 (그 외 span은 제거)
-  const spans = [];
-  s = s.replace(/<span\s+style="([^"]*)">/g, (m, style) => {
+  const holdCode = (code) => hold(`<code>${esc(code)}</code>`);
+  // 1) 인라인 코드(`...` 및 <code>...</code>)를 최우선 보호
+  raw = raw.replace(/`([^`]+)`/g, (m, code) => holdCode(code));
+  raw = raw.replace(/<code>([\s\S]*?)<\/code>/g, (m, inner) => holdCode(inner));
+  // 2) 색상 span, 인라인 video/date/todo는 esc() 전에 구조 그대로 보호
+  raw = raw.replace(/<span\s+style="([^"]*)">/g, (m, style) => {
     const color = (style.match(/(?:^|;)\s*color:\s*(#[0-9a-fA-F]{3,8})/) || [])[1];
     const bg = (style.match(/background(?:-color)?:\s*(#[0-9a-fA-F]{3,8})/) || [])[1];
     if (!color && !bg) return "";
     const css = [color && `color:${color}`, bg && `background-color:${bg};border-radius:3px;padding:0 2px`]
       .filter(Boolean).join(";");
-    spans.push(`<span style="${css}">`);
-    return `\u0001${spans.length - 1}\u0002`;
-  }).replace(/<\/span>/g, "\u0003").replace(/\\~/g, "~");
-  let t = esc(s);
-  // HTML <code>...</code> 태그도 자리표시로 보호 (후속 강조·수식·태그 제거로부터 안전)
-  t = t.replace(/&lt;code&gt;([\s\S]*?)&lt;\/code&gt;/g, (m, inner) => {
-    codes.push(`<code>${inner}</code>`);
-    return `\u0004${codes.length - 1}\u0005`;
+    return hold(`<span style="${css}">`);
+  }).replace(/<\/span>/g, () => hold("</span>")).replace(/\\~/g, "~");
+  raw = raw.replace(/<video src="\/api\/files\/(\d+)" controls(?: preload="metadata")?><\/video>/g,
+    (m, id) => hold(`<video src="/api/files/${id}" controls preload="metadata" style="max-width:100%;border-radius:8px"></video>`));
+  raw = raw.replace(/<date\b[^>]*?start="([^"]+)"[^>]*?\/?>/g, (m, d) => {
+    const safeD = esc(d);
+    return hold(`<span class="md-date-mention" data-date="${safeD}">@${safeD}</span>`);
   });
+  const todoPlaceholders = [];
+  raw = raw.replace(/<todo\b([^>]*)>([\s\S]*?)<\/todo>/g, (m, attrs, inner) => {
+    const idx = todoPlaceholders.length;
+    todoPlaceholders.push(`${/checked="true"/.test(attrs) ? "☑" : "☐"} `);
+    return `${mark}D${idx}${mark}${inner.trim()}`;
+  });
+  raw = raw.replace(/<\/?todo\b[^>]*?>/g, "");
+  // 3) 나머지 문자열을 이스케이프한 뒤 링크/이미지를 먼저 플레이스홀더로 격리
+  let t = esc(raw);
   t = t.replace(
     /!\[([^\]]*)\]\((https?:[^)\s]+|\/api\/files\/\d+)\)/g,
-    '<img src="$2" alt="$1" loading="lazy" style="max-width:100%;border-radius:8px">'
-  );
-  // 편집기 동영상 블록: <video src="/api/files/ID" controls preload="metadata"></video>
-  t = t.replace(
-    /&lt;video src="\/api\/files\/(\d+)" controls(?: preload="metadata")?&gt;&lt;\/video&gt;/g,
-    '<video src="/api/files/$1" controls preload="metadata" style="max-width:100%;border-radius:8px"></video>'
+    (m, alt, url) => hold(`<img src="${url}" alt="${alt}" loading="lazy" style="max-width:100%;border-radius:8px">`)
   );
   t = t.replace(
     /\[([^\]]+)\]\(#note\/(\d+)\)/g,
-    '<a href="#note/$2" data-note-link="$2">$1</a>'
+    (m, label, id) => hold(`<a href="#note/${id}" data-note-link="${id}">${label}</a>`)
   );
   t = t.replace(
     /\[([^\]]+)\]\((https?:[^)\s]+|\/api\/files\/\d+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+    (m, label, url) => hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
   );
+  // 4) 강조·취소선·서식 태그·미허용 태그 제거·인라인 수식
   t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   t = t.replace(/__([^_]+)__/g, "<strong>$1</strong>");
   t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
@@ -66,18 +75,18 @@ export function mdInline(s) {
   t = t.replace(/&lt;(?:b|strong)&gt;(.*?)&lt;\/(?:b|strong)&gt;/g, "<strong>$1</strong>");
   t = t.replace(/&lt;(?:i|em)&gt;(.*?)&lt;\/(?:i|em)&gt;/g, "<em>$1</em>");
   t = t.replace(/&lt;br\s*\/?&gt;/g, "<br>");
-  t = t.replace(/&lt;date\b[^&]*?start="([^"]+)"[^&]*?\/?&gt;/g,
-    (m, d) => `<span class="md-date-mention" data-date="${d}">@${d}</span>`);
-  t = t.replace(/&lt;todo\b([^&]*?)&gt;([\s\S]*?)&lt;\/todo&gt;/g,
-    (m, attrs, inner) => `${/checked="true"/.test(attrs) ? "☑" : "☐"} ${inner.trim()}`);
-  t = t.replace(/&lt;\/?todo\b[^&]*?&gt;/g, "");
   t = t.replace(/&lt;\/?[a-zA-Z][^&]*?&gt;/g, "");
-  // 인라인 수식 $...$ (KaTeX 없이 이탤릭 수식체로)
+  // 인라인 수식 $...$ (KaTeX 없이 이탤릭 수식체로; 숫자 단독/통화 표기 제외)
   t = t.replace(/\$([^$\n]+)\$/g,
     (m, tex) => `<span class="md-math-inline" data-tex="${tex.replace(/"/g, "&quot;")}">${tex}</span>`);
-  t = t.replace(/\u0001(\d+)\u0002/g, (m, i) => spans[Number(i)] || "")
-       .replace(/\u0003/g, "</span>")
-       .replace(/\u0004(\d+)\u0005/g, (m, i) => codes[Number(i)] || "");
+  // 5) 플레이스홀더 복원 (중첩 복원을 위해 역순 치환)
+  const todoRe = new RegExp(`${mark}D(\\d+)${mark}`, "g");
+  t = t.replace(todoRe, (m, i) => todoPlaceholders[Number(i)] || "");
+  const tokRe = new RegExp(`${mark}T(\\d+)${mark}`, "g");
+  while (tokRe.test(t)) {
+    tokRe.lastIndex = 0;
+    t = t.replace(tokRe, (m, i) => tokens[Number(i)] || "");
+  }
   return t;
 }
 

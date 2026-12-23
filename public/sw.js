@@ -39,7 +39,11 @@ self.addEventListener("fetch", (e) => {
       const res = await fetch(req);
       // 로그인 리다이렉트(302)·오류 응답은 캐시하지 않는다
       const isHtml = (res.headers.get("content-type") || "").includes("text/html");
-      if (res.ok && res.type === "basic" && (req.mode === "navigate" || !isHtml)) {
+      const resUrl = (() => { try { return new URL(res.url); } catch { return null; } })();
+      const noStore = /no-store|private/i.test(res.headers.get("cache-control") || "");
+      const isLoginTarget = resUrl && resUrl.pathname === "/login";
+      if (res.ok && res.type === "basic" && !res.redirected && !noStore && !isLoginTarget
+          && (req.mode === "navigate" || !isHtml)) {
         const cache = await caches.open(CACHE);
         e.waitUntil(cache.put(req, res.clone()));
       }

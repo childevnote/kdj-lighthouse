@@ -521,13 +521,17 @@ async function toggleNotePin(kind, el, st, note, pinned) {
   }
   paintPinnedNotes(kind, el, st);
   if (pinned) paintNoteList(kind, el, st);
+  const seqAtStart = st.renderSeq;
+  const stillList = () => st.mode === "list" && el.isConnected && st.renderSeq === seqAtStart;
   let r;
   try {
     r = await apiWrite(`/api/notes/${note.id}`, "PATCH", { pinned }, { silent: true });
   } catch (e) {
     Object.assign(st, prev);
-    paintPinnedNotes(kind, el, st);
-    paintNoteList(kind, el, st);
+    if (stillList()) {
+      paintPinnedNotes(kind, el, st);
+      paintNoteList(kind, el, st);
+    }
     showAlert((pinned ? "고정" : "고정 해제") + "에 실패했습니다: " + friendlyErrorMessage(e));
     st.pinBusy.delete(note.id);
     return;
@@ -536,12 +540,16 @@ async function toggleNotePin(kind, el, st, note, pinned) {
     const item = st.pinnedNotes.find((n) => n.id === note.id);
     if (item) { item.pinned_at = r.pinned_at; if (r.version != null) item.version = r.version; }
   }
-  try {
-    await fetchNotePage(kind, st);
-    paintPinnedNotes(kind, el, st);
-    paintNoteToolbar(kind, el, st);
-    paintNoteList(kind, el, st);
-  } catch { /* 서버 저장은 됐으므로 낙관적 화면 유지, 다음 진입 때 최신 목록 */ }
+  if (stillList()) {
+    try {
+      await fetchNotePage(kind, st, stillList);
+      if (stillList()) {
+        paintPinnedNotes(kind, el, st);
+        paintNoteToolbar(kind, el, st);
+        paintNoteList(kind, el, st);
+      }
+    } catch { /* 서버 저장은 됐으므로 낙관적 화면 유지, 다음 진입 때 최신 목록 */ }
+  }
   st.pinBusy.delete(note.id);
 }
 
@@ -776,7 +784,7 @@ async function renderNoteDetail(kind, el, st, token) {
       title: $('[data-role="nt-title"]', el).value.trim(),
       date: $('[data-role="nt-date"]', el).value || null,
       meta,
-      body: rawMode || !editor ? $('[data-role="nt-body"]', el).value || n?.body || "" : editor.getBody(),
+      body: rawMode ? $('[data-role="nt-body"]', el).value : (!editor ? (n?.body || "") : editor.getBody()),
     };
   };
   async function flush(opts = {}) {
@@ -798,29 +806,38 @@ async function renderNoteDetail(kind, el, st, token) {
     ).then((r) => {
       failed = false;
       if (r?.version != null) noteVersion = r.version;
+      const isActive = activeNoteSaver === saver && el.isConnected;
       if (!noteId && r?.id) {
         noteId = r.id;
-        st.selectedId = r.id;
-        st.detailRenderedId = r.id;
-        st.mode = "read";
-        st.enteredViaPush = true;
-        $('[data-role="note-del"]', el)?.removeAttribute("hidden");
-        pinBtn?.removeAttribute("hidden");
-        if (getCurrentView() === cfg.view) navigateTo(ROUTES[cfg.view] + "/" + r.id);
+        if (isActive) {
+          st.selectedId = r.id;
+          st.detailRenderedId = r.id;
+          st.mode = "read";
+          st.enteredViaPush = true;
+          $('[data-role="note-del"]', el)?.removeAttribute("hidden");
+          pinBtn?.removeAttribute("hidden");
+          if (getCurrentView() === cfg.view) navigateTo(ROUTES[cfg.view] + "/" + r.id);
+        }
       }
-      st.current = { ...(n || {}), ...payload, id: noteId, pinned_at: pinnedAt };
-      document.title = payload.title + " · KDJ Lighthouse";
+      if (isActive) {
+        st.current = { ...(n || {}), ...payload, id: noteId, pinned_at: pinnedAt };
+        document.title = payload.title + " · KDJ Lighthouse";
+      }
       st.list = null;
       st.results = null;
       st.resultsQuery = null;
-      const t = new Date();
-      setStatus(dirty ? "편집 중…" : `저장됨 ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`);
+      if (isActive) {
+        const t = new Date();
+        setStatus(dirty ? "편집 중…" : `저장됨 ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`);
+      }
       return true;
     }).catch((e) => {
       dirty = true;
       failed = true;
-      setStatus("저장 실패 · 다시 시도", true);
-      $('[data-role="nt-msg"]', el).textContent = "자동 저장 실패: " + friendlyErrorMessage(e);
+      if (activeNoteSaver === saver && el.isConnected) {
+        setStatus("저장 실패 · 다시 시도", true);
+        $('[data-role="nt-msg"]', el).textContent = "자동 저장 실패: " + friendlyErrorMessage(e);
+      }
       return false;
     }).finally(() => { saving = null; });
     const ok = await saving;
@@ -881,10 +898,11 @@ async function renderNoteDetail(kind, el, st, token) {
       if (n) n.pinned_at = pinnedAt;
       if (st.current?.id === noteId) st.current.pinned_at = pinnedAt;
       if (Array.isArray(st.pinnedNotes)) {
+        const cur = el.isConnected ? collect() : null;
         st.pinnedNotes = next
-          ? [{ id: noteId, kind, title: $('[data-role="nt-title"]', el).value.trim(),
-              date: $('[data-role="nt-date"]', el).value || null, meta: m,
-              pinned_at: pinnedAt, body_len: null },
+          ? [{ id: noteId, kind, title: cur ? cur.title : (n?.title || ""),
+              date: cur ? cur.date : (n?.date || null), meta: cur ? cur.meta : m,
+              pinned_at: pinnedAt, body_len: cur ? (cur.body || "").length : (n?.body?.length ?? null) },
              ...st.pinnedNotes.filter((x) => x.id !== noteId)]
           : st.pinnedNotes.filter((x) => x.id !== noteId);
         rememberPinnedCount(kind, st.pinnedNotes.length);
@@ -897,7 +915,7 @@ async function renderNoteDetail(kind, el, st, token) {
       showAlert((next ? "고정" : "고정 해제") + "에 실패했습니다: " + friendlyErrorMessage(e));
     } finally {
       pinBusy = false;
-      paintPinBtn();
+      if (el.isConnected) paintPinBtn();
     }
   });
   $('[data-role="nt-raw-toggle"]', el).addEventListener("click", (e) => {
@@ -1076,9 +1094,22 @@ export async function renderNotes(kind) {
     resetNotePage(kind, st);
     runNoteSearch(q);
   });
-  if (st.listFresh && st.list) st.listFresh = false;
-  else await fetchNotePage(kind, st);
-  if (token !== st.renderSeq) return; // stale 목록 렌더 버림
+  if (st.listFresh && st.list) {
+    st.listFresh = false;
+  } else {
+    try {
+      await fetchNotePage(kind, st, () => token === st.renderSeq && el.isConnected);
+    } catch (e) {
+      if (token !== st.renderSeq || !el.isConnected) return;
+      const listBox = $('[data-role="note-list"]', el);
+      if (listBox) {
+        listBox.innerHTML = `<div class="card stack"><p class="muted">목록을 불러오지 못했습니다: ${esc(friendlyErrorMessage(e))}</p><button type="button" class="btn" data-role="note-retry">다시 시도</button></div>`;
+        $('[data-role="note-retry"]', listBox)?.addEventListener("click", () => renderNotes(kind));
+      }
+      return;
+    }
+  }
+  if (token !== st.renderSeq || !el.isConnected) return; // stale 목록 렌더 버림
 
 
   // 고정 카드(검색조건 위) + 필터 툴바 + 목록

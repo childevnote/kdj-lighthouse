@@ -6,7 +6,10 @@ import { pageHead, fileName, segTabs } from "../components.js";
 function parseDbTime(v) {
   if (!v) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return new Date(v + "T00:00:00+09:00");
-  if (/^\d{4}-\d{2}-\d{2}T/.test(v)) return new Date(v + ":00+09:00".slice(v.length > 16 ? 3 : 0));
+  if (/^\d{4}-\d{2}-\d{2}T/.test(v)) {
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(v)) return new Date(v);
+    return new Date(v + ":00+09:00".slice(v.length > 16 ? 3 : 0));
+  }
   return new Date(String(v).replace(" ", "T") + "Z");
 }
 

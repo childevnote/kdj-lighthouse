@@ -1347,6 +1347,8 @@ let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {} };
 let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육, %], ...])
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
+let targetsLoaded = false; let targetsPromise = null;
+let pickerDataPromise = null;
 let historyLogs = null; let catalogQuery = ""; let catalogGroup = "all"; let volumeMode = "month";
 let routineStatMode = "sets";
 let historyOpenDates = new Set(); // 기록 탭 날짜 카드 펼침 상태 (기본 전부 접힘)
@@ -1618,22 +1620,28 @@ export async function renderWorkout() {
   const from = "2000-01-01";
   const weekEnd = addDaysIso(monday, 6);
   const to = weekEnd > todayIso() ? weekEnd : todayIso();
-  // 계획·기록이 도착하면 먼저 그리고, 타깃 비율은 도착하는 대로 다시 채운다
-  const targetsDone = api("/api/workouts/targets").catch(() => null).then((targetData) => {
-    if (!targetData) return;
-    if (targetData.targets) targetMuscles = targetData.targets;
-    if (targetData.ids) targetIds = targetData.ids;
-    if (targetData.aliases) targetAliases = targetData.aliases;
-    if (targetData.status) targetStatus = targetData.status;
-    if (targetData.count) targetCount = targetData.count;
-    // 입력 중인 값이 있으면 화면을 갈아엎지 않는다 (다음 그리기부터 반영)
-    const active = document.activeElement;
-    if (renderSeq === workoutRenderSeq
-        && el.isConnected && el.querySelector("[data-workout-tab]")
-        && !(active && el.contains(active) && /INPUT|TEXTAREA|SELECT/.test(active.tagName))) {
-      draw(el, monday);
-    }
-  });
+  // 계획·기록이 도착하면 먼저 그리고, 타깃 비율은 최초 1회 캐시(도착하는 대로 다시 채움)
+  const targetsDone = targetsLoaded
+    ? Promise.resolve()
+    : (targetsPromise || (targetsPromise = api("/api/workouts/targets").catch(() => null).then((targetData) => {
+      if (!targetData) { targetsPromise = null; return null; }
+      if (targetData.targets) targetMuscles = targetData.targets;
+      if (targetData.ids) targetIds = targetData.ids;
+      if (targetData.aliases) targetAliases = targetData.aliases;
+      if (targetData.status) targetStatus = targetData.status;
+      if (targetData.count) targetCount = targetData.count;
+      targetsLoaded = true;
+      return targetData;
+    }))).then((targetData) => {
+      if (!targetData) return;
+      // 입력 중인 값이 있으면 화면을 갈아엎지 않는다 (다음 그리기부터 반영)
+      const active = document.activeElement;
+      if (renderSeq === workoutRenderSeq
+          && el.isConnected && el.querySelector("[data-workout-tab]")
+          && !(active && el.contains(active) && /INPUT|TEXTAREA|SELECT/.test(active.tagName))) {
+        draw(el, monday);
+      }
+    });
   const saveSeqBefore = planSaveSeq;
   const [data, planData] = await Promise.all([
     api(`/api/workouts?from=${from}&to=${to}`),
@@ -2240,16 +2248,12 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
 
 
 // ---------- 종목 탭: 신체도(홈과 동일) + 큰 부위 라디오 + 종목 DB 목록 ----------
-function exercisesTabHtml() {
+function catalogListView() {
   const names = Object.keys(targetMuscles).filter((n) => !(n in targetAliases))
     .sort((a, b) => a.localeCompare(b, "ko"));
   const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.id === catalogGroup)
     || WORKOUT_MUSCLE_GROUPS[0];
   const shareOf = (n) => exerciseGroupShare(targetMuscles[n] || [], group.id);
-  const counts = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id,
-    g.id === "all" ? names.length
-      : names.filter((n) => exerciseGroupShare(targetMuscles[n] || [], g.id)
-        >= WORKOUT_GROUP_MIN_SHARE).length]));
   const q = catalogQuery.trim().toLowerCase();
   let hits = names.filter((n) => (!q || n.toLowerCase().includes(q))
     && (group.id === "all" || shareOf(n) >= WORKOUT_GROUP_MIN_SHARE));
@@ -2269,6 +2273,15 @@ function exercisesTabHtml() {
         : targetStatus[n] === "excluded" ? "제외" : "비율 있음"}</span>
     </div>`;
   }).join("");
+  const countText = `${group.id === "all" ? "" : `${group.label} · `}${hits.length.toLocaleString("ko-KR")}종${hits.length > shown.length ? ` 중 ${shown.length}종 표시` : ""}`;
+  return { names, group, countText, rowsHtml: rows || emptyState("검색 결과가 없습니다.") };
+}
+function exercisesTabHtml() {
+  const { names, group, countText, rowsHtml } = catalogListView();
+  const counts = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id,
+    g.id === "all" ? names.length
+      : names.filter((n) => exerciseGroupShare(targetMuscles[n] || [], g.id)
+        >= WORKOUT_GROUP_MIN_SHARE).length]));
   const groupChips = filterChips(
     WORKOUT_MUSCLE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts.get(g.id) })),
     group.id, { name: "workout-catalog-group", label: "큰 부위 선택" });
@@ -2281,8 +2294,8 @@ function exercisesTabHtml() {
     <label class="field"><span>종목 검색</span>
       <input type="search" data-workout-catalog-search placeholder="종목 이름을 검색해 주세요."
         value="${esc(catalogQuery)}"></label>
-    <p class="card-desc workout-db-count">${group.id === "all" ? "" : `${esc(group.label)} · `}${hits.length.toLocaleString("ko-KR")}종${hits.length > shown.length ? ` 중 ${shown.length}종 표시` : ""}</p>
-    <div class="workout-db-list">${rows || emptyState("검색 결과가 없습니다.")}</div>
+    <p class="card-desc workout-db-count">${esc(countText)}</p>
+    <div class="workout-db-list">${rowsHtml}</div>
   </div>`;
 }
 
@@ -2791,11 +2804,11 @@ function bind(el, monday) {
     }));
   el.querySelector("[data-workout-catalog-search]")?.addEventListener("input", (e) => {
     catalogQuery = e.target.value;
-    const pos = e.target.selectionStart;
-    draw(el, monday);
-    const input = el.querySelector("[data-workout-catalog-search]");
-    input?.focus({ preventScroll: true });
-    input?.setSelectionRange(pos, pos);
+    const { countText, rowsHtml } = catalogListView();
+    const countEl = el.querySelector(".workout-db-count");
+    if (countEl) countEl.textContent = countText;
+    const listEl = el.querySelector(".workout-db-list");
+    if (listEl) listEl.innerHTML = rowsHtml;
   });
   // 루틴: 추가·전환·삭제는 즉시 반영, 보기 후 편집 폼 수정은 수정완료 시에만 저장.
   const syncRoutineEditButton = () => {
@@ -3304,17 +3317,35 @@ function bind(el, monday) {
     }));
 
   // 종목 추가·교체 (기본 운동 DB 검색 포함). 교체는 순서·세트 수를 유지한다.
+  const loadPickerData = () => {
+    if (!pickerDataPromise) {
+      pickerDataPromise = Promise.all([
+        fetch("/data/default_exercises.json").then((r) => {
+          if (!r.ok) throw new Error("catalog");
+          return r.json();
+        }),
+        fetch("/data/raw_scraped_exercises.json").then((r) => {
+          if (!r.ok) throw new Error("raw");
+          return r.json();
+        }),
+      ]).then(([a, b]) => ({
+        catalog: Array.isArray(a) ? a : [],
+        rawNames: Array.isArray(b) ? b : [],
+      })).catch((err) => {
+        pickerDataPromise = null;
+        throw err;
+      });
+    }
+    return pickerDataPromise;
+  };
   const openExercisePicker = async ({ routine, title, initialName = "", initialTarget = "10~12",
     initialSets = 3, showSets = true, note, onSave }) => {
     let catalog = [];
     let rawNames = [];
     try {
-      const [a, b] = await Promise.all([
-        fetch("/data/default_exercises.json").then((r) => r.json()),
-        fetch("/data/raw_scraped_exercises.json").then((r) => r.json()),
-      ]);
-      catalog = Array.isArray(a) ? a : [];
-      rawNames = Array.isArray(b) ? b : [];
+      const loaded = await loadPickerData();
+      catalog = loaded.catalog;
+      rawNames = loaded.rawNames;
     } catch { /* DB 로딩 실패 시 직접 입력만 허용 */ }
     const BODY_PART_KO = { chest: "대흉근 중부", back: "광배근 상부", legs: "대퇴직근",
       shoulders: "측면 삼각근", biceps: "이두근", triceps: "삼두근 외측두", core: "중복근",
@@ -3405,7 +3436,11 @@ function bind(el, monday) {
               resetResultBox();
             }));
         };
-        search.addEventListener("input", renderResults);
+        let searchTimer = 0;
+        search.addEventListener("input", () => {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(renderResults, 80);
+        });
       },
       onSave: async () => {
         const name = $("#wo-ex-name").value.trim();

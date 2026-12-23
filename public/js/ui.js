@@ -947,7 +947,21 @@ const OVERLAY_SEL =
   ".modal-backdrop:not(.hidden), .csel-panel, .slash-menu, .search-results:not(.hidden)";
 let scrollLockY = null;
 
-function syncScrollLock() {
+function syncScrollLock(muts) {
+  if (Array.isArray(muts)) {
+    const relevant = muts.some((m) => {
+      if (m.type === "attributes" && m.target === document.body) return false;
+      return true;
+    });
+    if (!relevant) return;
+    if (scrollLockRaf) return;
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    scrollLockRaf = raf(() => {
+      scrollLockRaf = 0;
+      syncScrollLock();
+    });
+    return;
+  }
   const open = document.querySelector(OVERLAY_SEL);
   if (open && scrollLockY === null) {
     scrollLockY = window.scrollY;
@@ -973,6 +987,7 @@ function syncScrollLock() {
 
 // 오버레이 열림/닫힘을 DOM 변화로 감지해 잠금을 자동 동기화한다.
 // (새 오버레이를 추가해도 OVERLAY_SEL에 클래스만 맞으면 따로 호출할 필요 없음)
+let scrollLockRaf = 0;
 export function initScrollLock() {
   syncScrollLock();
   new MutationObserver(syncScrollLock).observe(document.body, {
@@ -983,6 +998,32 @@ export function initScrollLock() {
 
 const modalHeadHtml = (inner) =>
   `<div class="modal-head"><div class="modal-grab"></div><div class="modal-head-row">${inner}</div></div>`;
+
+let modalKeydownBound = false;
+function bindModalKeydown() {
+  if (modalKeydownBound) return;
+  modalKeydownBound = true;
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const dlg = $("#app-dialog");
+      if (dlg && !dlg.classList.contains("hidden")) { $("#dlg-cancel")?.click(); return; }
+      const wraps = [...document.querySelectorAll(".modal-backdrop:not(.hidden)")]
+        .filter((w) => w.id !== "app-dialog");
+      const top = wraps[wraps.length - 1];
+      if (!top) return;
+      if (top.id === "info-modal") closeInfoModal();
+      else if (top.id === "generic-modal") closeGenericModal();
+      else top.querySelector(".info-modal-x")?.click();
+      return;
+    }
+    if (e.key === "Enter" && !e.isComposing) {
+      const dlg = $("#app-dialog");
+      if (dlg && !dlg.classList.contains("hidden") && !$("#dlg-field")?.classList.contains("hidden")) {
+        $("#dlg-ok")?.click();
+      }
+    }
+  });
+}
 
 // ---------- 범용 모달 ----------
 function ensureGenericModal() {
@@ -1007,9 +1048,7 @@ function ensureGenericModal() {
   $("#gm-x").addEventListener("click", closeGenericModal);
   $("#gm-cancel").addEventListener("click", closeGenericModal);
   wrap.addEventListener("click", (e) => { if (e.target === wrap) closeGenericModal(); });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !wrap.classList.contains("hidden")) closeGenericModal();
-  });
+  bindModalKeydown();
 }
 
 export function closeGenericModal() {
@@ -1056,9 +1095,7 @@ function ensureInfoModal() {
   document.body.appendChild(wrap);
   $("#im-x").addEventListener("click", closeInfoModal);
   wrap.addEventListener("click", (e) => { if (e.target === wrap) closeInfoModal(); });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !wrap.classList.contains("hidden")) closeInfoModal();
-  });
+  bindModalKeydown();
 }
 
 // 뒤로가기 시 화면 이동 대신 최상위 모달부터 닫는다 (app.js popstate).
@@ -1111,11 +1148,7 @@ function ensureDialog() {
   $("#dlg-x").addEventListener("click", () => done(null));
   $("#dlg-cancel").addEventListener("click", () => done(null));
   wrap.addEventListener("click", (e) => { if (e.target === wrap) done(null); });
-  document.addEventListener("keydown", (e) => {
-    if (wrap.classList.contains("hidden")) return;
-    if (e.key === "Escape") done(null);
-    if (e.key === "Enter" && !e.isComposing && !$("#dlg-field").classList.contains("hidden")) $("#dlg-ok").click();
-  });
+  bindModalKeydown();
   $("#dlg-ok").addEventListener("click", () => {
     const field = $("#dlg-field");
     done(field.classList.contains("hidden") ? true : $("#dlg-input").value);
@@ -1123,6 +1156,7 @@ function ensureDialog() {
 }
 function openDialog({ title, msg = "", input = null, okLabel = "확인", danger = false, cancel = true }) {
   ensureDialog();
+  if (dialogResolve) { const prev = dialogResolve; dialogResolve = null; prev(null); }
   $("#dlg-title").textContent = title;
   const msgEl = $("#dlg-msg");
   msgEl.textContent = msg;
@@ -1548,8 +1582,29 @@ export function initCustomSelects() {
     root.querySelectorAll?.(pickSel).forEach(enhancePicker);
   };
   scan(document.body);
+  const pending = new Set();
+  let scanRaf = 0;
+  const flushScan = () => {
+    scanRaf = 0;
+    const nodes = [...pending];
+    pending.clear();
+    for (const node of nodes) {
+      if (node.isConnected) scan(node);
+    }
+  };
   new MutationObserver((muts) => {
-    for (const m of muts) m.addedNodes.forEach(scan);
+    for (const m of muts) {
+      for (const node of m.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.classList?.contains("csel-wrap") || node.classList?.contains("cpick-wrap")
+            || node.classList?.contains("slide-ind")) continue;
+        pending.add(node);
+      }
+    }
+    if (pending.size && !scanRaf) {
+      const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+      scanRaf = raf(flushScan);
+    }
   }).observe(document.body, { childList: true, subtree: true });
   document.addEventListener("pointerdown", (e) => {
     if (cselOpen && !cselOpen.wrap.contains(e.target) && !cselOpen.panel.contains(e.target)) closeCsel();

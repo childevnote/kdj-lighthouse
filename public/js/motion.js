@@ -209,7 +209,16 @@ export function initMotion() {
       scanCountUps();
     }, 60);
   };
-  new MutationObserver(schedule).observe(document.body, {
+  const isRelevant = (muts) => muts.some((m) => {
+    const t = m.target;
+    if (!t || t.nodeType !== 1) return false;
+    if (t.classList?.contains("slide-ind")) return false;
+    if (m.type === "attributes" && t === document.body) return false;
+    return true;
+  });
+  new MutationObserver((muts) => {
+    if (isRelevant(muts)) schedule();
+  }).observe(document.body, {
     childList: true,
     subtree: true,
     attributes: true,
