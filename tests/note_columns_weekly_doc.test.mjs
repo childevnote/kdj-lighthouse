@@ -142,4 +142,24 @@ check("관리 문서 탭 + 주간 자동 생성 연결",
   && adminJs.includes('id="view-admindoc"')
   && uiJs.includes('{ id: "docs", label: "문서" }'));
 
+// md 스킬: API 토큰으로 주간 문서 생성 가능, 다른 admin은 여전히 차단
+const tokenCall = async (method, path, body) => {
+  const res = await worker.fetch(new Request(HOST + path, {
+    method,
+    headers: { "content-type": "application/json", authorization: "Bearer test-token" },
+    body: body ? JSON.stringify(body) : undefined,
+  }), env, {});
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+};
+r = await tokenCall("POST", "/api/admin/weekly-doc", {});
+check("md 스킬 토큰으로 주간 문서 접근(멱등)", r.status === 200 && r.data.ok === true,
+  JSON.stringify(r.data));
+r = await tokenCall("GET", "/api/admin/stats");
+check("다른 admin 엔드포인트는 토큰 차단 유지", r.status === 403, String(r.status));
+r = await tokenCall("GET", "/api/registry");
+check("md 스킬 레지스트리 등록 행 시드",
+  r.data.registry?.some((x) => x.skill === "md" && x.cron_id === "skill-md" && x.status === "applied"),
+  JSON.stringify(r.data.registry?.map((x) => x.skill)));
+check("인프라 구성도 스킬 노드에 md 포함", adminJs.includes("gm·ts·dq·mo·wb·cs·md"));
+
 finish();

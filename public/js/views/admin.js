@@ -73,7 +73,7 @@ const INFRA_NODES = [
   { id: "weather", zone: "ext", title: "Open-Meteo", sub: "날씨 (wttr.in 대체)", desc: "홈 날씨 조회, 실패 시 wttr.in" },
   { id: "newssrc", zone: "ext", title: "Bing 뉴스·트렌드", sub: "뉴스 원천", desc: "종목/경제/국내/인기 뉴스 수집 원천" },
   { id: "cdn", zone: "ext", title: "jsDelivr CDN", sub: "Pretendard 폰트", desc: "PC·모바일 공통 폰트 동적 서브셋 로드" },
-  { id: "skills", zone: "vm", title: "스킬 크론", sub: "gm·ts·dq·mo·wb·cs", desc: "정해진 시간에 브리핑(날씨 직접 조회)·시세·묵상·메일·예산·캘린더 동기화 실행" },
+  { id: "skills", zone: "vm", title: "스킬 크론", sub: "gm·ts·dq·mo·wb·cs·md", desc: "정해진 시간에 브리핑(날씨 직접 조회)·시세·묵상·메일·예산·캘린더 동기화·주간 관리 문서 실행" },
   { id: "hook", zone: "vm", title: "cs 즉시 동기화 훅", sub: "60초 해시 감지", desc: "사이트 일정 변경을 감지해 약 1분 내 구글 캘린더 반영" },
   { id: "groot", zone: "vm", title: "Groot 채팅", sub: "지시 · 기록 · 배포", desc: "채팅 지시로 데이터 기록과 코드 수정·배포, Gmail·캘린더 커넥터 조회" },
   { id: "github", zone: "gh", title: "kdj-lighthouse repo", sub: "main 푸시 → 자동 배포", desc: "코드 원본, main 푸시 시 프론트+Worker API 자동 배포" },

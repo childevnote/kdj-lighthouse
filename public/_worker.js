@@ -10,6 +10,8 @@ const KST_OFFSET_MS = 9 * 3600 * 1000;
 // CSP: 스크립트는 자기 출처 + 인라인 스크립트 2개(테마 초기화·로그인)의 해시만 허용.
 // 인라인 스크립트를 수정하면 해시도 다시 계산해야 한다 (tests/security_hardening.test.mjs가 검증).
 // 스타일은 인라인 style 속성이 많아 'unsafe-inline' 유지. 폰트는 Pretendard 공식 CDN(jsDelivr) 동적 서브셋.
+// 폰트 CSS는 .min.css가 아니라 원본 .css를 쓴다 — jsDelivr 자동 압축본은 끝에
+// sourceMappingURL=/sm/*.map을 붙여 개발자도구가 connect-src 'self'에 막혀 CSP 오류를 낸다.
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self' 'sha256-khPGEmeA4wLN/h5sBluAhWwqwp+v1sJKKyRhISDvTu8=' 'sha256-7MLOMM59F4r1PF3md48PjfABHkdVRPmMArxiG1ed3aM='",
@@ -364,6 +366,8 @@ function tokenAllowed(method, segs) {
   if (method === "PATCH" && root === "events" && segs.length === 2) return true;
   if (method === "PUT" && root === "settings" && segs.length <= 2) return true;
   if (method === "POST" && root === "registry" && segs.length === 3 && segs[2] === "applied") return true;
+  // md 스킬 주간 점검 문서 생성만 admin 중 유일하게 토큰 허용
+  if (method === "POST" && root === "admin" && segs.length === 2 && segs[1] === "weekly-doc") return true;
   return false;
 }
 
@@ -6888,6 +6892,14 @@ function ensureRegistry(db) {
   let ready = registryReadyByDb.get(cacheKey);
   if (!ready) {
     ready = db.prepare(REGISTRY_DDL).run()
+      // md 스킬 등록 행 시드 (없을 때만; 삭제해도 다음 콜드 스타트에 복원됨)
+      .then(() => db.prepare(
+        `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, skill_path, schedule, cron_id, status, created_at, updated_at, applied_at)
+         SELECT ?, '관리', '문서 md (주간 점검)', '전체 컨디션·인프라 구성도 상태·성능 실측 개선치를 주간 점검 문서로 쌓음',
+                '스킬 자동', 'md', '~/workspace/custom-skills/local-admin-doc-md/SKILL.md', '월 08:24', 'skill-md',
+                'applied', datetime('now'), datetime('now'), datetime('now')
+         WHERE NOT EXISTS (SELECT 1 FROM registry WHERE user_id = ? AND skill = 'md')`
+      ).bind(USER_ID, USER_ID).run())
       .catch((e) => { registryReadyByDb.delete(cacheKey); throw e; });
     registryReadyByDb.set(cacheKey, ready);
   }
@@ -7538,8 +7550,9 @@ async function onRequest(context) {
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
       res = json(await adminStats(env, request));
     } else if (root === "admin" && segs[1] === "weekly-doc" && request.method === "POST" && segs.length === 2) {
-      // 주간 관리 문서 생성/갱신은 로그인 세션 전용
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      // 주간 관리 문서 생성/갱신은 로그인 세션 또는 md 스킬 API 토큰
+      if (!(await sessionValid(request, env)) && !authorized(request, env))
+        return json({ error: "unauthorized" }, 401);
       res = await handleWeeklyDoc(request, env, db, actor);
     } else if (root === "admin" && segs[1] === "perf-samples" && request.method === "POST" && segs.length === 2) {
       // 성능 실측 적재는 로그인 세션 전용 (API 토큰 단독 접근 차단)
@@ -7962,6 +7975,7 @@ const SKILL_SCHEDULES = [
   { id: "mo", name: "mo 메일정리", label: "화·목·토·일 19:00", days: [0,2,4,6], hour: 19, min: 0, evidence: "mail_date" },
   { id: "wb", name: "wb 주간예산", label: "월 08:16", days: [1], hour: 8, min: 16, evidence: null },
   { id: "cs", name: "cs 일정동기화", label: "월·목 14:00 + 즉시 훅", days: [1,4], hour: 14, min: 0, evidence: "cs_date" },
+  { id: "md", name: "md 관리문서", label: "월 08:24", days: [1], hour: 8, min: 24, evidence: "admindoc_date" },
 ];
 function lastExpectedRun(skill, k) {
   for (let back = 0; back < 14; back++) {
@@ -8245,8 +8259,9 @@ async function adminStats(env, request) {
            (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'briefing') AS briefing_date,
            (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'mail') AS mail_date,
            (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
-           (SELECT MAX(created_at) FROM history WHERE actor = '스킬' AND entity = 'events') AS cs_date`,
-        USER_ID, USER_ID, USER_ID, USER_ID),
+           (SELECT MAX(created_at) FROM history WHERE actor = '스킬' AND entity = 'events') AS cs_date,
+           (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'admindoc') AS admindoc_date`,
+        USER_ID, USER_ID, USER_ID, USER_ID, USER_ID),
     one("SELECT value FROM settings WHERE user_id = ? AND key = 'pages_usage'", USER_ID),
     ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, USER_ID)),
   ]);
@@ -8383,7 +8398,7 @@ const LOGIN_PAGE = `<!doctype html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="KDJ Lighthouse">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-<link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css">
 <style>
 :root{color-scheme:light dark}
 body{font-family:"Pretendard Variable",Pretendard,-apple-system,"Segoe UI",sans-serif;display:flex;min-height:100dvh;align-items:center;justify-content:center;margin:0;background:#f7f8f9;color:#171717;padding:calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));box-sizing:border-box;-webkit-tap-highlight-color:transparent;letter-spacing:-.01em}
