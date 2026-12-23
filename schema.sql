@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   name_locked INTEGER NOT NULL DEFAULT 0, -- 수동 수정 이름 잠금 (사진 입력이 덮지 않음)
   name_aliases TEXT,               -- 수동 수정 전 원래 이름 JSON 배열 (혜택 매칭용 별칭)
   locked_fields TEXT,              -- 수동 수정 필드 잠금 JSON 배열 (사진/혜택 호출이 덮지 않음)
+  memo TEXT,                       -- 메모 (최대 100자, 기존 행은 빈 값)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   version INTEGER NOT NULL DEFAULT 1, -- 동시 수정 잠금

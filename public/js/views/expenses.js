@@ -323,7 +323,7 @@ export async function renderExpenses() {
     let list, lastHead, title;
     if (q) {
       list = all
-        .filter((e) => [e.name, e.name_aliases, e.category, e.method, e.io, e.paid_at, e.source].some((v) => includesCI(v, q)))
+        .filter((e) => [e.name, e.name_aliases, e.category, e.method, e.io, e.paid_at, e.source, e.memo].some((v) => includesCI(v, q)))
         .sort((a, b) => (String(b.paid_at) < String(a.paid_at) ? -1 : 1));
       lastHead = "월";
       title = "검색 결과 · 전체 기간";
@@ -439,32 +439,35 @@ function openExpenseEditor(e, anchorRow = null) {
       <label class="field"><span>결제일시</span><input id="ex-paid" type="datetime-local" value="${esc(String(e?.paid_at || localNow).slice(0, 16))}"></label>
       <div class="field-row">
         <label class="field"><span>금액 (원)</span><input id="ex-amount" type="number" inputmode="numeric" value="${e?.amount ?? ""}"></label>
-        <label class="field"><span>혜택 차감 전 실지출 (원)</span><input id="ex-actual" type="number" inputmode="numeric" value="${e?.actual ?? ""}"></label>
+        <label class="field"><span>기록 출처</span><input type="text" value="${esc(e?.source || "수동입력")}" readonly disabled></label>
       </div>
       <div class="field-row">
         <label class="field"><span>할인 (원)</span><input id="ex-discount" type="number" inputmode="numeric" value="${e?.card_discount ?? ""}"></label>
         <label class="field"><span>적립 (원)</span><input id="ex-prime" type="number" inputmode="numeric" value="${e?.prime ?? ""}"></label>
       </div>
-      <label class="field"><span>기록 출처</span><input type="text" value="${esc(e?.source || "수동입력")}" readonly disabled></label>
       <div class="field-row">
         <label class="field"><span>유형</span><select id="ex-category"><option value="">(없음)</option>${catOpts}</select></label>
         <label class="field"><span>종류</span><select id="ex-method"><option value="">(없음)</option>${methodOpts}</select></label>
         <label class="field"><span>구분</span><select id="ex-io">
           <option ${e?.io !== "수익" ? "selected" : ""}>지출</option>
           <option ${e?.io === "수익" ? "selected" : ""}>수익</option></select></label>
-      </div>`,
+      </div>
+      <label class="field"><span>메모 (최대 100자)</span><input id="ex-memo" type="text" maxlength="100" value="${esc(e?.memo || "")}"></label>`,
     onSave: async () => {
       const amount = $("#ex-amount").value === "" ? null : Number($("#ex-amount").value);
       const body = {
         name: $("#ex-name").value.trim(),
         paid_at: $("#ex-paid").value || null,
         amount,
-        actual: $("#ex-actual").value === "" ? amount : Number($("#ex-actual").value),
+        // 실지출은 금액-(할인+적립) 계산값이라 입력받지 않는다.
+        // 기준액(actual)은 금액과 맞추되, 택시처럼 금액과 다르게 잡힌 기존 행은 보존한다.
+        actual: isNew || e?.actual == null || e.actual === e.amount ? amount : e.actual,
         card_discount: $("#ex-discount").value === "" ? 0 : Number($("#ex-discount").value),
         prime: $("#ex-prime").value === "" ? 0 : Number($("#ex-prime").value),
         category: $("#ex-category").value || null,
         method: $("#ex-method").value || null,
         io: $("#ex-io").value,
+        memo: $("#ex-memo").value.trim() || null,
       };
       if (!body.name) throw new Error("이름을 입력해주세요.");
       const all = await loadExpenses();

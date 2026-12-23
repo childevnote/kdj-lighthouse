@@ -828,6 +828,9 @@ function validateEvent(b) {
   return null;
 }
 
+const normalizeExpenseMemo = (v) =>
+  typeof v === "string" && v.trim() ? v.trim() : null;
+
 function validateExpense(b) {
   if (!b || !b.name || !String(b.name).trim()) return "이름을 입력해주세요.";
   if (b.paid_at && !isValidDateTimeStr(String(b.paid_at).slice(0, 16))) {
@@ -843,6 +846,10 @@ function validateExpense(b) {
   }
   // 실지출 산식 보장: 할인+적립은 결제 금액(또는 혜택 차감 전 기준액)을
   // 넘을 수 없다. 택시처럼 기준액(actual)이 0인 건은 amount 기준으로 본다.
+  if (b.memo !== null && b.memo !== undefined && b.memo !== "") {
+    if (typeof b.memo !== "string") return "메모는 문자열이어야 합니다.";
+    if ([...b.memo.trim()].length > 100) return "메모는 최대 100자까지 입력할 수 있습니다.";
+  }
   const benefit = (Number(b.card_discount) || 0) + (Number(b.prime) || 0);
   const base = Math.max(Number(b.amount) || 0, Number(b.actual) || 0);
   if (benefit > 0 && base > 0 && benefit > base) {
@@ -918,7 +925,7 @@ const ENTITY_COLUMNS = {
   notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "created_at", "updated_at", "version"],
   expenses: ["id", "user_id", "name", "paid_at", "amount", "actual", "card_discount", "prime",
     "total_spend_cum", "total_actual_cum", "month_perf_cum", "month_benefit_cum",
-    "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "locked_fields", "created_at", "updated_at", "version"],
+    "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "locked_fields", "memo", "created_at", "updated_at", "version"],
   events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url", "version"],
   holdings: ["id", "user_id", "name", "ticker", "market", "account", "qty", "avg_price",
     "currency", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate", "updated_at", "version"],
@@ -1230,6 +1237,10 @@ function inverseDescs(row, current, batchId) {
       }
       if (row.entity === "expenses" && !("locked_fields" in before) && current?.locked_fields) {
         cols.push("locked_fields"); vals.locked_fields = current.locked_fields;
+      }
+      // 메모 도입 전 스냅샷 복원 시 현재 행의 메모를 유지한다
+      if (row.entity === "expenses" && !("memo" in before) && current?.memo) {
+        cols.push("memo"); vals.memo = current.memo;
       }
       descs.push({
         sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
@@ -3822,9 +3833,9 @@ const expenseNamesMatch6 = (a, b) => {
 const expenseRowNameMatches6 = (row, name) =>
   [row?.name, ...parseNameAliases(row)].some((nm) => expenseNamesMatch6(nm, name));
 // 수동 수정 필드 잠금: 사용자가 직접 바꾼 필드는 사진/혜택 호출이
-// 건드리지 않는다 (이름·결제일시·금액·실지출·할인·적립·유형·종류·지출수익).
+// 건드리지 않는다 (이름·결제일시·금액·실지출·할인·적립·유형·종류·지출수익·메모).
 const EXPENSE_LOCKABLE_FIELDS = ["name", "paid_at", "amount", "actual",
-  "card_discount", "prime", "category", "method", "io"];
+  "card_discount", "prime", "category", "method", "io", "memo"];
 const parseLockedFields = (row) => {
   try {
     const v = JSON.parse(row?.locked_fields || "[]");
@@ -3857,6 +3868,8 @@ function ensureExpenseSource(db) {
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_aliases TEXT").run(); }
       catch { /* 이미 있음 */ }
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN locked_fields TEXT").run(); }
+      catch { /* 이미 있음 */ }
+      try { await db.prepare("ALTER TABLE expenses ADD COLUMN memo TEXT").run(); }
       catch { /* 이미 있음 */ }
       // 소급 잠금 (1회): 변경 기록에서 사용자가 이름을 바꾼 건 중
       // 현재 이름이 그 수정 결과와 같은 행만 잠근다. 이후 사진 입력으로
@@ -4897,14 +4910,14 @@ async function handleExpenses(request, db, url, segs, actor) {
       category: b.category || null, method: b.method || null, io: b.io || "지출",
       month: b.paid_at ? b.paid_at.slice(0, 7) : null, notion_url: null,
       source: "수동입력", name_locked: 0, name_aliases: null, locked_fields: null,
-      version: 1 };
+      memo: normalizeExpenseMemo(b.memo), version: 1 };
     await atomicWrite(db, [{
       sql: `INSERT INTO expenses (id, user_id, name, paid_at, amount, actual, card_discount, prime,
-        category, method, io, month, notion_url, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '수동입력')`,
+        category, method, io, month, notion_url, source, memo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '수동입력', ?)`,
       binds: [rowId, USER_ID, created.name, created.paid_at, created.amount,
         created.actual, created.card_discount, created.prime, created.category,
-        created.method, created.io, created.month],
+        created.method, created.io, created.month, created.memo],
     }, idempotencyDesc(idemKey, "expenses", rowId)],
     [rowChangeDesc(actor, "expenses", null, created)]);
     return json({ ok: true, id: rowId });
@@ -4923,7 +4936,7 @@ async function handleExpenses(request, db, url, segs, actor) {
     if (request.method === "PATCH") {
       const b = await parseJsonBody(request);
       const numFields = new Set(["amount", "actual", "card_discount", "prime"]);
-      const fields = ["name", "paid_at", "amount", "actual", "card_discount", "prime", "category", "method", "io"];
+      const fields = ["name", "paid_at", "amount", "actual", "card_discount", "prime", "category", "method", "io", "memo"];
       const sets = [];
       const binds = [];
       for (const f of fields) {
@@ -4950,7 +4963,7 @@ async function handleExpenses(request, db, url, segs, actor) {
           binds.push(numOrNull(b[f]));
         } else {
           sets.push(`${f} = ?`);
-          binds.push(b[f] || null);
+          binds.push(f === "memo" ? normalizeExpenseMemo(b[f]) : (b[f] || null));
         }
       }
       if ("paid_at" in b) {
@@ -4961,6 +4974,7 @@ async function handleExpenses(request, db, url, segs, actor) {
       const before = await fetchRowById(db, "expenses", id);
       const stored = (f) => f === "name" ? String(b.name || "").trim()
         : f === "paid_at" ? (b.paid_at || null)
+        : f === "memo" ? normalizeExpenseMemo(b[f])
         : numFields.has(f) ? numOrNull(b[f]) : (b[f] || null);
       const vals = {};
       for (const f of fields) if (f in b) vals[f] = stored(f);
@@ -5013,7 +5027,7 @@ async function handleExpenses(request, db, url, segs, actor) {
       if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
       // 생략 필드는 유지, 명시적 null/빈 값만 비운다
       const b = {};
-      for (const f of ["name", "paid_at", "amount", "actual", "card_discount", "prime", "category", "method", "io"]) {
+      for (const f of ["name", "paid_at", "amount", "actual", "card_discount", "prime", "category", "method", "io", "memo"]) {
         b[f] = f in raw ? raw[f] : before[f];
       }
       const bad = validateExpense(b);
@@ -5026,6 +5040,7 @@ async function handleExpenses(request, db, url, segs, actor) {
         amount: numOrNull(b.amount), actual: numOrNull(b.actual),
         card_discount: numOrNull(b.card_discount), prime: numOrNull(b.prime),
         category: b.category || null, method: b.method || null, io: b.io || "지출",
+        memo: normalizeExpenseMemo(b.memo),
       };
       const changedFields = actor === "사용자" && before
         ? EXPENSE_LOCKABLE_FIELDS.filter((f) => !expenseFieldEq(f, before[f], putVals[f]))
@@ -5034,6 +5049,7 @@ async function handleExpenses(request, db, url, segs, actor) {
         b.name.trim(), b.paid_at || null, numOrNull(b.amount), numOrNull(b.actual),
         numOrNull(b.card_discount), numOrNull(b.prime), b.category || null,
         b.method || null, b.io || "지출", b.paid_at ? String(b.paid_at).slice(0, 7) : null,
+        putVals.memo,
         ...(lockName ? [withNameAlias(before, before.name, b.name.trim())] : []),
         ...(changedFields.length ? [withLockedFields(before, changedFields)] : []),
         USER_ID, id,
@@ -5048,7 +5064,7 @@ async function handleExpenses(request, db, url, segs, actor) {
         version: (before.version ?? 1) + 1 };
       const results = await atomicWrite(db, [{
         sql: `UPDATE expenses SET name = ?, paid_at = ?, amount = ?, actual = ?,
-          card_discount = ?, prime = ?, category = ?, method = ?, io = ?, month = ?,
+          card_discount = ?, prime = ?, category = ?, method = ?, io = ?, month = ?, memo = ?,
           ${lockName ? "name_locked = 1, name_aliases = ?," : ""}
           ${changedFields.length ? "locked_fields = ?," : ""}
           version = version + 1, updated_at = datetime('now')
@@ -6601,7 +6617,7 @@ const BACKUP_EXCLUDED_TABLES = {
 
 async function handleBackup(db) {
   await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db),
-    ensureVersionColumns(db), ensureBenefitLedger(db)]);
+    ensureVersionColumns(db), ensureBenefitLedger(db), ensureExpenseSource(db)]);
   const tables = {};
   const failedTables = [];
   for (const t of BACKUP_TABLES) {

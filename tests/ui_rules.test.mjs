@@ -125,7 +125,15 @@ const readText = (relPath) => {
     exp.includes('centerValue: wonShort(catDonutTotal) + "원"'));
   check("도넛 상세 유형 기준도 expenseNet",
     exp.includes("const basis = (e) => (isCat ? expenseNet(e)"));
-  check("수정 모달 기준액 라벨 구분", exp.includes("혜택 차감 전 실지출 (원)"));
+  check("추가·수정 폼에 실지출 입력칸 없음",
+    !exp.includes("혜택 차감 전 실지출") && !exp.includes('id="ex-actual"'));
+  check("실지출 자리(금액 옆)에 기록 출처 읽기 전용 표시",
+    exp.includes('<span>금액 (원)</span>') &&
+    exp.indexOf("<span>기록 출처</span>") > exp.indexOf("<span>금액 (원)</span>") &&
+    exp.indexOf("<span>기록 출처</span>") < exp.indexOf("<span>할인 (원)</span>") &&
+    exp.includes("readonly disabled"));
+  check("메모 입력칸 최대 100자",
+    exp.includes('<span>메모 (최대 100자)</span><input id="ex-memo" type="text" maxlength="100"'));
   check("홈 총실지출도 같은 expenseNet 사용", home.includes("totalNet += expenseNet(e)"));
 }
 

@@ -44,6 +44,24 @@ r = await call("PUT", `/api/expenses/${expId}`, {
   card_discount: 0, prime: 0, category: "식비", method: "신용카드", io: "지출",
 });
 check("지출 수정", r.status === 200 && r.data.changes === 1);
+check("메모 없는 기존 행은 빈 값", r.data.item.memo === null, JSON.stringify(r.data.item));
+r = await call("PATCH", `/api/expenses/${expId}`, { memo: "  점심 메모  " });
+check("메모 PATCH 저장(공백 정리)", r.status === 200 && r.data.item.memo === "점심 메모",
+  JSON.stringify(r.data));
+r = await call("GET", "/api/expenses");
+check("메모 목록 조회", r.data.expenses[0].memo === "점심 메모");
+r = await call("PUT", `/api/expenses/${expId}`, {
+  name: "테스트커피2", paid_at: "2026-12-18T10:00", amount: 6000, actual: 6000,
+  card_discount: 0, prime: 0, category: "식비", method: "신용카드", io: "지출",
+  memo: "가".repeat(100),
+});
+check("메모 100자 PUT 허용", r.status === 200 && [...r.data.item.memo].length === 100);
+r = await call("PATCH", `/api/expenses/${expId}`, { memo: "가".repeat(101) });
+check("메모 101자 거부", r.status === 400, JSON.stringify(r.data));
+r = await call("POST", "/api/expenses", {
+  name: "메모초과", paid_at: "2026-12-18T11:00", amount: 1000, memo: "나".repeat(101),
+});
+check("메모 101자 등록 거부", r.status === 400, JSON.stringify(r.data));
 r = await call("POST", "/api/expenses", { name: "", amount: "abc" });
 check("지출 검증 실패 400", r.status === 400);
 r = await call("DELETE", `/api/expenses/${expId}`);
