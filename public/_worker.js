@@ -509,7 +509,10 @@ async function readWithSchemaFallback(queryFn, ensureFn) {
 
 const authAttemptsReadyByDb = new WeakSet();
 function ensureAuthAttempts(db) {
-  return ensureOnce(authAttemptsReadyByDb, db, () => db.prepare(AUTH_ATTEMPTS_DDL).run());
+  return ensureOnce(authAttemptsReadyByDb, db, async () => {
+    await db.prepare(AUTH_ATTEMPTS_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_auth_attempts_updated ON auth_attempts(updated_at)").run();
+  });
 }
 
 function clientIp(request) {
@@ -759,19 +762,41 @@ async function authRoute(request, env, url) {
         || await authRateRetryAfter(db, "login-options", request);
       if (retry) return tooManyAttempts(retry);
       await recordAuthFailure(db, "login-options", request, AUTH_OPTIONS_MAX);
-      const rows = (await db.prepare("SELECT credential_id, transports FROM passkeys").all()).results;
-      if (!rows.length) return json({ error: "등록된 패스키가 없습니다. 먼저 패스키를 등록해주세요." }, 400);
+      const body = await parseJsonBody(request).catch(() => ({}));
+      const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+      let allowCredentials = [];
+      if (email) {
+        // 이메일이 지정되면 해당 사용자 패스키만 반환 (없어도 사용자 존재 여부를 노출하지 않도록 빈 목록으로 진행)
+        const rows = (await db.prepare(
+          `SELECT p.credential_id, p.transports FROM passkeys p
+           JOIN users u ON u.id = p.user_id WHERE lower(u.email) = ?`
+        ).bind(email).all()).results;
+        allowCredentials = rows.map((r) => ({
+          type: "public-key",
+          id: r.credential_id,
+          transports: r.transports ? JSON.parse(r.transports) : undefined,
+        }));
+      } else {
+        const rows = (await db.prepare("SELECT user_id, credential_id, transports FROM passkeys").all()).results;
+        if (!rows.length) return json({ error: "등록된 패스키가 없습니다. 먼저 패스키를 등록해주세요." }, 400);
+        // 멀티유저 환경(등록 사용자가 2명 이상)에서는 비인증 요청에 타인의 credential_id를
+        // 노출하지 않고 WebAuthn discoverable credential(빈 allowCredentials) 모드로 전환한다.
+        const distinctUsers = new Set(rows.map((r) => r.user_id));
+        if (distinctUsers.size === 1) {
+          allowCredentials = rows.map((r) => ({
+            type: "public-key",
+            id: r.credential_id,
+            transports: r.transports ? JSON.parse(r.transports) : undefined,
+          }));
+        }
+      }
       const challenge = b64u(crypto.getRandomValues(new Uint8Array(32)));
       return json({
         challenge,
         rpId,
         timeout: 60000,
         userVerification: "preferred",
-        allowCredentials: rows.map((r) => ({
-          type: "public-key",
-          id: r.credential_id,
-          transports: r.transports ? JSON.parse(r.transports) : undefined,
-        })),
+        allowCredentials,
       }, 200, [["set-cookie", await challengeCookie(env, "login", challenge)]]);
     }
     if (request.method === "POST" && path === "/auth/login/verify") {
@@ -1032,7 +1057,9 @@ function ensureHistory(db) {
     await db.prepare(HISTORY_DDL).run();
     await db.prepare(HISTORY_IDX_DDL).run();
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_created ON history(user_id, created_at DESC)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_created ON history(user_id, actor, created_at DESC)").run();
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_entity_created ON history(user_id, actor, entity, created_at DESC)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_menu ON history(user_id, menu)").run();
   });
 }
 
@@ -1292,6 +1319,8 @@ function ensureVersionColumns(db) {
         } catch (e) { if (!isDuplicateColErr(e)) throw e; }
       }
     }
+    await db.prepare("DROP INDEX IF EXISTS idx_holdings_user_qty").run().catch(() => {});
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_holdings_user_eval_pos ON holdings(user_id, eval_krw DESC) WHERE qty > 0").run().catch(() => {});
   });
 }
 // 노트 수동 고정: notes.pinned_at (NULL=고정 아님). 열을 새로 만들 때만
@@ -2670,20 +2699,45 @@ async function recordNewsError(db, tab, e) {
 // 최근 수집이 26시간 이내고 3건 이상일 때만 DB를 쓰고, 아니면 기존 RSS 방식으로 폴백.
 async function getNewsFromDb(tab, db) {
   if (!db) return null;
+  const uid = uidOf(db);
+  const queryByUser = async (targetUid) => (await db.prepare(tab === "popular"
+    ? `SELECT title, source, tag, link, summary, published_at, collected_at, rank
+         FROM news_items
+        WHERE user_id = ? AND tab = ?
+          AND batch = (SELECT MAX(batch) FROM news_items WHERE user_id = ? AND tab = 'popular')
+          AND collected_at >= datetime('now', '-26 hours')
+        ORDER BY rank ASC LIMIT ?`
+    : `SELECT title, source, tag, link, summary, published_at, collected_at
+         FROM news_items
+        WHERE user_id = ? AND tab = ? AND collected_at >= datetime('now', '-26 hours')
+        ORDER BY published_at DESC, collected_at DESC LIMIT ?`
+  ).bind(...(tab === "popular" ? [targetUid, tab, targetUid, NEWS_LIMIT] : [targetUid, tab, NEWS_LIMIT])).all()).results;
   try {
-    // 인기는 최신 수집 배치(상위 7건, 크론이 매시 순위·수집 시각 갱신)를
-    // 순위 순서로 돌려준다. 나머지 탭은 발행 시각순.
-    const rows = (await db.prepare(tab === "popular"
-      ? `SELECT title, source, tag, link, summary, published_at, collected_at, rank
-           FROM news_items
-          WHERE tab = ? AND collected_at >= datetime('now', '-26 hours')
-            AND batch = (SELECT MAX(batch) FROM news_items WHERE tab = 'popular')
-          ORDER BY rank ASC LIMIT ?`
-      : `SELECT title, source, tag, link, summary, published_at, collected_at
-           FROM news_items
-          WHERE tab = ? AND collected_at >= datetime('now', '-26 hours')
-          ORDER BY published_at DESC, collected_at DESC LIMIT ?`
-    ).bind(tab, NEWS_LIMIT).all()).results;
+    let rows;
+    try {
+      // 공용 탭(popular/macro/domestic)은 user_id=0, 종목(stocks)은 사용자별 user_id로 격리 조회
+      rows = await queryByUser(tab === "stocks" ? uid : 0);
+      // 이관 직전/공용 폴백(user_id=0) stocks 행이 남아있으면 기본 사용자에 한해 폴백 허용
+      if (tab === "stocks" && (!rows || rows.length < 3) && uid === DEFAULT_USER_ID) {
+        const shared = await queryByUser(0);
+        if (shared && shared.length >= 3) rows = shared;
+      }
+    } catch (e) {
+      // 크론 스키마 이관 전 구 테이블(user_id 열 없음) 무중단 폴백
+      if (!/no such column:\s*user_id/i.test(String(e?.message || e))) throw e;
+      if (tab === "stocks" && uid !== DEFAULT_USER_ID) return null;
+      rows = (await db.prepare(tab === "popular"
+        ? `SELECT title, source, tag, link, summary, published_at, collected_at, rank
+             FROM news_items
+            WHERE tab = ? AND collected_at >= datetime('now', '-26 hours')
+              AND batch = (SELECT MAX(batch) FROM news_items WHERE tab = 'popular')
+            ORDER BY rank ASC LIMIT ?`
+        : `SELECT title, source, tag, link, summary, published_at, collected_at
+             FROM news_items
+            WHERE tab = ? AND collected_at >= datetime('now', '-26 hours')
+            ORDER BY published_at DESC, collected_at DESC LIMIT ?`
+      ).bind(tab, NEWS_LIMIT).all()).results;
+    }
     if (!rows || rows.length < 3) return null;
     if (tab === "popular")
       rows.sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99));
@@ -2699,8 +2753,7 @@ async function getNewsFromDb(tab, db) {
 }
 
 async function getNews(tab, { ctx = null, origin = "https://kdj-lighthouse.pages.dev", db = null } = {}) {
-  // 크론 news_items.stocks는 기본 사용자 기준이므로 타 사용자의 stocks 탭은 개인 RSS+캐시를 쓴다
-  const fromDb = (tab === "stocks" && uidOf(db) !== DEFAULT_USER_ID) ? null : await getNewsFromDb(tab, db);
+  const fromDb = await getNewsFromDb(tab, db);
   if (fromDb) return fromDb;
   const scopeKey = newsScopeKey(tab, db);
   let entry = newsCache.get(scopeKey) || await readNewsEdgeCache(origin, scopeKey);
@@ -2981,17 +3034,35 @@ async function handleReports(request, env, db, url, segs, actor) {
     // merged는 날짜 단위 페이징: 해당 페이지의 날짜들을 먼저 고르고 그 날짜 행만 조회
     let total;
     if (merged) {
-      const dateWhere = rq
-        ? "user_id = ? AND (date LIKE ? ESCAPE '\\' OR kind LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"
-        : "user_id = ?";
-      const dateBinds = rq ? [uidOf(db), likePat(rq), likePat(rq), likePat(rq)] : [uidOf(db)];
-      const countRes = await db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM reports WHERE ${dateWhere}`)
-        .bind(...dateBinds).first();
+      if (rq) {
+        // 검색어가 있을 때 body LIKE 스캔을 3회(count·subquery·outer)→1회로 축소
+        const pat = likePat(rq);
+        const allDates = (await db.prepare(
+          `SELECT DISTINCT date FROM reports
+           WHERE user_id = ? AND (date LIKE ? ESCAPE '\\' OR kind LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')
+           ORDER BY date DESC`
+        ).bind(uidOf(db), pat, pat, pat).all()).results.map((r) => r.date);
+        total = allDates.length;
+        const pageDates = allDates.slice(pg.offset, pg.offset + limit);
+        if (!pageDates.length) return json({ reports: [], total, page: pg.page, per_page: pg.per_page });
+        const ph = pageDates.map(() => "?").join(", ");
+        const rows = (await db.prepare(
+          `SELECT id, date, kind, total_eval_krw, principal_krw, return_rate, fx_rate, fx_pnl_krw,
+                  length(COALESCE(body, '')) AS body_len,
+                  ${snippetSql("body")} AS snippet
+           FROM reports WHERE user_id = ? AND date IN (${ph})
+           ORDER BY date DESC, id DESC`
+        ).bind(rq, rq, uidOf(db), ...pageDates).all()).results;
+        return json({ reports: mergeReportRows(rows), total, page: pg.page, per_page: pg.per_page });
+      }
+      const [countRes, rows] = await Promise.all([
+        db.prepare("SELECT COUNT(DISTINCT date) AS c FROM reports WHERE user_id = ?").bind(uidOf(db)).first(),
+        db.prepare(
+          `${sql} AND date IN (SELECT DISTINCT date FROM reports WHERE user_id = ? ORDER BY date DESC LIMIT ? OFFSET ?)
+           ORDER BY date DESC, id DESC`
+        ).bind(...binds, uidOf(db), limit, pg.offset).all().then((r) => r.results),
+      ]);
       total = countRes?.c ?? 0;
-      if (!total) return json({ reports: [], total, page: pg.page, per_page: pg.per_page });
-      sql += ` AND date IN (SELECT DISTINCT date FROM reports WHERE ${dateWhere} ORDER BY date DESC LIMIT ? OFFSET ?) ORDER BY date DESC, id DESC`;
-      binds.push(...dateBinds, limit, pg.offset);
-      const rows = (await db.prepare(sql).bind(...binds).all()).results;
       return json({ reports: mergeReportRows(rows), total, page: pg.page, per_page: pg.per_page });
     }
     sql += " ORDER BY date DESC LIMIT ? OFFSET ?";
@@ -4302,20 +4373,30 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
     || r.paid_at.slice(0, 10) !== item.paid_at.slice(0, 10)
     || Number(r.amount) !== Number(item.amount)
     || isFieldLocked(r, "paid_at");
+  // 배치 전체 날짜 범위를 1회 쿼리로 선조회해 N+1 제거
+  let minDay = null, maxDay = null;
+  for (const item of items) {
+    const d = item.paid_at.slice(0, 10);
+    if (!minDay || d < minDay) minDay = d;
+    if (!maxDay || d > maxDay) maxDay = d;
+  }
+  const windowRows = minDay ? (await db.prepare(
+    `SELECT * FROM expenses WHERE user_id = ?
+       AND paid_at >= ? AND paid_at < ? ORDER BY id`
+  ).bind(uidOf(db), addDaysIsoStr(minDay, -7), addDaysIsoStr(maxDay, 8)).all()).results : [];
   const candidates = [];
   for (const item of items) {
     // 금액/결제일시를 수동 수정한 행은 날짜+금액이 어긋나도 이름이 맞으면
     // 같은 건으로 본다 (새 행 중복 생성 방지, 잠긴 필드는 아래서 안 건드림).
     const itemDay = item.paid_at.slice(0, 10);
-    const rows = (await db.prepare(
-      `SELECT * FROM expenses WHERE user_id = ?
-         AND paid_at >= ? AND paid_at < ?
-         AND (amount = ? OR (paid_at >= ? AND paid_at < ?)) ORDER BY id`
-    ).bind(uidOf(db), addDaysIsoStr(itemDay, -7), addDaysIsoStr(itemDay, 8),
-      item.amount, itemDay, addDaysIsoStr(itemDay, 1)).all()).results;
-    candidates.push(rows.filter((r) => {
-      const sameDate = r.paid_at.slice(0, 10) === item.paid_at.slice(0, 10);
+    const winStart = addDaysIsoStr(itemDay, -7);
+    const winEnd = addDaysIsoStr(itemDay, 8);
+    candidates.push(windowRows.filter((r) => {
+      const rp = r.paid_at || "";
+      if (rp < winStart || rp >= winEnd) return false;
+      const sameDate = rp.slice(0, 10) === itemDay;
       const sameAmount = Number(r.amount) === Number(item.amount);
+      if (!sameDate && !sameAmount) return false;
       if (sameDate && sameAmount) return true;
       const nameOk = expenseRowNameMatches6(r, item.name);
       return nameOk && ((sameDate && isFieldLocked(r, "amount")) ||
@@ -4566,6 +4647,10 @@ function ensureBenefitLedger(db) {
     await db.prepare(
       "ALTER TABLE shortcut_benefit_lines ADD COLUMN component TEXT"
     ).run().catch(() => {});
+    await db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_benefit_lines_user_exp_kind
+       ON shortcut_benefit_lines(user_id, expense_id, kind, created_at, line_hash, amount, component)`
+    ).run();
   });
 }
 
@@ -4957,15 +5042,19 @@ async function applyBenefitItems(db, items) {
   // 같은 행·종류·금액 그룹의 이중 원장 기록 정리 (가장 먼저 기록된 것만 유지).
   // 정리 건수를 돌려주면 호출 쪽이 필드를 원장 합계로 강제 재계산한다.
   // 삭제 문장만 만들어 돌려준다. 실제 실행은 재계산과 같은 batch에서 한다.
-  const cleanupDuplicates = async (row, kind, amount) => {
-    const lines = (await db.prepare(
-      `SELECT line_hash, component FROM shortcut_benefit_lines
-        WHERE user_id = ? AND expense_id = ? AND kind = ? AND amount = ?
+  // 같은 행·종류의 원장 전체를 1회(커버링 인덱스)로 읽어 합계와 이중 기록 정리를 함께 계산한다.
+  const inspectLedger = async (row, kind, amount) => {
+    const allLines = (await db.prepare(
+      `SELECT line_hash, amount, component FROM shortcut_benefit_lines
+        WHERE user_id = ? AND expense_id = ? AND kind = ?
         ORDER BY created_at, line_hash`
-    ).bind(uidOf(db), row.id, kind, amount).all()).results;
+    ).bind(uidOf(db), row.id, kind).all()).results;
+    let totalSum = 0;
     const kept = [];
     const descs = [];
-    for (const line of lines) {
+    for (const line of allLines) {
+      totalSum += Number(line.amount) || 0;
+      if (Number(line.amount) !== Number(amount)) continue;
       if (kept.some((k) => componentEquivalent(k.component, line.component))) {
         descs.push({
           sql: "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?",
@@ -4973,35 +5062,69 @@ async function applyBenefitItems(db, items) {
         });
       } else kept.push(line);
     }
-    return { removed: descs.length, kept, descs };
+    return { totalSum, removed: descs.length, kept, descs };
   };
+  // 배치 전체의 해시·지출 후보(±1일)를 선조회해 항목별 N+1 왕복을 제거한다.
+  const prepared = [];
+  let minDate = null, maxDate = null;
   for (const item of items) {
     const hash = await sha256Hex(
       [item.date, normalizeMerchant(item.merchant), item.amount, item.kind,
        ...(item.component ? [item.component] : [])].join("|"));
     if (seen.has(hash)) { skipped++; continue; }
     seen.add(hash);
-    const dup = await db.prepare(
-      "SELECT expense_id, kind FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
-    ).bind(uidOf(db), hash).first();
+    prepared.push({ item, hash });
+    if (!minDate || item.date < minDate) minDate = item.date;
+    if (!maxDate || item.date > maxDate) maxDate = item.date;
+  }
+  const dupByHash = new Map();
+  const expById = new Map();
+  const expByDay = new Map();
+  const dirtyExpIds = new Set();
+  if (prepared.length) {
+    const hashChunks = [];
+    for (let i = 0; i < prepared.length; i += 80) {
+      hashChunks.push(prepared.slice(i, i + 80).map((p) => p.hash));
+    }
+    const [hashResults, windowExpenses] = await Promise.all([
+      Promise.all(hashChunks.map((chunk) => db.prepare(
+        `SELECT line_hash, expense_id, kind FROM shortcut_benefit_lines
+         WHERE user_id = ? AND line_hash IN (${chunk.map(() => "?").join(",")})`
+      ).bind(uidOf(db), ...chunk).all().then((r) => r.results))),
+      db.prepare(
+        `SELECT * FROM expenses WHERE user_id = ?
+           AND paid_at >= ? AND paid_at < ? ORDER BY id`
+      ).bind(uidOf(db), addDaysIsoStr(minDate, -1), addDaysIsoStr(maxDate, 2)).all().then((r) => r.results),
+    ]);
+    for (const chunkRows of hashResults) {
+      for (const r of chunkRows) dupByHash.set(r.line_hash, r);
+    }
+    for (const r of windowExpenses) {
+      expById.set(r.id, r);
+      const day = String(r.paid_at || "").slice(0, 10);
+      if (!expByDay.has(day)) expByDay.set(day, []);
+      expByDay.get(day).push(r);
+    }
+  }
+  const coreOf = (s) => normalizeMerchant(String(s || "").split(/[|·•・]/)[0]);
+  for (const { item, hash } of prepared) {
+    const dup = dupByHash.get(hash) || null;
     // 해시가 같으면 그 원장 라인의 행을 그대로 쓴다. 행이 지워졌으면
     // 고아 원장 라인을 지우고 새로 매칭한다.
     let hashRow = null;
     if (dup) {
-      hashRow = await fetchRowById(db, "expenses", dup.expense_id);
+      hashRow = dirtyExpIds.has(dup.expense_id)
+        ? await fetchRowById(db, "expenses", dup.expense_id)
+        : (expById.get(dup.expense_id) ?? await fetchRowById(db, "expenses", dup.expense_id));
       if (!hashRow) {
         await db.prepare(
           "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
         ).bind(uidOf(db), hash).run();
+      } else {
+        expById.set(hashRow.id, hashRow);
+        dirtyExpIds.delete(hashRow.id);
       }
     }
-    // 매칭: 날짜(일) + 가맹점 일치 (현재 이름·수동 수정 전 별칭 모두). 정확 일치 > 핵심 이름 일치
-    // (구분자 뒤 부가 표기 제거) > 부분 일치 순으로 우선하고,
-    // 같은 가맹점·같은 날 행이 여럿이면 가장 먼저 기록된 행에 합산한다.
-    // 같은 날 매칭이 없으면 ±1일에서 핵심 이름이 정확히 맞는 행이
-    // 하나뿐일 때만 그 행으로 본다 (혜택 날짜와 결제 날짜 어긋남 흡수).
-    const coreOf = (s) => normalizeMerchant(
-      String(s || "").split(/[|·•・]/)[0]);
     const target = normalizeMerchant(item.merchant);
     const targetCore = coreOf(item.merchant);
     const pickFrom = (rows, strict) => {
@@ -5025,20 +5148,24 @@ async function applyBenefitItems(db, items) {
       if (strict && top.length !== 1) return null;
       return top[0].r;
     };
-    const rows = (await db.prepare(
-      "SELECT * FROM expenses WHERE user_id = ? AND paid_at >= ? AND paid_at < ? ORDER BY id"
-    ).bind(uidOf(db), item.date, addDaysIsoStr(item.date, 1)).all()).results;
+    const rows = expByDay.get(item.date) || [];
     let row = hashRow || pickFrom(rows, false);
     if (!row) {
-      const near = (await db.prepare(
-        `SELECT * FROM expenses WHERE user_id = ?
-          AND paid_at >= ? AND paid_at < ?
-          ORDER BY id`
-      ).bind(uidOf(db), addDaysIsoStr(item.date, -1), addDaysIsoStr(item.date, 2)).all()).results;
+      const near = [
+        ...(expByDay.get(addDaysIsoStr(item.date, -1)) || []),
+        ...rows,
+        ...(expByDay.get(addDaysIsoStr(item.date, 1)) || []),
+      ].sort((a, b) => a.id - b.id);
       row = pickFrom(near, true);
       if (row) dateFallback++;
     }
     if (!row) { unmatched++; unmatchedReasons[rows.length ? "merchant_mismatch" : "no_row_same_day"]++; continue; }
+    // 같은 배치 앞 항목이 이미 갱신한 행이면 최신 스냅샷을 읽어 version·합계를 맞춘다
+    if (dirtyExpIds.has(row.id)) {
+      row = await fetchRowById(db, "expenses", row.id) || row;
+      expById.set(row.id, row);
+      dirtyExpIds.delete(row.id);
+    }
     // 수동 수정으로 잠긴 혜택 필드는 원장 기록·정리·반영 모두 하지 않는다.
     if (isFieldLocked(row, item.kind === "discount" ? "card_discount" : "prime")) {
       skipped++; continue;
@@ -5046,13 +5173,10 @@ async function applyBenefitItems(db, items) {
     // 행 기준 논리 중복: 날짜·표기·폼이 달라 해시가 달라도 같은 행·같은
     // 종류·같은 금액·같은(또는 미상/일반명) 구성요소는 한 번만 합산한다.
     // 기존 이중 기록이 있으면 여기서 정리하고 필드를 강제 재계산한다.
-    const { removed, kept, descs: cleanupDescs } =
-      await cleanupDuplicates(row, item.kind, item.amount);
-    const sumRow = await db.prepare(
-      "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
-    ).bind(uidOf(db), row.id, item.kind).first();
+    const { totalSum, removed, kept, descs: cleanupDescs } =
+      await inspectLedger(row, item.kind, item.amount);
     // 정리(삭제) 적용 후 원장 합계
-    const ledgerSum = (Number(sumRow?.s) || 0) - removed * item.amount;
+    const ledgerSum = totalSum - removed * item.amount;
     const existing = kept
       .find((l) => componentEquivalent(l.component, item.component));
     if (existing) {
@@ -5065,8 +5189,8 @@ async function applyBenefitItems(db, items) {
         });
       }
       // 중복이어도 재조정: 수동 0 복원, 이중 기록 정리 시 강제 재계산.
-      const fresh = await fetchRowById(db, "expenses", row.id) || row;
-      if (await reconcile(fresh, item.kind, removed > 0, pending, ledgerSum)) applied++;
+      const changed = await reconcile(row, item.kind, removed > 0, pending, ledgerSum);
+      if (changed) { applied++; dirtyExpIds.add(row.id); }
       else skipped++;
       continue;
     }
@@ -5077,6 +5201,7 @@ async function applyBenefitItems(db, items) {
       binds: [uidOf(db), hash, row.id, item.kind, item.amount,
         item.component || null, new Date().toISOString()],
     }], ledgerSum + item.amount);
+    dirtyExpIds.add(row.id);
     applied++;
   }
   // 요약 기록은 개수만 남긴다 (행 단위 기록은 위 recordRowChange)
@@ -5162,19 +5287,27 @@ async function handleExpenses(request, db, url, segs, actor) {
       const includeSummary = url.searchParams.get("include_summary") === "1";
       let month = monthParam;
       let months = null;
+      let rows;
+      const fetchMonthRows = (m) => db.prepare(
+        "SELECT * FROM expenses WHERE user_id = ? AND paid_at >= ? AND paid_at < ? ORDER BY paid_at, id"
+      ).bind(uidOf(db), m, nextMonthIso(m)).all().then((r) => r.results);
       if (includeSummary) {
-        months = await db.prepare(
-          `SELECT substr(paid_at, 1, 7) AS m,
-                  SUM(COALESCE(actual, amount, 0) - COALESCE(card_discount, 0) - COALESCE(prime, 0)) AS net
-           FROM expenses WHERE user_id = ? AND paid_at IS NOT NULL
-           GROUP BY m ORDER BY m`).bind(uidOf(db)).all().then((r) => r.results);
+        // 월 요약과 요청 월 행을 병렬 조회하고, 요청 월에 데이터가 없을 때만 최신 월로 1회 폴백한다.
+        [months, rows] = await Promise.all([
+          db.prepare(
+            `SELECT substr(paid_at, 1, 7) AS m,
+                    SUM(COALESCE(actual, amount, 0) - COALESCE(card_discount, 0) - COALESCE(prime, 0)) AS net
+             FROM expenses WHERE user_id = ? AND paid_at IS NOT NULL
+             GROUP BY m ORDER BY m`).bind(uidOf(db)).all().then((r) => r.results),
+          fetchMonthRows(month),
+        ]);
         if (months.length && !months.some((x) => x.m === month)) {
           month = months[months.length - 1].m;
+          rows = await fetchMonthRows(month);
         }
+      } else {
+        rows = await fetchMonthRows(month);
       }
-      const rows = await db.prepare(
-        "SELECT * FROM expenses WHERE user_id = ? AND paid_at >= ? AND paid_at < ? ORDER BY paid_at, id")
-        .bind(uidOf(db), month, nextMonthIso(month)).all().then((r) => r.results);
       return json({ expenses: rows, month, ...(months ? { months } : {}) });
     }
     const pg = pageParams(url, 5000, 5000);
@@ -6029,8 +6162,8 @@ function ensureAssets(db) {
       const reg = await db.prepare(
         "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('자산', '자산관리')").bind(uidOf(db)).first();
       if (reg && (reg.menu !== "자산" || /^자산관리/.test(String(reg.name || "")))) {
-        await db.prepare("UPDATE registry SET menu = '자산', name = '자산' WHERE id = ?")
-          .bind(reg.id).run();
+        await db.prepare("UPDATE registry SET menu = '자산', name = '자산' WHERE user_id = ? AND id = ?")
+          .bind(uidOf(db), reg.id).run();
       }
       if (!reg) {
         const now = new Date().toISOString();
@@ -6328,7 +6461,7 @@ async function handleAssets(request, db, segs, actor) {
 // 설정 키 정본 목록 (RULES.md). 범용 settings API는 아래 키만 쓴다.
 // 전용 API·서버 내부 키는 범용 API로 조회·변경·삭제할 수 없다 (우회 차단).
 const PROTECTED_SETTING_KEYS = new Set([
-  "session_version", "assets_seeded", "workout_plan", "weather_places", "news_stocks",
+  "session_version", "assets_seeded", "workout_plan", "weather_places", "news_stocks", "file_refs_backfilled", "workout_logs_migrated",
   "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled", "note_columns",
 ]);
 const isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
@@ -6397,11 +6530,15 @@ async function handleSettings(request, db, segs, actor) {
       const bad = validateSetting(k, v);
       if (bad) return json({ error: bad.error }, bad.status);
     }
+    const keys = entries.map(([k]) => k);
+    const existingRows = (await db.prepare(
+      `SELECT key, value FROM settings WHERE user_id = ? AND key IN (${keys.map(() => "?").join(",")})`
+    ).bind(uidOf(db), ...keys).all()).results;
+    const beforeByKey = new Map(existingRows.map((r) => [r.key, r]));
     const writeDescs = [];
     const historyDescs = [];
     for (const [k, v] of entries) {
-      const before = await db.prepare(
-        "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(uidOf(db), k).first();
+      const before = beforeByKey.get(k) || null;
       writeDescs.push({
         sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
          ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
@@ -6493,31 +6630,42 @@ function ensureWorkouts(db) {
         `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
          ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`
       ).run();
-      // 횟수가 0이거나 비어 있는 세트는 기록이 아니다 — 기존 행도 지운다
-      await db.prepare(
-        "DELETE FROM workout_logs WHERE reps IS NULL OR reps <= 0").run();
-      const targetCount = (await db.prepare(
-        "SELECT COUNT(*) AS c FROM exercise_muscle_targets").first())?.c || 0;
-      if (targetCount > 0) {
+      const uid = uidOf(db);
+      const migrated = await db.prepare(
+        "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_logs_migrated'"
+      ).bind(uid).first().catch(() => null);
+      if (migrated?.value !== "1") {
+        // 횟수가 0이거나 비어 있는 세트는 기록이 아니다 — 사용자별 1회 정리
         await db.prepare(
-          `UPDATE workout_logs SET exercise_id = 'db:' || (
-             SELECT id FROM exercise_muscle_targets
-             WHERE exercise = workout_logs.exercise)
-           WHERE exercise_id IS NULL AND EXISTS (
-             SELECT 1 FROM exercise_muscle_targets
-             WHERE exercise = workout_logs.exercise)`).run();
+          "DELETE FROM workout_logs WHERE user_id = ? AND (reps IS NULL OR reps <= 0)"
+        ).bind(uid).run();
+        const targetCount = (await db.prepare(
+          "SELECT COUNT(*) AS c FROM exercise_muscle_targets").first())?.c || 0;
+        if (targetCount > 0) {
+          await db.prepare(
+            `UPDATE workout_logs SET exercise_id = 'db:' || (
+               SELECT id FROM exercise_muscle_targets
+               WHERE exercise = workout_logs.exercise)
+             WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
+               SELECT 1 FROM exercise_muscle_targets
+               WHERE exercise = workout_logs.exercise)`).bind(uid).run();
+          await db.prepare(
+            `UPDATE workout_logs SET exercise_id = 'db:' || (
+               SELECT t.id FROM exercise_target_aliases a
+               JOIN exercise_muscle_targets t ON t.exercise = a.exercise
+               WHERE a.alias = workout_logs.exercise)
+             WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
+               SELECT 1 FROM exercise_target_aliases a
+               JOIN exercise_muscle_targets t ON t.exercise = a.exercise
+               WHERE a.alias = workout_logs.exercise)`).bind(uid).run();
+          await db.prepare(
+            "UPDATE workout_logs SET exercise_id = 'custom:' || exercise WHERE user_id = ? AND exercise_id IS NULL"
+          ).bind(uid).run();
+        }
         await db.prepare(
-          `UPDATE workout_logs SET exercise_id = 'db:' || (
-             SELECT t.id FROM exercise_target_aliases a
-             JOIN exercise_muscle_targets t ON t.exercise = a.exercise
-             WHERE a.alias = workout_logs.exercise)
-           WHERE exercise_id IS NULL AND EXISTS (
-             SELECT 1 FROM exercise_target_aliases a
-             JOIN exercise_muscle_targets t ON t.exercise = a.exercise
-             WHERE a.alias = workout_logs.exercise)`).run();
-        await db.prepare(
-          "UPDATE workout_logs SET exercise_id = 'custom:' || exercise WHERE exercise_id IS NULL"
-        ).run();
+          `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_logs_migrated', '1')
+           ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`
+        ).bind(uid).run().catch(() => {});
       }
   });
 }
@@ -7665,7 +7813,7 @@ async function handleAdminStorage(db, env) {
     catch { return null; }
   };
 
-  const [dbSize, tableCountsRow, histStat, fileRows, largest, refRows] =
+  const [dbSize, tableCountsRow, histStat, fileRows, refRows] =
     await Promise.all([
       dbSizeAfter(db),
       fetchTableCounts(db),
@@ -7676,12 +7824,10 @@ async function handleAdminStorage(db, env) {
                   MIN(CASE WHEN created_at < ? THEN created_at END) AS prunable_oldest,
                   MAX(CASE WHEN created_at < ? THEN created_at END) AS prunable_newest
            FROM history WHERE user_id = ?`, cutoff, cutoff, cutoff, cutoff, uidOf(db)),
-      all("SELECT id, size, r2_key, length(COALESCE(data, '')) AS stored_bytes FROM files WHERE user_id = ?",
-        uidOf(db)),
+      // files 테이블을 1회만 스캔해 전체 집계와 상위 30개 목록을 함께 산출한다
       all(`SELECT id, name, mime, size, r2_key, created_at,
                   length(COALESCE(data, '')) AS stored_bytes
-           FROM files WHERE user_id = ?
-           ORDER BY COALESCE(NULLIF(length(COALESCE(data, '')), 0), size, 0) DESC, id DESC LIMIT 30`, uidOf(db)),
+           FROM files WHERE user_id = ?`, uidOf(db)),
       all(`SELECT fr.file_id, 'note' AS type, n.id, n.kind, n.title
            FROM file_refs fr
            JOIN notes n ON n.user_id = fr.user_id AND n.id = fr.entity_id
@@ -7734,6 +7880,11 @@ async function handleAdminStorage(db, env) {
   const allFiles = fileRows || [];
   const orphanFiles = allFiles.filter((f) => !refsByFile.has(f.id));
   const r2Count = allFiles.filter((f) => !!f.r2_key).length;
+  const largest = [...allFiles].sort((a, b) => {
+    const sa = (a.stored_bytes || 0) || (a.size || 0);
+    const sb = (b.stored_bytes || 0) || (b.size || 0);
+    return sb - sa || b.id - a.id;
+  }).slice(0, 30);
 
   return {
     limit_bytes: D1_STORAGE_LIMIT_BYTES,
@@ -7813,7 +7964,7 @@ async function handleAdminMigrateR2(request, db, env) {
   const rows = (await db.prepare(
     `SELECT id, mime, data FROM files
      WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL
-     ORDER BY id LIMIT ?`
+     LIMIT ?`
   ).bind(uidOf(db), limit).all()).results || [];
   let migrated = 0;
   for (const r of rows) {
@@ -8313,6 +8464,8 @@ function skipTelemetry(pathname, status) {
 // 요청 통계 + D1 사용량을 batch 한 번으로 기록한다.
 // 호출자는 ctx.waitUntil로 응답 경로에서 분리하고, 실패는 여기서 격리한다.
 // env.ANALYTICS(Workers Analytics Engine)가 바인딩되면 D1 쓰기 없이 엣지로 전송한다.
+const REQ_STATS_RETENTION_DAYS = 365;
+let lastReqStatsPruneAt = 0;
 async function recordTelemetry(env, request, status, usage) {
   try {
     const pathname = new URL(request.url).pathname;
@@ -8351,6 +8504,12 @@ async function recordTelemetry(env, request, status, usage) {
              queries = queries + excluded.queries`
         ).bind(new Date().toISOString().slice(0, 10),
           usage.rows_read + 2, usage.rows_written + 2, usage.queries + 2));
+      }
+      const nowMs = Date.now();
+      if (nowMs - lastReqStatsPruneAt >= 6 * 3600000) {
+        lastReqStatsPruneAt = nowMs;
+        const cutoffDay = new Date(k.getTime() - REQ_STATS_RETENTION_DAYS * 86400000).toISOString().slice(0, 10);
+        stmts.push(env.DB.prepare("DELETE FROM req_stats WHERE day < ?").bind(cutoffDay));
       }
       if (typeof env.DB.batch === "function") await env.DB.batch(stmts);
       else for (const st of stmts) await st.run();
@@ -8466,18 +8625,24 @@ async function handleWeeklyDoc(request, env, db, actor) {
   const force = body?.force === true;
   const monday = weeklyDocMonday();
   await Promise.all([ensureVersionColumns(db), ensureNotePins(db), ensurePerfSamples(db)]);
+  // 주간 문서는 date = monday(YYYY-MM-DD)로 저장되므로 idx_notes_user_kind(user_id, kind, date)를 직접 탄다.
   const existing = await db.prepare(
-    `SELECT * FROM notes WHERE user_id = ? AND kind = 'admindoc'
-       AND json_valid(meta) AND json_extract(meta, '$.week_key') = ?
+    `SELECT * FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date = ?
      ORDER BY id DESC LIMIT 1`).bind(uidOf(db), monday).first();
   if (existing && !force) return json({ ok: true, created: false, id: existing.id, week_key: monday });
 
-  const stats = await adminStats(env, request);
+  const stats = await adminStats(env, request, db);
   const today = kstToday();
   const since14 = new Date(Date.parse(today) - 13 * 86400000).toISOString().slice(0, 10);
-  const samples = (await db.prepare(
-    `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
-     WHERE user_id = ? AND day >= ? ORDER BY day, id`).bind(uidOf(db), since14).all()).results;
+  const [samples, prevDoc] = await Promise.all([
+    db.prepare(
+      `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
+       WHERE user_id = ? AND day >= ? ORDER BY day, id`).bind(uidOf(db), since14).all().then((r) => r.results),
+    // 이전 기록: 직전 주간 문서의 실측값이 있으면 그 값, 없으면 지난 7일 중앙값
+    db.prepare(
+      `SELECT meta FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date < ?
+       ORDER BY date DESC, id DESC LIMIT 1`).bind(uidOf(db), monday).first(),
+  ]);
   const medianWindow = (fromAgo, toAgo, key) => perfMedian(samples.filter((r) => {
     const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 86400000);
     return ago >= fromAgo && ago <= toAgo;
@@ -8487,12 +8652,6 @@ async function handleWeeklyDoc(request, env, db, actor) {
     perfValues[key] = medianWindow(0, 6, key);
     perfPrev7[key] = medianWindow(7, 13, key);
   }
-  // 이전 기록: 직전 주간 문서의 실측값이 있으면 그 값, 없으면 지난 7일 중앙값
-  const prevDoc = await db.prepare(
-    `SELECT meta FROM notes WHERE user_id = ? AND kind = 'admindoc'
-       AND json_valid(meta) AND COALESCE(json_extract(meta, '$.week_key'), '') < ?
-     ORDER BY json_extract(meta, '$.week_key') DESC, id DESC LIMIT 1`)
-    .bind(uidOf(db), monday).first();
   let prevValues = perfPrev7;
   try {
     const pm = prevDoc?.meta ? JSON.parse(prevDoc.meta) : null;

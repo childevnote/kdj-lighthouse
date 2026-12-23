@@ -83,12 +83,44 @@ function createMockR2() {
     pHist.includes("idx_history_user_actor_entity_created"), pHist);
 
   const pNews = planOf(
-    "SELECT title FROM news_items WHERE tab = ? AND collected_at >= datetime('now', '-26 hours')", "domestic");
-  check("EXPLAIN news_items (tab,collected_at) 인덱스", pNews.includes("idx_news_items_tab_collected"), pNews);
+    "SELECT title FROM news_items WHERE user_id = 0 AND tab = ? AND collected_at >= datetime('now', '-26 hours') ORDER BY published_at DESC, collected_at DESC LIMIT 7", "domestic");
+  check("EXPLAIN news_items (user_id,tab,published_at,collected_at) 정렬 인덱스",
+    pNews.includes("idx_news_items_user_tab_pub") && !pNews.includes("TEMP B-TREE"), pNews);
 
   const pNewsPop = planOf(
-    "SELECT title FROM news_items WHERE tab = 'popular' AND batch = 1 ORDER BY rank ASC LIMIT 7");
-  check("EXPLAIN news_items popular (tab,batch,rank) 인덱스", pNewsPop.includes("idx_news_items_tab_batch"), pNewsPop);
+    "SELECT title FROM news_items WHERE user_id = 0 AND tab = 'popular' AND batch = 1 ORDER BY rank ASC LIMIT 7");
+  check("EXPLAIN news_items popular (user_id,tab,batch,rank) 정렬 인덱스",
+    pNewsPop.includes("idx_news_items_user_tab_batch") && !pNewsPop.includes("TEMP B-TREE"), pNewsPop);
+
+  const pNewsDel = planOf("DELETE FROM news_items WHERE collected_at < datetime('now', '-7 days')");
+  check("EXPLAIN news_items 7일 정리 collected_at 인덱스",
+    pNewsDel.includes("idx_news_items_collected") && !/\bSCAN\b/.test(pNewsDel), pNewsDel);
+
+  const pHoldPos = planOf("SELECT * FROM holdings WHERE user_id = 1 AND qty > 0 ORDER BY eval_krw DESC");
+  check("EXPLAIN holdings qty>0 부분 인덱스 (TEMP B-TREE 제거)",
+    pHoldPos.includes("idx_holdings_user_eval_pos") && !pHoldPos.includes("TEMP B-TREE"), pHoldPos);
+
+  const pHistActor = planOf("SELECT MAX(created_at) FROM history WHERE user_id = 1 AND actor = '단축어'");
+  check("EXPLAIN history (user_id,actor,created_at) 커버링 인덱스",
+    pHistActor.includes("idx_history_user_actor_created"), pHistActor);
+
+  const pHistMenu = planOf("SELECT DISTINCT menu FROM history WHERE user_id = 1 ORDER BY menu");
+  check("EXPLAIN history DISTINCT menu 커버링 인덱스 (TEMP B-TREE 제거)",
+    pHistMenu.includes("idx_history_user_menu") && !pHistMenu.includes("TEMP B-TREE"), pHistMenu);
+
+  const pBen = planOf(
+    "SELECT line_hash, amount, component FROM shortcut_benefit_lines WHERE user_id = 1 AND expense_id = 1 AND kind = 'discount' ORDER BY created_at, line_hash");
+  check("EXPLAIN shortcut_benefit_lines 커버링 인덱스 (TEMP B-TREE 제거)",
+    pBen.includes("COVERING INDEX idx_benefit_lines_user_exp_kind") && !pBen.includes("TEMP B-TREE"), pBen);
+
+  const pAuthPrune = planOf("DELETE FROM auth_attempts WHERE updated_at < 1000");
+  check("EXPLAIN auth_attempts updated_at 인덱스 (SCAN 제거)",
+    pAuthPrune.includes("idx_auth_attempts_updated") && !/\bSCAN\b/.test(pAuthPrune), pAuthPrune);
+
+  const pWeekly = planOf(
+    "SELECT meta FROM notes WHERE user_id = 1 AND kind = 'admindoc' AND date < '2026-12-21' ORDER BY date DESC, id DESC LIMIT 1");
+  check("EXPLAIN weeklyDoc date 인덱스 (TEMP B-TREE 제거)",
+    pWeekly.includes("idx_notes_user_kind") && !pWeekly.includes("TEMP B-TREE"), pWeekly);
 
   const pToken = planOf(
     "SELECT user_id, token_hash FROM shortcut_tokens WHERE token_hash = ?", "abc");
@@ -459,6 +491,157 @@ function createMockR2() {
     lo2.status === 200 && lo2.data.session_version === 2
     && u2Old.status === 401 && u1Still.status === 200 && u2New.status === 200,
     JSON.stringify({ lo2: lo2.data, u2Old: u2Old.status, u1Still: u1Still.status, u2New: u2New.status }));
+}
+
+// =========================================================================
+// 8) 2차 전수검사 수정 검증: 멀티유저 news_items·weeklyDoc·패스키 프라이버시·N+1/이중스캔 제거
+// =========================================================================
+{
+  const sqlite = createTestDb();
+  sqlite.prepare("INSERT INTO users (id, email, display_name) VALUES (3, 'user3@example.com', 'park')").run();
+  const baseEnv = createEnv(sqlite);
+  const sqlLog = [];
+  const spyDb = {
+    prepare(sql) {
+      sqlLog.push(sql);
+      return baseEnv.DB.prepare(sql);
+    },
+    batch: baseEnv.DB.batch,
+  };
+  const env = { ...baseEnv, DB: spyDb };
+  const c1 = makeCookie(1, 1);
+  const c3 = makeCookie(3, 1);
+  const callAs = async (cookie, method, path, body) => {
+    const res = await worker.fetch(new Request(HOST + path, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(cookie ? { cookie } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }), env, {});
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+
+  // 8-1) 멀티유저 news-cron 수집 & DB 기반 사용자별 stocks 서빙
+  sqlite.prepare("INSERT INTO settings (user_id, key, value) VALUES (1, 'news_stocks', ?)")
+    .run(JSON.stringify([{ tag: "NVDA", query: "엔비디아", must: "엔비디아" }]));
+  sqlite.prepare("INSERT INTO settings (user_id, key, value) VALUES (3, 'news_stocks', ?)")
+    .run(JSON.stringify([{ tag: "TSLA", query: "테슬라", must: "테슬라" }]));
+  const rssOf = (items) => `<?xml version="1.0"?><rss><channel>${items.map((x) =>
+    `<item><title>${x.t}</title><link>${x.u}</link><description>요약 설명 문장입니다.</description>` +
+    `<pubDate>Tue, 22 Dec 2026 10:00:00 GMT</pubDate><News:Source>한국경제</News:Source></item>`
+  ).join("")}</channel></rss>`;
+  const multiNewsFetch = async (url) => {
+    const u = decodeURIComponent(String(url));
+    if (u.includes("엔비디아")) return new Response(rssOf([
+      { t: "엔비디아 실적 상회 1", u: "https://example.com/nvda-1" },
+      { t: "엔비디아 신칩 발표 2", u: "https://example.com/nvda-2" },
+      { t: "엔비디아 가이던스 상향 3", u: "https://example.com/nvda-3" },
+    ]), { status: 200 });
+    if (u.includes("테슬라")) return new Response(rssOf([
+      { t: "테슬라 자율주행 돌파 1", u: "https://example.com/tsla-1" },
+      { t: "테슬라 인도량 발표 2", u: "https://example.com/tsla-2" },
+      { t: "테슬라 에너지 사업 성장 3", u: "https://example.com/tsla-3" },
+    ]), { status: 200 });
+    if (u.includes("yna.co.kr")) return new Response(rssOf([
+      { t: "코스피 반도체 강세 마감", u: "https://example.com/dom-1" },
+      { t: "한국은행 기준금리 동결 시사", u: "https://example.com/dom-2" },
+      { t: "원달러 환율 하락 전환", u: "https://example.com/dom-3" },
+    ]), { status: 200 });
+    return new Response("<rss><channel></channel></rss>", { status: 200 });
+  };
+  const cr = await collectNews({ DB: baseEnv.DB }, multiNewsFetch);
+  const u1Stocks = sqlite.prepare("SELECT COUNT(*) AS c FROM news_items WHERE user_id = 1 AND tab = 'stocks'").get().c;
+  const u3Stocks = sqlite.prepare("SELECT COUNT(*) AS c FROM news_items WHERE user_id = 3 AND tab = 'stocks'").get().c;
+  const sharedDom = sqlite.prepare("SELECT COUNT(*) AS c FROM news_items WHERE user_id = 0 AND tab = 'domestic'").get().c;
+  check("news-cron 멀티유저 stocks(user_id별) + 공용 domestic(user_id=0) 분리 저장",
+    cr.stored >= 6 && u1Stocks === 3 && u3Stocks === 3 && sharedDom >= 2,
+    JSON.stringify({ cr, u1Stocks, u3Stocks, sharedDom }));
+  const nRes1 = await callAs(c1, "GET", "/api/news?tab=stocks");
+  const nRes3 = await callAs(c3, "GET", "/api/news?tab=stocks");
+  check("GET /api/news?tab=stocks DB 조회 시 유저1/유저3 완전 격리",
+    nRes1.status === 200 && nRes3.status === 200
+    && nRes1.data.items.every((i) => i.tag === "NVDA")
+    && nRes3.data.items.every((i) => i.tag === "TSLA"),
+    JSON.stringify({ u1: nRes1.data.items?.map((i) => i.tag), u3: nRes3.data.items?.map((i) => i.tag) }));
+
+  // 8-2) 구 스키마(user_id 없는 news_items) 자동 이관 검증
+  const legacyDb = createTestDb();
+  legacyDb.exec("DROP TABLE news_items");
+  legacyDb.exec(`CREATE TABLE news_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, tab TEXT NOT NULL, title TEXT NOT NULL,
+    source TEXT, tag TEXT, link TEXT NOT NULL, summary TEXT, summary_kind TEXT,
+    published_at TEXT, collected_at TEXT NOT NULL DEFAULT (datetime('now')),
+    rank INTEGER, batch INTEGER, UNIQUE (tab, link)
+  )`);
+  legacyDb.prepare("INSERT INTO settings (user_id, key, value) VALUES (1, 'news_stocks', ?)")
+    .run(JSON.stringify([{ tag: "NVDA", query: "엔비디아", must: "엔비디아" }]));
+  legacyDb.exec(`INSERT INTO news_items (tab, title, link, summary) VALUES ('stocks', '기존종목', 'https://example.com/old-s', '요약')`);
+  legacyDb.exec(`INSERT INTO news_items (tab, title, link, summary) VALUES ('domestic', '기존국내', 'https://example.com/old-d', '요약')`);
+  const { ensureNewsSchema } = await import("../scripts/news-cron/worker.js");
+  await ensureNewsSchema(createEnv(legacyDb).DB);
+  const migS = legacyDb.prepare("SELECT user_id FROM news_items WHERE tab = 'stocks'").get();
+  const migD = legacyDb.prepare("SELECT user_id FROM news_items WHERE tab = 'domestic'").get();
+  check("구 news_items 스키마 자동 이관 (stocks→user_id=1, domestic→user_id=0)",
+    migS?.user_id === 1 && migD?.user_id === 0, JSON.stringify({ migS, migD }));
+
+  // 8-3) handleWeeklyDoc 멀티유저 adminStats(db) 전달 검증
+  sqlite.prepare("INSERT INTO shortcut_tokens (user_id, token_hash, created_at) VALUES (1, 'h1', datetime('now'))").run();
+  const wd3 = await callAs(c3, "POST", "/api/admin/weekly-doc", {});
+  const wd3Note = sqlite.prepare("SELECT body FROM notes WHERE user_id = 3 AND kind = 'admindoc'").get();
+  check("handleWeeklyDoc 유저3가 유저1의 단축어 토큰 수를 오염시키지 않음",
+    wd3.status === 200 && wd3.data.created === true && wd3Note?.body?.includes("단축어: 토큰 0개"),
+    wd3Note?.body?.slice(0, 400));
+
+  // 8-4) authRoute /auth/login/options 멀티유저 패스키 프라이버시
+  sqlite.prepare("INSERT INTO passkeys (user_id, credential_id, public_key, counter) VALUES (1, 'cred-u1', '{}', 0)").run();
+  const optSingle = await callAs(null, "POST", "/auth/login/options", {});
+  check("단일 사용자 시 /auth/login/options allowCredentials 유지",
+    optSingle.status === 200 && optSingle.data.allowCredentials?.length === 1
+    && optSingle.data.allowCredentials[0].id === "cred-u1");
+
+  sqlite.prepare("INSERT INTO passkeys (user_id, credential_id, public_key, counter) VALUES (3, 'cred-u3', '{}', 0)").run();
+  const optMultiAnon = await callAs(null, "POST", "/auth/login/options", {});
+  check("멀티유저 시 익명 /auth/login/options는 credential_id 비노출(discoverable 빈 배열)",
+    optMultiAnon.status === 200 && Array.isArray(optMultiAnon.data.allowCredentials)
+    && optMultiAnon.data.allowCredentials.length === 0, JSON.stringify(optMultiAnon.data));
+
+  const optMultiEmail = await callAs(null, "POST", "/auth/login/options", { email: "user3@example.com" });
+  check("멀티유저 시 email 지정하면 해당 사용자 credential_id만 반환",
+    optMultiEmail.status === 200 && optMultiEmail.data.allowCredentials?.length === 1
+    && optMultiEmail.data.allowCredentials[0].id === "cred-u3");
+
+  const optUnknown = await callAs(null, "POST", "/auth/login/options", { email: "nobody@example.com" });
+  check("없는 email 지정 시에도 200 빈 배열로 존재 여부 비노출",
+    optUnknown.status === 200 && optUnknown.data.allowCredentials?.length === 0);
+
+  // 8-5) ensureWorkouts 사용자 격리 (유저1 실행 시 유저3 행 미삭제)
+  sqlite.prepare(`INSERT INTO workout_logs (user_id, date, exercise, set_no, reps, created_at, updated_at)
+    VALUES (3, '2026-12-20', '스쿼트', 1, 0, datetime('now'), datetime('now'))`).run();
+  await callAs(c1, "GET", "/api/workouts/plan");
+  const u3ZeroRow = sqlite.prepare("SELECT COUNT(*) AS c FROM workout_logs WHERE user_id = 3").get().c;
+  check("ensureWorkouts 유저1 마이그레이션이 유저3 행을 건드리지 않음", u3ZeroRow === 1);
+
+  // 8-6) N+1 및 이중 스캔 제거 확인 (settings 다중 PUT · admin/storage files · reports merged 검색)
+  sqlLog.length = 0;
+  const setRes = await callAs(c1, "PUT", "/api/settings", { theme: "dark", month_budget: 500000, fx_card_mode: "current" });
+  const setSelects = sqlLog.filter((q) => /SELECT key, value FROM settings/i.test(q));
+  check("settings 다중 PUT 선조회 1회(N+1 제거)", setRes.status === 200 && setSelects.length === 1, `status=${setRes.status} selects=${setSelects.length}`);
+
+  await callAs(c1, "GET", "/api/admin/storage"); // 1회 백필 완료
+  sqlLog.length = 0;
+  await callAs(c1, "GET", "/api/admin/storage");
+  const fileSelects = sqlLog.filter((q) => /FROM files WHERE user_id = \?/i.test(q));
+  check("admin/storage files 스캔 1회(이중 스캔 제거)", fileSelects.length === 1, `selects=${fileSelects.length}`);
+
+  sqlite.prepare("INSERT INTO reports (user_id, date, kind, body) VALUES (1, '2026-12-20', 'TradingSecretary', '특수리포트키워드 본문')").run();
+  sqlLog.length = 0;
+  const repSearch = await callAs(c1, "GET", "/api/reports?merged=1&q=특수리포트키워드");
+  const repBodyLike = sqlLog.filter((q) => /FROM reports[\s\S]*body LIKE/i.test(q));
+  check("reports merged=1 검색 시 body LIKE 스캔 1회(3회→1회)",
+    repSearch.status === 200 && repSearch.data.total === 1 && repBodyLike.length === 1,
+    `total=${repSearch.data.total} scans=${repBodyLike.length}`);
 }
 
 finish();

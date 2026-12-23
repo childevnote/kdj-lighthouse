@@ -213,8 +213,8 @@ CREATE TABLE IF NOT EXISTS d1_usage (
 );
 
 -- 조회 성능 보강 인덱스 (신규/기존 DB 모두 안전 적용)
-CREATE INDEX IF NOT EXISTS idx_holdings_user_qty ON holdings(user_id, qty, eval_krw);
 CREATE INDEX IF NOT EXISTS idx_holdings_user_eval ON holdings(user_id, eval_krw DESC);
+CREATE INDEX IF NOT EXISTS idx_holdings_user_eval_pos ON holdings(user_id, eval_krw DESC) WHERE qty > 0;
 CREATE INDEX IF NOT EXISTS idx_reports_user_kind_date ON reports(user_id, kind, date);
 CREATE INDEX IF NOT EXISTS idx_events_user_end ON events(user_id, end_date);
 CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
@@ -239,7 +239,9 @@ CREATE TABLE IF NOT EXISTS history (
 );
 CREATE INDEX IF NOT EXISTS idx_history_user_id ON history(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_history_user_created ON history(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_user_actor_created ON history(user_id, actor, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_history_user_actor_entity_created ON history(user_id, actor, entity, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_user_menu ON history(user_id, menu);
 
 CREATE TABLE IF NOT EXISTS registry (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -297,6 +299,7 @@ CREATE TABLE IF NOT EXISTS auth_attempts (
   blocked_until INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_auth_attempts_updated ON auth_attempts(updated_at);
 
 -- 워커 ensure DDL과 동기화 (복원 시 schema.sql만으로 완전한 DB가 되도록)
 CREATE TABLE IF NOT EXISTS api_errors (
@@ -324,8 +327,12 @@ CREATE TABLE IF NOT EXISTS shortcut_benefit_lines (
   created_at TEXT NOT NULL,
   PRIMARY KEY (user_id, line_hash)
 );
+CREATE INDEX IF NOT EXISTS idx_benefit_lines_user_exp_kind
+  ON shortcut_benefit_lines(user_id, expense_id, kind, created_at, line_hash, amount, component);
+
 CREATE TABLE IF NOT EXISTS news_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL DEFAULT 0, -- 0=공용(popular/macro/domestic), 양수=사용자별 stocks
   tab TEXT NOT NULL,
   title TEXT NOT NULL,
   source TEXT,
@@ -337,10 +344,11 @@ CREATE TABLE IF NOT EXISTS news_items (
   collected_at TEXT NOT NULL DEFAULT (datetime('now')),
   rank INTEGER,
   batch INTEGER,
-  UNIQUE (tab, link)
+  UNIQUE (user_id, tab, link)
 );
-CREATE INDEX IF NOT EXISTS idx_news_items_tab_collected ON news_items(tab, collected_at DESC);
-CREATE INDEX IF NOT EXISTS idx_news_items_tab_batch ON news_items(tab, batch DESC, rank ASC);
+CREATE INDEX IF NOT EXISTS idx_news_items_collected ON news_items(collected_at);
+CREATE INDEX IF NOT EXISTS idx_news_items_user_tab_pub ON news_items(user_id, tab, published_at DESC, collected_at DESC);
+CREATE INDEX IF NOT EXISTS idx_news_items_user_tab_batch ON news_items(user_id, tab, batch DESC, rank ASC);
 
 CREATE TABLE IF NOT EXISTS workout_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
