@@ -28,13 +28,19 @@ check("health_extra 포함", d.health_extra && "news" in d.health_extra && "shor
 check("뉴스 크론 수집 기록 (collected_at 기준)",
   d.health_extra.news.count === 1 && d.health_extra.news.recent_26h === 1
   && !!d.health_extra.news.fresh);
-check("스킬 6종 상태(vc 제거)", Array.isArray(d.skills) && d.skills.length === 6 && !d.skills.some((s) => s.id === "vc")
-  && d.skills.every((s) => ["ok", "late", "due", "unknown"].includes(s.status)));
+const nowKstStr = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace("T", " ");
+check("스킬 6종 상태(vc 제거) + 다음 예정 시각이 현재 이후", Array.isArray(d.skills) && d.skills.length === 6 && !d.skills.some((s) => s.id === "vc")
+  && d.skills.every((s) => ["ok", "late", "due", "unknown"].includes(s.status)
+    && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(s.next_expected_at || "")
+    && s.next_expected_at > nowKstStr
+    && (!s.expected_at || s.expected_at <= nowKstStr)));
 check("조회 전용 wb 확인 불가",
   d.skills.find((s) => s.id === "wb")?.status === "unknown");
-check("구성도·헬스·스킬 카드 렌더",
+check("구성도·헬스·스킬 카드 렌더 및 다음 예정/기준 구분",
   admin.includes('"인프라 구성도"') && admin.includes('"자동 스킬 실행 상태"')
-  && admin.includes("${infraHtml}") && admin.includes("${skillsHtml}"));
+  && admin.includes("${infraHtml}") && admin.includes("${skillsHtml}")
+  && admin.includes("다음 예정 ") && admin.includes("기준 ")
+  && !admin.includes("예정 ${sk.expected_at"));
 check("옛 repo 표기 없음", !admin.includes("kdj-dashboard") && !admin.includes("옛 repo"));
 check("구성도는 실제 노드·연결선 (이미지 아님)",
   admin.includes("INFRA_NODES") && admin.includes("INFRA_EDGES")

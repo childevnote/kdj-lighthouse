@@ -280,8 +280,8 @@ function computeInfraStatuses(d, ping, pingMs, hasFont) {
     const sk = (d.skills || []).find((x) => x.id === id);
     if (!sk) return { state: "unknown", label: "실행 기록 없음" };
     return sk.status === "ok" ? { state: "ok", label: `${id} 최근 기록 ${sk.evidence_at || "-"}` }
-      : sk.status === "late" ? { state: "bad", label: `${id} 지연 · 예정 ${sk.expected_at || "-"}` }
-      : sk.status === "due" ? { state: "warn", label: `${id} 실행 대기 · 예정 ${sk.expected_at || "-"}` }
+      : sk.status === "late" ? { state: "bad", label: `${id} 지연 · 기준 ${sk.expected_at || "-"}` }
+      : sk.status === "due" ? { state: "warn", label: `${id} 실행 대기 · 기준 ${sk.expected_at || "-"}` }
       : { state: "unknown", label: `${id} 확인 불가` };
   };
   const skillList = d.skills || [];
@@ -1416,11 +1416,21 @@ export async function renderAdmin() {
     : st === "late" ? '<span class="badge tag-red">지연</span>'
     : st === "due" ? '<span class="badge tag-yellow">실행 대기</span>'
     : '<span class="badge tag-gray">확인 불가</span>';
+  const skillTimeText = (sk) => {
+    const parts = [sk.evidence_at ? "최근 기록 " + esc(sk.evidence_at) : "기록 없음"];
+    if ((sk.status === "late" || sk.status === "due") && sk.expected_at) {
+      parts.push("기준 " + esc(sk.expected_at));
+    }
+    if (sk.next_expected_at) {
+      parts.push("다음 예정 " + esc(sk.next_expected_at));
+    }
+    return parts.join(" · ");
+  };
   const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(wb)은 기록이 없어 확인 불가", `
     <div class="legend" style="gap:12px">
       ${(d.skills || []).map((sk) => `
         <div class="legend-row skill-row"><span class="name">${esc(sk.name)} <span class="muted">${esc(sk.schedule)}</span></span>
-          <span class="amt">${sk.evidence_at ? "최근 기록 " + esc(sk.evidence_at) : "기록 없음"}${sk.expected_at ? " · 예정 " + esc(sk.expected_at) : ""}</span>
+          <span class="amt">${skillTimeText(sk)}</span>
           ${skillBadge(sk.status)}</div>`).join("") || '<p class="empty">스킬 정보가 없습니다</p>'}
     </div>`);
 

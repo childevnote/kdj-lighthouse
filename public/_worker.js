@@ -7853,9 +7853,22 @@ function lastExpectedRun(skill, k) {
   }
   return null;
 }
+function nextExpectedRun(skill, k) {
+  for (let ahead = 0; ahead < 14; ahead++) {
+    const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() + ahead, skill.hour, skill.min));
+    if (!skill.days.includes(d.getUTCDay())) continue;
+    if (d.getTime() > k.getTime()) return d;
+  }
+  return null;
+}
+function formatSkillRun(skill, dateObj) {
+  if (!dateObj) return null;
+  return `${dateObj.toISOString().slice(0, 10)} ${String(skill.hour).padStart(2, "0")}:${String(skill.min).padStart(2, "0")}`;
+}
 function skillStatuses(evidence, k) {
   return SKILL_SCHEDULES.map((skill) => {
     const expected = lastExpectedRun(skill, k);
+    const nextExpected = nextExpectedRun(skill, k);
     const expectedDate = expected ? expected.toISOString().slice(0, 10) : null;
     const ev = skill.evidence ? (evidence?.[skill.evidence] || null) : null;
     const evDate = ev ? String(ev).slice(0, 10) : null;
@@ -7866,7 +7879,8 @@ function skillStatuses(evidence, k) {
       else status = "late";
     }
     return { id: skill.id, name: skill.name, schedule: skill.label,
-      expected_at: expectedDate ? `${expectedDate} ${String(skill.hour).padStart(2,"0")}:${String(skill.min).padStart(2,"0")}` : null,
+      expected_at: formatSkillRun(skill, expected),
+      next_expected_at: formatSkillRun(skill, nextExpected),
       evidence_at: evDate, status };
   });
 }
