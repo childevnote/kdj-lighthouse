@@ -797,4 +797,84 @@ check("토스뱅크 체크카드 기존 행 토스카드로 수정", r.status ==
   r.data.created === 0 && r.data.duplicate === 1 &&
   !!exp && exp.method === "토스카드", JSON.stringify(r.data) + JSON.stringify(exp));
 
+// 토스 송금 상세 내역: 유형(송금)·금액·카테고리·이체일시만 본다.
+// 메모·입금처·출금처·최근 거래 합계는 무시하고 종류는 계좌이체다 (합성 텍스트).
+const tossTransfer = [
+  "상세 내역 숨기기", "송금", "-11,111원",
+  "카테고리 설정 식비", "메모 메모를 남겨보세요", "지출 합계에 포함",
+  "입금처 송금", "출금처 내 가짜은행 1234567890",
+  "이체일시 2026년 12월 23일 11:43",
+  "최근 3개월간 거래 내역 거래 횟수 7회 총 금액 -222,222원", "더치페이 하기",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossTransfer }, headers: auth3 });
+check("토스 송금 상세 1건 기록", r.status === 200 && r.data.format === "toss-transfer" &&
+  r.data.parsed === 1 && r.data.created === 1 && r.data.duplicate === 0,
+  JSON.stringify(r.data));
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='송금' AND amount=11111").get();
+check("토스 송금 행 내용(계좌이체·카테고리 식비·합계 무시)",
+  !!exp && exp.actual === 11111 && exp.method === "계좌이체" &&
+  exp.category === "식비" && exp.prime === 0 &&
+  exp.paid_at === "2026-12-23T11:43" && exp.source === "사진입력",
+  JSON.stringify(exp));
+r = await call("POST", "/api/shortcut/expense", { body: { text: tossTransfer }, headers: auth3 });
+check("토스 송금 재전송 중복", r.data.created === 0 && r.data.duplicate === 1,
+  JSON.stringify(r.data));
+
+// OCR 열 순서: 라벨 전부 먼저, 값 전부 뒤 (합성 텍스트)
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "상세 내역 숨기기", "송금", "-22,222원",
+  "카테고리 설정 메모 지출 합계에 포함 입금처 출금처 이체일시",
+  "교통 메모를 남겨보세요 송금 내 가짜은행 1234567890",
+  "2026년 12월 23일 12:01", "최근 3개월간 거래 내역 총 금액 -333,333원",
+].join("\n") } });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='송금' AND amount=22222").get();
+check("토스 송금 열 순서 기록", r.status === 200 && r.data.created === 1 &&
+  !!exp && exp.method === "계좌이체" && exp.category === "교통" &&
+  exp.paid_at === "2026-12-23T12:01", JSON.stringify(r.data) + JSON.stringify(exp));
+
+// 기존 행과 매칭되면 종류·카테고리만 맞추고, 일반명 송금이 구체적 이름을 덮지 않는다.
+sqlite.prepare(`INSERT INTO expenses (user_id, name, paid_at, amount, actual, category, method, io, month, source)
+  VALUES (1, '가짜식당송금', '2026-12-23T12:30', 33333, 33333, '기타', '신용카드', '지출', '2026-12', '자동입력')`).run();
+const tossTransferExisting = [
+  "상세 내역 숨기기", "송금", "-33,333원",
+  "카테고리 설정 식비", "입금처 송금", "출금처 내 가짜은행 1234567890",
+  "이체일시 2026년 12월 23일 12:30",
+].join("\n");
+r = await call("POST", "/api/shortcut/expense",
+  { body: { text: tossTransferExisting }, headers: auth3 });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜식당송금'").get();
+check("토스 송금 기존 행 종류·카테고리 반영·이름 유지",
+  r.data.created === 0 && r.data.duplicate === 1 && !!exp &&
+  exp.method === "계좌이체" && exp.category === "식비",
+  JSON.stringify(r.data) + JSON.stringify(exp));
+r = await call("PATCH", `/api/expenses/${exp.id}`, { headers: session, body: { category: "교통" } });
+check("카테고리 수동 수정(잠금)", r.status === 200, JSON.stringify(r.data));
+r = await call("POST", "/api/shortcut/expense",
+  { body: { text: tossTransferExisting }, headers: auth3 });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='가짜식당송금'").get();
+check("잠긴 카테고리는 송금 재전송으로 안 덮음",
+  r.data.duplicate === 1 && exp.category === "교통", JSON.stringify(exp));
+
+// 사이트 유형 목록에 없는 카테고리는 기타로 기록한다.
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "상세 내역 숨기기", "송금", "-44,444원",
+  "카테고리 설정 생활", "입금처 송금", "출금처 내 가짜은행 1234567890",
+  "이체일시 2026년 12월 23일 13:00",
+].join("\n") } });
+exp = sqlite.prepare("SELECT * FROM expenses WHERE name='송금' AND amount=44444").get();
+check("토스 송금 미지 카테고리 기타", r.status === 200 && r.data.created === 1 &&
+  !!exp && exp.category === "기타" && exp.method === "계좌이체",
+  JSON.stringify(r.data) + JSON.stringify(exp));
+
+// 이체일시 값을 못 읽으면 기록하지 않는다 (안전 모드).
+const transferCountBefore = sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c;
+r = await call("POST", "/api/shortcut/expense", { headers: auth3, body: { text: [
+  "상세 내역 숨기기", "송금", "-55,555원",
+  "카테고리 설정 식비", "입금처 송금", "이체일시",
+].join("\n") } });
+check("토스 송금 이체일시 없음 422·미기록", r.status === 422 &&
+  r.data.format === "toss-transfer" &&
+  sqlite.prepare("SELECT COUNT(*) c FROM expenses").get().c === transferCountBefore,
+  JSON.stringify(r.data));
+
 finish();

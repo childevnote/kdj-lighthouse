@@ -3143,6 +3143,83 @@ function parsePhotoExpenseOcr(text) {
     return toks.join(" ").replace(/^[^가-힣A-Za-z0-9(]+/, "").trim();
   };
 
+  // --- 토스 송금 상세 내역 (개별 건) ---
+  // 화면 순서대로 유형(송금)·상단 음수 금액·카테고리·이체일시만 본다.
+  // 메모·입금처·출금처·최근 거래 합계 등 다른 항목은 읽지 않는다.
+  // 송금이면 종류는 계좌이체다. 카테고리는 사이트 유형 목록에 있는
+  // 값만 유형으로 쓰고, 없거나 못 읽으면 기타로 기록한다.
+  const isTossTransfer = /상\s*세\s*내\s*역/.test(flat) &&
+    /이\s*체\s*일\s*시/.test(flat) &&
+    (/송\s*금/.test(flat) || /입\s*금\s*처/.test(flat) || /출\s*금\s*처/.test(flat));
+  if (isTossTransfer) {
+    const transferDiag = (neg = 0, pattern = "NLACD") => ({
+      mode: "transfer", dates: 1, labels: 2,
+      neg_amounts: neg, pos_amounts: 0, pattern,
+    });
+    const amountMatch = flat.match(/[-−–—]\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원/);
+    if (!amountMatch) {
+      return { format: "toss-transfer", items, skipped: skipped + 1,
+        diag: transferDiag(0, "miss:amount") };
+    }
+    const amount = amtVal(amountMatch[1]);
+    // 제목이 송금이면 이름도 송금이다. 수신자 이름이 제목이면 그 이름을 쓴다.
+    const titleSeg = flat.slice(0, amountMatch.index);
+    let name = /송\s*금/.test(titleSeg) ? "송금"
+      : cleanOcrName(titleSeg
+          .replace(/상\s*세\s*내\s*역|숨\s*기\s*기/g, " ")
+          .replace(/\bLTE\b|\b5G\b/gi, " "));
+    {
+      const toks = name.split(/\s+/).filter(Boolean);
+      if (toks.length > 1 && /^[A-Za-z]$/.test(toks[0]) &&
+          /[가-힣]/.test(toks.slice(1).join(" "))) {
+        name = toks.slice(1).join(" ");
+      }
+    }
+    const dtRe =
+      /(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(오전|오후)?\s*(\d{1,2})\s*[:：]\s*(\d{2})/;
+    const dtNumRe =
+      /(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(오전|오후)?\s*(\d{1,2})\s*[:：]\s*(\d{2})/;
+    const dt = flat.match(dtRe) || flat.match(dtNumRe);
+    // 카테고리는 금액 뒤~이체일시 앞 구간에서 찾는다. 행 순서(라벨→값)든
+    // 열 순서(라벨 전부→값 전부)든 카테고리 값이 이 구간에 들어간다.
+    const catSeg = flat.slice(amountMatch.index + amountMatch[0].length,
+      dt && dt.index > amountMatch.index ? dt.index : undefined);
+    const KNOWN_CATEGORIES = ["커피전문점", "스포츠센터", "베이커리", "편의점",
+      "주점", "쇼핑", "미용", "약국", "교통", "구독", "선물", "여행", "회비",
+      "경조사", "식비", "통신", "기타"];
+    const foundCategory = KNOWN_CATEGORIES
+      .map((c) => ({ c, i: catSeg.indexOf(c) }))
+      .filter((x) => x.i >= 0)
+      .sort((a, b) => a.i - b.i || b.c.length - a.c.length)[0]?.c || null;
+    if (!dt || !validName(name) || !validAmount(amount)) {
+      const miss = [!validName(name) && "name", !validAmount(amount) && "amount",
+        !dt && "date"].filter(Boolean).join(",");
+      return { format: "toss-transfer", items, skipped: skipped + 1,
+        diag: transferDiag(1, `miss:${miss}`) };
+    }
+    const [y, mo, d] = dt.slice(1, 4).map(Number);
+    let h = Number(dt[5]);
+    const mi = Number(dt[6]);
+    if (dt[4] === "오후" && h < 12) h += 12;
+    if (dt[4] === "오전" && h === 12) h = 0;
+    const checkDate = new Date(Date.UTC(y, mo - 1, d, h, mi));
+    if (checkDate.getUTCFullYear() !== y || checkDate.getUTCMonth() !== mo - 1 ||
+        checkDate.getUTCDate() !== d || h > 23 || mi > 59) {
+      return { format: "toss-transfer", items, skipped: skipped + 1,
+        diag: transferDiag(1, "miss:date") };
+    }
+    items.push({
+      name, amount, method: "계좌이체",
+      category: foundCategory || classifyExpense(name),
+      paid_at: `${y}-${pad(mo)}-${pad(d)}T${pad(h)}:${pad(mi)}`,
+      taxi: false, dateOnly: false,
+      prime: 0, methodAuthoritative: true,
+      categoryAuthoritative: !!foundCategory,
+    });
+    return { format: "toss-transfer", items, skipped,
+      diag: transferDiag(1, foundCategory ? "NLACD" : "NLAD") };
+  }
+
   // --- 토스 상세 내역 (개별 건) ---
   // 제목(사용처 이름)·상단 음수 금액·결제방법·결제일시·캐시백만 본다.
   // 카테고리·메모·결제수단·거래 후 잔액·사용처 등 다른 항목은 읽지 않는다.
@@ -3953,7 +4030,7 @@ const isBrokenExpenseName = (name) => {
     /(?:^|\s)[^\p{L}\p{N}\s]{2,}(?:\s|$)/u.test(n) ||
     !/[가-힣A-Za-z]/.test(n);
 };
-const GENERIC_EXPENSE_NAMES = /^(토스페이|카카오페이|네이버페이|페이코|페이스페이|비바리퍼블리카|신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드)$/;
+const GENERIC_EXPENSE_NAMES = /^(송금|토스페이|카카오페이|네이버페이|페이코|페이스페이|비바리퍼블리카|신한카드|삼성카드|현대카드|롯데카드|우리카드|하나카드|국민카드|농협카드)$/;
 async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) {
   await ensureVersionColumns(db);
   let created = 0, duplicate = 0, renamed = 0;
@@ -4047,6 +4124,11 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
       if (item.methodAuthoritative && !isFieldLocked(match, "method") &&
           match.method !== item.method) {
         sets.push("method = ?"); binds.push(item.method); vals.method = item.method;
+      }
+      // 토스 송금 상세의 카테고리는 그 건의 확정 유형이다. 잠기지 않았으면 맞춘다.
+      if (item.categoryAuthoritative && !isFieldLocked(match, "category") &&
+          match.category !== item.category) {
+        sets.push("category = ?"); binds.push(item.category); vals.category = item.category;
       }
       if (Number(item.prime) > 0 && !isFieldLocked(match, "prime") &&
           Number(item.prime) > Number(match.prime || 0)) {
