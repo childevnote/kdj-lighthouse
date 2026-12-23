@@ -476,6 +476,12 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .chart-wrap { position: relative; }
 .chart-wrap svg { display: block; width: 100%; height: auto; }
 .chart-axis { fill: var(--faint); font-size: 11px; font-family: inherit; font-weight: 500; }
+/* 클릭 가능한 막대: 값이 0인 열도 누를 수 있게 열 전체가 히트 영역이고,
+   선택된 날짜 열은 배경과 막대 테두리로 표시한다. */
+.bar-hit { fill: transparent; cursor: pointer; outline: none; }
+.bar-hit.selected { fill: var(--accent); }
+.bar-hit:focus-visible { stroke: var(--foreground); stroke-width: 2; }
+.bar-rect.selected { stroke: var(--foreground); stroke-width: 2; }
 .chart-grid { stroke: var(--border); stroke-width: 1; }
 .tooltip {
   position: fixed; z-index: 50; pointer-events: none;
@@ -570,6 +576,10 @@ tr.clickable { cursor: pointer; }
 .exp-sort-btn { font-size: 12px; }
 .exp-sort-btn.active { text-decoration: underline; text-underline-offset: 3px; }
 .exp-list-controls, .exp-list-controls-skel { display: none; }
+/* 지출 검색 조건: 검색어 + 결제일 선택 + 날짜 해제 */
+.exp-date-filter { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.exp-date-filter > span { font-size: 13.5px; font-weight: 650; color: var(--muted-foreground); white-space: nowrap; }
+.exp-date-filter .csel-btn { min-width: 164px; }
 /* 전역 검색에서 넘어온 행 강조 (배경만, 레이아웃 속성 애니메이션 금지) */
 tr.row-flash { background: var(--accent); box-shadow: inset 3px 0 0 var(--foreground); }
 
@@ -595,6 +605,8 @@ tr.row-flash { background: var(--accent); box-shadow: inset 3px 0 0 var(--foregr
   transition: background .12s, opacity .12s;
 }
 .btn:hover { background: var(--accent); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn:disabled:hover { background: var(--card); }
 .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
 .btn-primary:hover { opacity: .85; background: var(--primary); }
 .search-input {
@@ -1705,6 +1717,11 @@ html.dark .storage-warn { background: #5e2f2b; color: #eda49d; }
     order: -1; flex: 1 1 100% !important; width: 100%;
     max-width: none !important; min-width: 0;
   }
+  .exp-date-filter { flex: 1 1 auto; }
+  .exp-date-filter .csel { flex: 1 1 auto; min-width: 0; }
+  .exp-date-filter .csel-btn { min-width: 0; }
+  .exp-search-skel .skel-input:first-child { flex: 1 1 100%; width: auto !important; }
+  .exp-search-skel .skel-input:nth-child(2) { flex: 1 1 auto; width: auto !important; }
   .filters .csel { flex: 1 1 0; min-width: 0; }
   .filters select, .filters input[type="date"], .search-input { height: 42px; padding: 0 12px; }
   .filters select { flex: 1 1 0; min-width: 0; }

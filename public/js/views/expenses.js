@@ -40,6 +40,7 @@ const expMonthOf = (e) => String(e.paid_at || "").slice(0, 7);
 
 let expenseMonth = null;
 let expenseQuery = "";
+let expenseDate = ""; // 검색 조건 결제일 (YYYY-MM-DD, 빈 값이면 날짜 제한 없음)
 let expensePage = null; // null이면 URL에서 읽음
 let pendingExpenseId = null; // 전역 검색에서 넘어온 지출 건 (해당 월·페이지로 이동해 강조)
 let expenseScrollAnchor = null; // 수정 중 행의 화면 위치 (낙관적 렌더·서버 재조회 렌더에서 복원)
@@ -155,6 +156,7 @@ export async function renderExpenses() {
   if (pendingItem) {
     expenseMonth = expMonthOf(pendingItem) || expenseMonth;
     expenseQuery = "";
+    expenseDate = "";
   }
   if (!expenseMonth || !months.includes(expenseMonth)) {
     const cur = todayIso().slice(0, 7);
@@ -181,7 +183,11 @@ export async function renderExpenses() {
 
   const isCurMonth = expenseMonth === todayIso().slice(0, 7);
   const daysInMonth = new Date(+expenseMonth.slice(0, 4), +expenseMonth.slice(5, 7), 0).getDate();
-  const daily = Array.from({ length: daysInMonth }, (_, i) => ({ label: String(i + 1), value: 0 }));
+  const daily = Array.from({ length: daysInMonth }, (_, i) => ({
+    label: String(i + 1),
+    date: `${expenseMonth}-${String(i + 1).padStart(2, "0")}`,
+    value: 0,
+  }));
 
   for (const e of rows) {
     const amt = e.amount || 0;
@@ -242,6 +248,26 @@ export async function renderExpenses() {
     </tr>`;
   };
 
+  const applyExpenseDate = (date, { scroll = false } = {}) => {
+    expenseScrollAnchor = null;
+    expenseDate = date || "";
+    expensePage = 1; setPageUrl(1);
+    const input = $("#exp-date", el);
+    if (input && input.value !== expenseDate) input.value = expenseDate;
+    const clear = $("#exp-date-clear", el);
+    if (clear) clear.disabled = !expenseDate;
+    // 날짜 해제·수동 선택 때도 일별 막대 선택 표시를 같은 날짜로 맞춘다.
+    $$("[data-bar-hit]", el).forEach((node) => {
+      const on = node.dataset.barHit === expenseDate;
+      node.classList.toggle("selected", on);
+      node.setAttribute("aria-pressed", String(on));
+    });
+    $$("[data-bar-value]", el).forEach((node) =>
+      node.classList.toggle("selected", node.dataset.barValue === expenseDate));
+    paintExpTable();
+    if (scroll) $("#exp-table-title", el)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
   el.innerHTML = `
     ${pageHead("지출", "월 예산·카드 실적과 혜택 관리")}
     <div class="filters">
@@ -273,12 +299,20 @@ export async function renderExpenses() {
       ${card("결제수단별", "금액 기준 · 클릭하면 내역", donutChart(methodItems, { centerLabel: "총 지출", centerValue: wonShort(totalSpend) + "원", clickKey: "method" }))}
     </div>
     <div class="grid grid-2 stack">
-      ${card("일별 지출", `${expenseMonth} · 실지출`, barChart(daily))}
+      ${card("일별 지출", `${expenseMonth} · 실지출 · 막대를 누르면 날짜 검색`, barChart(daily, {
+        clickKey: "date",
+        selectedValue: () => expenseDate,
+        ariaLabelFn: (d) => `${d.date} 결제 내역 보기`,
+        onBarClick: (d) => applyExpenseDate(d.date, { scroll: true }),
+      }))}
       ${card("월별 총실지출 추이", monthBudget == null ? "혜택 차감 후" : "혜택 차감 후 · 예산 " + wonShort(monthBudget) + "원", lineChart(monthlyNet, { fmt: (v) => wonShort(v) + "원", color: "#9f1239" }))}
     </div>
     <h2 class="section-title" id="exp-table-title"></h2>
-    <div class="filters">
+    <div class="filters exp-search-filters">
       <input type="search" id="exp-q" placeholder="이름·유형·결제수단·기록 출처 검색 (전체 기간)" value="${esc(expenseQuery)}" class="search-input" style="flex:1;max-width:420px">
+      <label class="exp-date-filter"><span>결제일</span>
+        <input type="date" id="exp-date" value="${esc(expenseDate)}" data-placeholder="날짜 선택" aria-label="결제일 검색"></label>
+      <button type="button" class="btn" id="exp-date-clear" ${expenseDate ? "" : "disabled"}>날짜 해제</button>
       <span class="muted" id="exp-count"></span>
     </div>
     <div id="exp-table"></div>
@@ -339,20 +373,27 @@ export async function renderExpenses() {
   if (expensePage == null) expensePage = pageFromUrl();
   const paintExpTable = (scrollTop = false) => {
     const q = expenseQuery.trim();
+    const date = expenseDate;
     let list, lastHead, title;
     if (q) {
       list = all
-        .filter((e) => [e.name, e.name_aliases, e.category, e.method, e.io, e.paid_at, e.source, e.memo].some((v) => includesCI(v, q)))
+        .filter((e) => (!date || String(e.paid_at || "").slice(0, 10) === date)
+          && [e.name, e.name_aliases, e.category, e.method, e.io, e.paid_at, e.source, e.memo].some((v) => includesCI(v, q)))
         .sort((a, b) => (String(b.paid_at) < String(a.paid_at) ? -1 : 1));
       lastHead = "월";
-      title = "검색 결과 · 전체 기간";
-      $("#exp-count", el).textContent = "행 클릭해서 수정";
+      title = date ? `검색 결과 · ${date}` : "검색 결과 · 전체 기간";
+    } else if (date) {
+      list = rows
+        .filter((e) => String(e.paid_at || "").slice(0, 10) === date)
+        .slice().reverse();
+      lastHead = "총실지출 누적";
+      title = `${date} 내역`;
     } else {
       list = rows.slice().reverse();
       lastHead = "총실지출 누적";
       title = `${expenseMonth.slice(0, 4)}년 ${+expenseMonth.slice(5, 7)}월 내역`;
-      $("#exp-count", el).textContent = "행 클릭해서 수정";
     }
+    $("#exp-count", el).textContent = "행 클릭해서 수정";
     $("#exp-table-title", el).textContent = title;
     const baseList = list;
     // 컬럼 선택 필터: 세 필터 모두 만족하는 행만 (AND)
@@ -422,9 +463,10 @@ export async function renderExpenses() {
     expensePage = clampPage(expensePage, list.length);
     const shown = pageSlice(list, expensePage);
     const tableBox = $("#exp-table", el);
-    const hasActiveFilter = EXPENSE_FILTER_COLUMNS.some(({ key }) => expenseFilters[key]);
+    const hasActiveFilter = !!q || !!date
+      || EXPENSE_FILTER_COLUMNS.some(({ key }) => expenseFilters[key]);
     tableBox.innerHTML = `${listCountHtml(list.length, {
-        label: q ? "검색 결과" : `${+expenseMonth.slice(5, 7)}월`,
+        label: q ? "검색 결과" : date ? date : `${+expenseMonth.slice(5, 7)}월`,
       })}${mobileControlsHtml}<div class="table-wrap resp-table expense-table"><table>
       <thead><tr>${sortHeadHtml(EXPENSE_SORT_COLUMNS[0])}<th>이름</th>${EXPENSE_FILTER_COLUMNS.map(filterHeadHtml).join("")}${EXPENSE_SORT_COLUMNS.slice(1).map(sortHeadHtml).join("")}<th>${lastHead}</th></tr></thead>
       <tbody>${shown.map((e) => expRowHtml(e, q ? esc(expMonthOf(e)) : won(e._cumNet))).join("")
@@ -493,9 +535,25 @@ export async function renderExpenses() {
     expenseScrollAnchor = null;
     expenseQuery = q; expensePage = 1; setPageUrl(1); paintExpTable();
   });
+  $("#exp-date", el).addEventListener("change", async (e) => {
+    const date = e.target.value || "";
+    if (date && date.slice(0, 7) !== expenseMonth) {
+      // 다른 달 날짜를 고르면 통계·일별 막대도 그 달로 함께 이동한다.
+      expenseScrollAnchor = null;
+      expenseDate = date;
+      expenseMonth = date.slice(0, 7);
+      expensePage = 1; setPageUrl(1);
+      await renderExpenses();
+      $("#exp-table-title", el)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    applyExpenseDate(date);
+  });
+  $("#exp-date-clear", el).addEventListener("click", () => applyExpenseDate(""));
   $("#exp-month", el).addEventListener("change", (e) => {
     expenseScrollAnchor = null;
-    expenseMonth = e.target.value; expensePage = 1; setPageUrl(1); renderExpenses();
+    expenseMonth = e.target.value; expenseDate = "";
+    expensePage = 1; setPageUrl(1); renderExpenses();
   });
   $("#exp-add", el).addEventListener("click", () => openExpenseEditor(null));
   $("#exp-budget-edit", el).addEventListener("click", () => {
@@ -569,7 +627,10 @@ function openExpenseEditor(e, anchorRow = null) {
       };
       if (!body.name) throw new Error("이름을 입력해주세요.");
       const all = await loadExpenses();
-      if (body.paid_at) expenseMonth = body.paid_at.slice(0, 7);
+      if (body.paid_at) {
+        expenseMonth = body.paid_at.slice(0, 7);
+        if (expenseDate) expenseDate = body.paid_at.slice(0, 10);
+      }
       expenseScrollAnchor = isNew ? null : scrollAnchor;
       if (isNew) {
         const temp = { id: -Date.now(), notion_url: null, source: "수동입력", ...body };

@@ -199,11 +199,23 @@ export function donutChart(items, { centerLabel = "", centerValue = "", clickKey
 
 // ---------- 막대 차트 (지출 일별 · 관리 통계 공용) ----------
 const BAR_COLORS = ["#1e40af", "#166534", "#111827", "#92400e", "#5b21b6", "#155e75"];
-export function barChart(items, { height = 200, colorFn = (i) => BAR_COLORS[i % BAR_COLORS.length], labelStep = null, tipFn = (d) => [d.label + "일", won(d.value)] } = {}) {
+export function barChart(items, {
+  height = 200,
+  colorFn = (i) => BAR_COLORS[i % BAR_COLORS.length],
+  labelStep = null,
+  tipFn = (d) => [d.label + "일", won(d.value)],
+  clickKey = "",
+  selectedValue = "",
+  onBarClick = null,
+  ariaLabelFn = null,
+} = {}) {
   if (!items.length) return '<p class="empty">아직 데이터가 없습니다</p>';
   const id = "bc" + (++chartSeq);
   const max = Math.max(...items.map((d) => d.value), 1);
   const h = height, mb = 24, mt = 10;
+  const externalSelected = typeof selectedValue === "function";
+  let selected = String(externalSelected ? selectedValue() : selectedValue || "");
+  const currentSelected = () => externalSelected ? String(selectedValue() || "") : selected;
   const render = (wrap, w) => {
     const bw = w / items.length;
     // 라벨 간격: 좁은 폭에서는 더 성기게 (라벨 폭 ~28px 확보)
@@ -220,14 +232,42 @@ export function barChart(items, { height = 200, colorFn = (i) => BAR_COLORS[i % 
         || (i === items.length - 1 && (i - lastShown) * bw >= 30);
       const label = showLabel
         ? `<text class="chart-axis" x="${x + barW / 2}" y="${h - 8}" text-anchor="middle">${esc(d.label)}</text>` : "";
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}"
+      const clickValue = clickKey ? String(d[clickKey] ?? "") : "";
+      const isSelected = !!clickValue && clickValue === currentSelected();
+      const tip = tipAttr(tipFn(d));
+      // 클릭 가능한 막대는 값이 0인 날짜도 누를 수 있게 열 전체를 히트 영역으로 둔다.
+      const hit = clickValue ? `<rect class="bar-hit${isSelected ? " selected" : ""}"
+        x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${h - mb}"
+        data-tip="${tip}" data-bar-hit="${esc(clickValue)}" role="button" tabindex="0"
+        aria-pressed="${isSelected}" aria-label="${esc(ariaLabelFn ? ariaLabelFn(d) : d.label)}"/>` : "";
+      return `${hit}<rect class="bar-rect${isSelected ? " selected" : ""}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}"
         rx="4" fill="${d.value > 0 ? colorFn(i) : "var(--muted)"}"
-        data-tip="${tipAttr(tipFn(d))}" style="cursor:pointer"/>${label}`;
+        ${clickValue ? `data-bar-value="${esc(clickValue)}"` : `data-tip="${tip}" style="cursor:pointer"`}/>${label}`;
     }).join("");
     wrap.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${bars}</svg>`;
     $$("[data-tip]", wrap).forEach((el) => {
       el.addEventListener("mousemove", (e) => showTip(el.dataset.tip, e.clientX, e.clientY));
       el.addEventListener("mouseleave", hideTip);
+    });
+    $$("[data-bar-hit]", wrap).forEach((hit) => {
+      const activate = () => {
+        selected = hit.dataset.barHit;
+        $$("[data-bar-hit]", wrap).forEach((node) => {
+          const on = node.dataset.barHit === selected;
+          node.classList.toggle("selected", on);
+          node.setAttribute("aria-pressed", String(on));
+        });
+        $$("[data-bar-value]", wrap).forEach((node) =>
+          node.classList.toggle("selected", node.dataset.barValue === selected));
+        const idx = items.findIndex((d) => String(d[clickKey] ?? "") === selected);
+        if (idx >= 0) onBarClick?.(items[idx], idx, selected);
+      };
+      hit.addEventListener("click", activate);
+      hit.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        activate();
+      });
     });
   };
   pendingCharts.set(id, { render });
@@ -688,7 +728,7 @@ export function skeletonHtml(view, opts = {}) {
         <div class="stack">${skeletonStats(4, "grid-4", { actionIndex: 3 })}</div>
         <div class="grid grid-2 stack">${skelDonutCard()}${skelDonutCard()}</div>
         <div class="grid grid-2 stack">${skelChartCard(200)}${skelChartCard()}</div>
-        ${skelSection()}${skelFilters(skelSearch())}
+        ${skelSection()}${skelFilters(`${skelSearch()}${skelBtn(190)}${skelBtn(92)}`, "exp-search-filters exp-search-skel")}
         <div class="exp-list-controls-skel" aria-hidden="true">${skelBtn(120).repeat(4)}</div>
         ${skelTableCard(9)}`;
     case "admin": {
