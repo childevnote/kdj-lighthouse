@@ -7790,16 +7790,17 @@ const perfMedian = (vals) => {
 };
 // 최근 30일 일별 중앙값 + 오늘 적재 건수 (개선 추이 표시용)
 async function perfHistory(db) {
-  await ensurePerfSamples(db);
   const today = kstToday();
   const since = new Date(kstNow().getTime() - 29 * 86400000).toISOString().slice(0, 10);
-  const rows = (await db.prepare(
-    `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
-     WHERE user_id = ? AND day >= ? ORDER BY day, id`
-  ).bind(USER_ID, since).all()).results;
-  const totalRow = await db.prepare(
-    "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
-  ).bind(USER_ID).first();
+  const [rows, totalRow] = await Promise.all([
+    db.prepare(
+      `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
+       WHERE user_id = ? AND day >= ? ORDER BY day, id`
+    ).bind(USER_ID, since).all().then((r) => r.results),
+    db.prepare(
+      "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
+    ).bind(USER_ID).first(),
+  ]);
   const byDay = new Map();
   for (const r of rows) {
     if (!byDay.has(r.day)) byDay.set(r.day, []);
@@ -8146,18 +8147,6 @@ async function handleWeeklyDoc(request, env, db, actor) {
 
 async function adminStats(env, request) {
   const db = env.DB;
-  await Promise.all([ensureReqStats(env), ensureD1Usage(env), ensureHistory(db), ensureRegistry(db),
-    ensureAssets(db), ensureWorkouts(db), ensureShortcutTokens(db), ensureBenefitLedger(db),
-    ensureIdempotency(db), ensureAuthAttempts(db)]);
-  // api_errors status 컬럼 마이그레이션 (없으면 그룹 조회가 통째로 비므로 먼저 보장)
-  try {
-    await db.prepare(`CREATE TABLE IF NOT EXISTS api_errors (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      root TEXT, method TEXT, actor TEXT, message TEXT, stack TEXT)`).run();
-    await db.prepare("ALTER TABLE api_errors ADD COLUMN status INTEGER").run();
-  } catch { /* 이미 있음 */ }
-
   const t0 = Date.now();
   let dbOk = true;
   let dbSizeBytes = null; // D1 meta.size_after 실측 (없으면 추정 사용)
@@ -8180,65 +8169,50 @@ async function adminStats(env, request) {
   const k = kstNow();
   const today = k.toISOString().slice(0, 10);
   const dayAgo = (n) => new Date(k.getTime() - n * 86400 * 1000).toISOString().slice(0, 10);
+  const d7Start = dayAgo(6);
+  const d14Start = dayAgo(13);
+  const d30Start = dayAgo(29);
   const kstHour = k.getUTCHours();
   const utcWindowStartDay = kstHour >= 9 ? today : dayAgo(1);
   const utcToday = new Date().toISOString().slice(0, 10);
 
-  // 모든 독립 집계 쿼리를 병렬 실행 + 12개 테이블 행수는 단일 스칼라 서브쿼리로 통합
+  // 모든 독립 집계 쿼리를 병렬 실행 (D1 size_after가 있으면 전체 본문 길이 스캔 생략)
   const tStats = Date.now();
   const [
-    totals,
+    reqRows30d,
     byGroup,
-    byStatus,
-    hourly,
-    daily,
-    errDaily,
-    daily30,
     errDetail,
     apiErrorRows,
-    counting,
+    reqMeta,
     noteKinds,
     misc,
     tableCountsRow,
-    workersToday,
     d1Today,
     d1Since,
     storage,
     sess,
     newsHealth,
     shortcutHealth,
-    skillEvidence,
+    skillExtra,
     pagesUsageRow,
+    perfHist,
     ...menuRows
   ] = await Promise.all([
-    one(`SELECT
-      COALESCE(SUM(CASE WHEN day = ? THEN count END), 0) AS today,
-      COALESCE(SUM(CASE WHEN day >= ? THEN count END), 0) AS d7,
-      COALESCE(SUM(CASE WHEN day >= ? THEN count END), 0) AS d30,
-      COALESCE(SUM(count), 0) AS total FROM req_stats`, today, dayAgo(6), dayAgo(29)),
+    all(`SELECT day, hour, status_class, SUM(count) AS c
+         FROM req_stats WHERE day >= ?
+         GROUP BY day, hour, status_class`, d30Start),
     all(`SELECT path_group, SUM(count) AS c FROM req_stats WHERE day >= ?
-         GROUP BY path_group ORDER BY c DESC LIMIT 15`, dayAgo(6)),
-    all(`SELECT status_class, SUM(count) AS c FROM req_stats WHERE day >= ?
-         GROUP BY status_class ORDER BY status_class`, dayAgo(6)),
-    all(`SELECT hour, SUM(count) AS c FROM req_stats WHERE day = ?
-         GROUP BY hour ORDER BY hour`, today),
-    all(`SELECT day, SUM(count) AS c FROM req_stats WHERE day >= ?
-         GROUP BY day ORDER BY day`, dayAgo(13)),
-    all(`SELECT day, SUM(count) AS c FROM req_stats
-         WHERE day >= ? AND status_class IN ('4xx', '5xx')
-         GROUP BY day ORDER BY day`, dayAgo(13)),
-    all(`SELECT day, SUM(count) AS c FROM req_stats WHERE day >= ?
-         GROUP BY day ORDER BY day`, dayAgo(29)),
+         GROUP BY path_group ORDER BY c DESC LIMIT 15`, d7Start),
     all(`SELECT day, hour, path_group, method, status_class, SUM(count) AS c
          FROM req_stats
          WHERE day >= ? AND status_class IN ('4xx', '5xx')
          GROUP BY day, hour, path_group, method, status_class
-         ORDER BY day DESC, hour DESC, c DESC LIMIT 50`, dayAgo(13)),
+         ORDER BY day DESC, hour DESC, c DESC LIMIT 50`, d14Start),
     all(`SELECT root, method, status, message, created_at FROM api_errors
          WHERE created_at >= datetime('now', '-30 days')
          ORDER BY created_at DESC LIMIT 1000`),
-    one("SELECT MIN(day) AS since FROM req_stats"),
-    all(`SELECT kind, COUNT(*) AS c, MAX(updated_at) AS fresh,
+    one("SELECT MIN(day) AS since, COALESCE(SUM(count), 0) AS total FROM req_stats"),
+    all(`SELECT kind, COUNT(*) AS c, MAX(updated_at) AS fresh, MAX(date) AS max_date,
                 COALESCE(SUM(length(COALESCE(body, ''))), 0) AS chars
          FROM notes WHERE user_id = ? GROUP BY kind`, USER_ID),
     one(`SELECT (SELECT COUNT(*) FROM users) AS users,
@@ -8246,11 +8220,9 @@ async function adminStats(env, request) {
                 (SELECT MAX(created_at) FROM passkeys WHERE user_id = ?) AS passkey_fresh`,
         USER_ID, USER_ID),
     fetchTableCounts(db),
-    one(`SELECT COALESCE(SUM(count), 0) AS c FROM req_stats
-         WHERE (day = ? AND hour >= 9) OR day > ?`, utcWindowStartDay, utcWindowStartDay),
     one("SELECT rows_read, rows_written, queries FROM d1_usage WHERE day = ?", utcToday),
     one("SELECT MIN(day) AS since FROM d1_usage"),
-    one(`SELECT
+    dbSizeBytes != null ? Promise.resolve(null) : one(`SELECT
            (SELECT COALESCE(SUM(length(CAST(COALESCE(body, '') AS BLOB))
                               + length(CAST(COALESCE(title, '') AS BLOB))
                               + length(CAST(COALESCE(meta, '') AS BLOB))), 0) FROM notes)
@@ -8266,16 +8238,70 @@ async function adminStats(env, request) {
            (SELECT MAX(last_used_at) FROM shortcut_tokens) AS token_fresh,
            (SELECT MAX(created_at) FROM history WHERE actor = '단축어') AS history_fresh`),
     one(`SELECT
-           (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'qt') AS qt_date,
-           (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'briefing') AS briefing_date,
-           (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'mail') AS mail_date,
            (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
-           (SELECT MAX(created_at) FROM history WHERE actor = '스킬' AND entity = 'events') AS cs_date,
-           (SELECT MAX(date) FROM notes WHERE user_id = ? AND kind = 'admindoc') AS admindoc_date`,
-        USER_ID, USER_ID, USER_ID, USER_ID, USER_ID),
+           (SELECT MAX(created_at) FROM history WHERE actor = '스킬' AND entity = 'events') AS cs_date`,
+        USER_ID),
     one("SELECT value FROM settings WHERE user_id = ? AND key = 'pages_usage'", USER_ID),
+    perfHistory(db).catch(() => null),
     ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, USER_ID)),
   ]);
+
+  // 단일 req_stats(30일) 결과에서 기간·상태·시간별 지표를 JS로 집계
+  const totals = { today: 0, d7: 0, d30: 0, total: reqMeta?.total ?? 0 };
+  const statusMap = new Map();
+  const hourlyMap = new Map();
+  const dailyMap = new Map();
+  const daily30Map = new Map();
+  const errDailyMap = new Map();
+  let workersTodayCount = 0;
+  for (const row of reqRows30d) {
+    const c = Number(row.c) || 0;
+    totals.d30 += c;
+    daily30Map.set(row.day, (daily30Map.get(row.day) || 0) + c);
+    if (row.day >= d14Start) {
+      dailyMap.set(row.day, (dailyMap.get(row.day) || 0) + c);
+      if (row.status_class === "4xx" || row.status_class === "5xx") {
+        errDailyMap.set(row.day, (errDailyMap.get(row.day) || 0) + c);
+      }
+    }
+    if (row.day >= d7Start) {
+      totals.d7 += c;
+      statusMap.set(row.status_class, (statusMap.get(row.status_class) || 0) + c);
+    }
+    if (row.day === today) {
+      totals.today += c;
+      hourlyMap.set(row.hour, (hourlyMap.get(row.hour) || 0) + c);
+    }
+    if ((row.day === utcWindowStartDay && row.hour >= 9) || row.day > utcWindowStartDay) {
+      workersTodayCount += c;
+    }
+  }
+  const byStatus = [...statusMap.entries()]
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    .map(([status_class, c]) => ({ status_class, c }));
+  const hourly = [...hourlyMap.entries()]
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([hour, c]) => ({ hour, c }));
+  const daily = [...dailyMap.entries()]
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    .map(([day, c]) => ({ day, c }));
+  const daily30 = [...daily30Map.entries()]
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    .map(([day, c]) => ({ day, c }));
+  const errDaily = [...errDailyMap.entries()]
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    .map(([day, c]) => ({ day, c }));
+  const counting = { since: reqMeta?.since ?? null };
+  const workersToday = { c: workersTodayCount };
+  const noteDateByKind = new Map(noteKinds.map((n) => [n.kind, n.max_date || null]));
+  const skillEvidence = {
+    qt_date: noteDateByKind.get("qt") || null,
+    briefing_date: noteDateByKind.get("briefing") || null,
+    mail_date: noteDateByKind.get("mail") || null,
+    admindoc_date: noteDateByKind.get("admindoc") || null,
+    report_date: skillExtra?.report_date || null,
+    cs_date: skillExtra?.cs_date || null,
+  };
 
   const menus = ADMIN_MENU_DEFS.map(([label], i) => {
     const r = menuRows[i];
@@ -8319,7 +8345,6 @@ async function adminStats(env, request) {
         >= STORAGE_WARN_PCT,
   };
 
-  const perfHist = await perfHistory(db).catch(() => null);
   return {
     server_time: new Date().toISOString(),
     health: { db_ok: dbOk, db_ms: dbMs, session_exp: sess?.exp ?? null },

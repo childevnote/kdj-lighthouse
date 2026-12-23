@@ -1247,23 +1247,10 @@ export async function renderAdmin() {
       </div>
       ${ratio == null ? "" : `<div class="perf-track"><div class="perf-fill" style="transform:scaleX(${Math.min(Math.max(ratio, 0.02), 1).toFixed(4)})"></div></div>`}
     </div>`;
-  // 실측 적재: 관리 화면을 열 때마다 1건, 서버가 KST 하루 최대 20건으로 제한한다.
-  // 적재 실패가 관리 화면 표시를 막지 않게 조용히 넘긴다.
+  // 실측 적재는 화면 표시 후 비동기로 보내고(렌더 차단 제거), 완료 시 배지·추이만 갱신한다.
   let perfHist = perf.history || null;
   let perfRecorded = null;
-  try {
-    const rec = await apiWrite("/api/admin/perf-samples", "POST", {
-      ttfb_ms: navTtfb,
-      api_ms: pingMs,
-      db_ms: perf.current?.db_ms ?? h.db_ms,
-      stats_ms: perf.current?.stats_ms,
-      font_bytes: fontBytes,
-      viewport_w: window.innerWidth,
-    }, { silent: true });
-    perfRecorded = rec.recorded;
-    if (rec.history) perfHist = rec.history;
-  } catch { /* 적재 실패 시 기존 추이만 표시 */ }
-  const perfDaily = (perfHist?.daily || []).slice(-14);
+  const perfDailyOf = (hist) => (hist?.daily || []).slice(-14);
   // 체크항목별 추이: 적재된 항목(TTFB·API·DB·통계 집계·폰트 전송량)의 일별 중앙값 + 적재 건수.
   // 워커 크기·홈 초기 API는 고정값이라 적재 대상이 아니어서 추이에서 제외한다.
   const perfMedianOf = (vals) => {
@@ -1274,31 +1261,35 @@ export async function renderAdmin() {
   };
   // 환율 카드처럼 각 내부 타일 안에 항목값과 선 그래프(스파크라인)를 함께 둔다.
   // 별도 막대그래프 카드는 두지 않는다. 워커 크기·홈 초기 API는 고정값이라 그래프 없이 자리만 맞춘다.
-  const perfTrendFor = (key, fmt) => {
-    const pts = perfDaily
+  const perfTrendFor = (key, fmt, daily = perfDailyOf(perfHist)) => {
+    const pts = daily
       .filter((x) => Number.isFinite(x[key]))
       .map((x) => ({ x: x.day, y: x[key] }));
-    const recent = perfMedianOf(perfDaily.slice(-7).map((x) => x[key]));
-    const prev = perfMedianOf(perfDaily.slice(-14, -7).map((x) => x[key]));
+    const recent = perfMedianOf(daily.slice(-7).map((x) => x[key]));
+    const prev = perfMedianOf(daily.slice(-14, -7).map((x) => x[key]));
     const delta = recent != null && prev ? Math.round(((prev - recent) / prev) * 100) : null;
     const deltaText = delta == null ? "비교 기록 부족"
       : delta >= 0 ? `최근 7일 ${delta}% 개선` : `최근 7일 ${-delta}% 증가`;
     const color = delta == null || delta === 0 ? "var(--down)" : delta > 0 ? "var(--ok)" : "var(--up)";
     return { pts, deltaText, spark: sparkline(pts, { color, fmt }) };
   };
-  const perfSpark = (key, fmt) => {
-    const t = perfTrendFor(key, fmt);
-    return `<div class="perf-spark-wrap">${t.spark}<p class="perf-spark-note">최근 14일 일별 중앙값 · ${esc(t.deltaText)}</p></div>`;
+  const perfSpark = (key, fmt, daily = perfDailyOf(perfHist)) => {
+    const t = perfTrendFor(key, fmt, daily);
+    return `<div class="perf-spark-wrap" data-perf-spark="${esc(key)}">${t.spark}<p class="perf-spark-note">최근 14일 일별 중앙값 · ${esc(t.deltaText)}</p></div>`;
   };
-  const perfDbSpark = () => {
-    const db = perfTrendFor("db_ms", (v) => `${num(v, 0)}ms`);
-    const stats = perfTrendFor("stats_ms", (v) => `${num(v, 0)}ms`);
-    return `<div class="perf-spark-wrap perf-spark-dual">
+  const perfDbSpark = (daily = perfDailyOf(perfHist)) => {
+    const db = perfTrendFor("db_ms", (v) => `${num(v, 0)}ms`, daily);
+    const stats = perfTrendFor("stats_ms", (v) => `${num(v, 0)}ms`, daily);
+    return `<div class="perf-spark-wrap perf-spark-dual" data-perf-spark="db_stats">
       <div class="perf-spark-mini"><span>DB 응답 · ${esc(db.deltaText)}</span>${db.spark}</div>
       <div class="perf-spark-mini"><span>통계 집계 · ${esc(stats.deltaText)}</span>${stats.spark}</div>
     </div>`;
   };
   const perfFixedSpark = `<div class="perf-spark-wrap"><div class="spark-spacer perf-spark-spacer"></div><p class="perf-spark-note">고정값이라 추이에서 제외합니다</p></div>`;
+  const perfBadgeText = (hist) => hist
+    ? `오늘 ${hist.today_count}/${hist.daily_limit}건 · 전체 ${num(hist.total, 0)}건`
+    : "적재 기록 없음";
+  const perfDescText = (recorded) => `기준선은 최적화 전 비인증 실측, 현재는 이번 로드 실측입니다. 조건이 달라 방향 확인용입니다. ${recorded === false ? "오늘 적재 상한(20건)에 도달해 이번 실측은 기록하지 않았습니다." : "관리 화면을 열 때마다 1건씩 적재합니다 (하루 최대 20건 · 365일 보관)."}`;
   const ttfbDelta = pctDelta(navTtfb, base.root_ttfb_ms);
   const workerDelta = pctDelta(base.worker_bytes_after, base.worker_bytes_before);
   const dbMs = perf.current?.db_ms ?? h.db_ms;
@@ -1310,11 +1301,11 @@ export async function renderAdmin() {
           ${perfBadge("이번 로드 실측", true)}
         </div>
         <div class="perf-head-badges">
-          ${perfBadge(perfHist ? `오늘 ${perfHist.today_count}/${perfHist.daily_limit}건 · 전체 ${num(perfHist.total, 0)}건` : "적재 기록 없음", perfRecorded === true)}
+          <span class="badge perf-badge${perfRecorded === true ? " perf-badge-ok" : ""}" id="perf-count-badge">${esc(perfHist ? `오늘 ${perfHist.today_count}/${perfHist.daily_limit}건 · 전체 ${num(perfHist.total, 0)}건` : "적재 기록 없음")}</span>
           <span class="badge perf-baseline">기준선 ${esc(base.measured_at || "-")} 조건 안내</span>
         </div>
       </div>
-      <p class="card-desc perf-desc">기준선은 최적화 전 비인증 실측, 현재는 이번 로드 실측입니다. 조건이 달라 방향 확인용입니다. ${perfRecorded === false ? "오늘 적재 상한(20건)에 도달해 이번 실측은 기록하지 않았습니다." : "관리 화면을 열 때마다 1건씩 적재합니다 (하루 최대 20건 · 365일 보관)."}</p>
+      <p class="card-desc perf-desc">${esc(perfDescText(perfRecorded))}</p>
       <div class="perf-grid">
         ${perfTile({
           label: "문서 TTFB",
@@ -1633,4 +1624,38 @@ export async function renderAdmin() {
     } finally { btn.disabled = false; }
   });
   loadAdminTab(tab);
+  // 실측 적재는 첫 표시를 막지 않게 렌더 뒤 백그라운드로 보낸다.
+  // 응답이 오면 적재 건수 배지·안내 문구·스파크라인만 부분 갱신한다.
+  apiWrite("/api/admin/perf-samples", "POST", {
+    ttfb_ms: navTtfb,
+    api_ms: pingMs,
+    db_ms: perf.current?.db_ms ?? h.db_ms,
+    stats_ms: perf.current?.stats_ms,
+    font_bytes: fontBytes,
+    viewport_w: window.innerWidth,
+  }, { silent: true }).then((rec) => {
+    if (!el.isConnected || !rec) return;
+    const badge = $("#perf-count-badge", el);
+    if (badge && rec.history) {
+      badge.textContent = perfBadgeText(rec.history);
+      badge.classList.toggle("perf-badge-ok", rec.recorded === true);
+    }
+    const desc = $(".perf-desc", el);
+    if (desc) desc.textContent = perfDescText(rec.recorded);
+    if (rec.history) {
+      const daily = perfDailyOf(rec.history);
+      const wrapMap = [
+        ["ttfb_ms", () => perfSpark("ttfb_ms", (v) => `${num(v, 0)}ms`, daily)],
+        ["api_ms", () => perfSpark("api_ms", (v) => `${num(v, 0)}ms`, daily)],
+        ["db_stats", () => perfDbSpark(daily)],
+        ["font_bytes", () => perfSpark("font_bytes", (v) => fmtBytes(v), daily)],
+      ];
+      for (const [key, htmlFn] of wrapMap) {
+        const node = $(`[data-perf-spark="${key}"]`, el);
+        if (node) node.outerHTML = htmlFn();
+      }
+      const card = $(".perf-card", el);
+      if (card) { mountLineCharts(card); bindTips(card); }
+    }
+  }).catch(() => { /* 적재 실패 시 기존 추이 유지 */ });
 }
