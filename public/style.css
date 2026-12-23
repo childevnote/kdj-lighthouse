@@ -2264,7 +2264,15 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .note-sort-btn.active { color: var(--foreground); }
 .note-table th .note-sort-btn { font-size: 12.5px; }
 .note-table th.note-table-len { text-align: right; }
-/* 노트 필터 툴바: 연월·날짜유무·설교자·본문 선택 + 정렬 선택 (모바일 헤더 숨김 대체) */
+/* 노트 목록 상단: 검색 바로 옆 연월 선택, 문서 추가는 행 우측 끝 */
+.note-list-controls { min-width: 0; }
+.note-search-input { flex: 1 1 320px; max-width: 420px; min-width: 200px; }
+.note-month-slot { flex: 0 0 auto; min-width: 0; }
+.note-month-select .csel-btn { width: 168px; }
+.note-month-skel { width: 168px; height: 36px; }
+.note-add-btn, .note-add-skel { margin-left: auto; }
+.note-add-skel { width: 110px; flex: 0 0 auto; }
+/* 노트 필터 툴바: 날짜유무·설교자·본문 선택 + 정렬 선택 (모바일 헤더 숨김 대체) */
 .note-filter-toolbar {
   display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center;
   margin-bottom: var(--sp-3);
@@ -2289,6 +2297,10 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
   background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
 }
 @media (max-width: 768px) {
+  .note-month-slot { flex: 1 1 auto; }
+  .note-month-select { display: grid; grid-template-columns: auto minmax(0, 1fr); width: 100%; }
+  .note-month-select .csel { width: 100%; min-width: 0; }
+  .note-month-select .csel-btn, .note-month-skel { width: 100%; }
   .note-filter-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .note-filter-select { display: grid; grid-template-columns: auto minmax(0, 1fr); }
   .note-filter-select .csel { width: 100%; min-width: 0; }

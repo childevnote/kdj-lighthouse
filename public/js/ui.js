@@ -809,7 +809,7 @@ export function skeletonHtml(view, opts = {}) {
       const withSeg = ["qt", "sermon", "resume", "project"].includes(view);
       const withChips = ["sermon", "project", "worklog", "mail"].includes(view);
       return `${head(withSeg ? skelSeg(190) : "")}
-        ${skelFilters(`${skelSearch()}${skelBtn(110)}`)}
+        ${skelFilters(`${skelSearch()}<div class="skel skel-input note-month-skel"></div><div class="skel skel-input note-add-skel"></div>`, "note-list-controls")}
         ${withChips ? skelChips(view === "worklog" ? 8 : 6) : ""}
         <div class="skel-chips" aria-hidden="true">${[150, 150, 170].map((w) =>
           `<div class="skel skel-chip" style="width:${w}px;height:36px;border-radius:8px"></div>`).join("")}</div>

@@ -770,10 +770,14 @@ export async function renderNotes(kind) {
   const withChips = true; // 전 종류 필터 툴바(연월·정렬 등) 자리
   el.innerHTML = `
     ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
-    <div class="filters">
-      <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input" style="flex:1;max-width:420px">
-      <button class="btn btn-primary" data-role="note-add">${cfg.addLabel}</button>
+    <div class="filters note-list-controls">
+      <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input note-search-input">
+      <span class="note-month-slot" data-role="note-month-slot">
+        <label class="note-filter-select note-month-select"><span>연월</span>
+          <span class="skel skel-input note-month-skel" aria-hidden="true"></span></label>
+      </span>
       <span class="muted" data-role="note-search-status"></span>
+      <button class="btn btn-primary note-add-btn" data-role="note-add">${cfg.addLabel}</button>
     </div>
     <div data-role="note-chips">${withChips
       ? `<div class="skel-chips" aria-hidden="true">${Array.from({ length: 6 }, (_, i) =>
@@ -806,7 +810,7 @@ export async function renderNotes(kind) {
   // ----- 필터 툴바: 종류 칩 + 연월/날짜유무/설교자/본문/메일상태 + 정렬 선택 -----
   const opt = (v, text, cur) =>
     `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(text)}</option>`;
-  const selectHtml = (role, label, options, cur) => `<label class="note-filter-select">
+  const selectHtml = (role, label, options, cur, cls = "") => `<label class="note-filter-select ${cls}">
       <span>${label}</span><select data-note-filter="${role}" aria-label="${label} 필터"
         class="${cur ? "active" : ""}">${options}</select></label>`;
   const monthOpts = opt("", `연월 전체${st.totalAll != null ? ` (${num(st.totalAll, 0)})` : ""}`, st.month)
@@ -821,8 +825,10 @@ export async function renderNotes(kind) {
   const sortOpts = opt("", "정렬·기본 날짜순", sortValue)
     + noteSortOptions(kind).flatMap(([key, label]) => ["asc", "desc"].map((dir) =>
       opt(`${key}:${dir}`, `정렬·${label} ${dir === "asc" ? "오름차순" : "내림차순"}`, sortValue))).join("");
-  let toolbar = selectHtml("month", "연월", monthOpts, st.month)
-    + selectHtml("dateState", "날짜", dateOpts, st.dateState);
+  const monthSlot = $('[data-role="note-month-slot"]', el);
+  if (monthSlot) monthSlot.innerHTML =
+    selectHtml("month", "연월", monthOpts, st.month, "note-month-select");
+  let toolbar = selectHtml("dateState", "날짜", dateOpts, st.dateState);
   if (kind === "sermon") {
     const preOpts = opt("", "설교자 전체", st.preacher)
       + (st.preachers || []).map((x) => opt(x.preacher,

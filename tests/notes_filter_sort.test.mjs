@@ -110,5 +110,12 @@ check("전역검색 종류 칩", notesJs.includes("data-gs-kind") && notesJs.inc
 check("스켈레톤 툴바 자리", uiJs.includes('"sermon", "project", "worklog", "mail"'));
 check("모바일 툴바 2열·날짜 열 유지", css.includes(".note-filter-toolbar { display: grid")
   && css.includes(".col-created { display: none; }"));
+check("PC 연월 검색 옆·추가 버튼 우측 끝",
+  notesJs.indexOf('data-role="note-q"') < notesJs.indexOf('data-role="note-month-slot"')
+  && notesJs.indexOf('data-role="note-month-slot"') < notesJs.indexOf('data-role="note-add"')
+  && notesJs.includes('selectHtml("month", "연월", monthOpts, st.month, "note-month-select")')
+  && !notesJs.includes('let toolbar = selectHtml("month"')
+  && css.includes(".note-add-btn, .note-add-skel { margin-left: auto; }")
+  && uiJs.includes('note-month-skel') && uiJs.includes('note-add-skel'));
 
 finish();
