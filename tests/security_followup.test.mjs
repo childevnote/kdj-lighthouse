@@ -120,14 +120,22 @@ const sessionCookie = (ver) => {
     csp.includes("style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net")
     && csp.includes("font-src 'self' data: https://cdn.jsdelivr.net"), csp);
   check("로그인 페이지 폰트 CDN + 시스템 폰트 폴백 + next 백슬래시 차단",
-    login.text.includes("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css")
+    login.text.includes("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css")
     && !login.text.includes("/fonts/pretendard-variable.woff2")
     && login.text.includes('font-family:"Pretendard Variable",Pretendard,-apple-system')
     && login.text.includes(String.raw`includes('\\')`));
   const indexHtml = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const styleCss = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+  // jsDelivr 자동 압축본(.min.css)은 sourceMappingURL=/sm/*.map을 붙여
+  // 개발자도구 소스맵 요청이 connect-src 'self'에 막힌다. 원본 .css만 쓰고
+  // connect-src를 jsDelivr로 넓히지 않는다 (2026-12-23 CSP 오류 회귀 방지).
+  check("폰트 CSS 소스맵 없음 + connect-src는 'self'만",
+    !login.text.includes("pretendardvariable-dynamic-subset.min.css")
+    && !indexHtml.includes("pretendardvariable-dynamic-subset.min.css")
+    && csp.includes("connect-src 'self';")
+    && !csp.includes("connect-src 'self' https://cdn.jsdelivr.net"), csp);
   check("index 폰트 CDN, style 자체 @font-face 없음 + 시스템 폰트 폴백 유지",
-    indexHtml.includes("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css")
+    indexHtml.includes("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css")
     && !styleCss.includes("/fonts/pretendard-variable.woff2")
     && styleCss.includes('font-family: "Pretendard Variable", Pretendard, -apple-system'));
 }
