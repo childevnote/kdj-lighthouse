@@ -5840,11 +5840,11 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const row = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
       ).bind(USER_ID).first();
-      let plan = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {},
+      let plan = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {},
         cycleDays: 6, dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"],
         name: "푸시풀하체", activeRoutineId: "routine-1",
         routines: [{ id: "routine-1", name: "푸시풀하체", rest: true, restDow: 1, restDows: [1],
-          offset: 0, extra: {}, sets: {}, replace: {}, cycleDays: 6,
+          offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, cycleDays: 6,
           dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"] }],
         bodyWeightKg: null, skeletalMuscleKg: null,
         bodyWeightHistory: [], skeletalMuscleHistory: [] };
@@ -6017,6 +6017,36 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
           targets[dayKey][name] = goal;
         }
       }
+      // 목표 무게 조정: weights[DAY][종목키] = [number|null, ...] (세트별, 0~1000kg, 빈 배열/끝 null 정리)
+      const weightsIn = src?.weights && typeof src.weights === "object" && !Array.isArray(src.weights) ? src.weights : {};
+      const weights = {};
+      for (const [dayKey, map] of Object.entries(weightsIn)) {
+        if (!/^[1-6]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map)
+          || Object.keys(map).length > 30) {
+          throw new HttpError(400, "무게 설정 형식이 올바르지 않습니다.");
+        }
+        const dayWeights = {};
+        for (const [name, raw] of Object.entries(map)) {
+          if (!name.trim() || name.length > 80) {
+            throw new HttpError(400, "무게 설정 값이 올바르지 않습니다.");
+          }
+          const list = Array.isArray(raw) ? raw : (raw == null || raw === "" ? [] : [raw]);
+          if (list.length > 10) {
+            throw new HttpError(400, "무게 설정 값이 올바르지 않습니다.");
+          }
+          const arr = list.map((v) => {
+            if (v == null || v === "") return null;
+            const num = Number(v);
+            if (!Number.isFinite(num) || num < 0 || num > 1000) {
+              throw new HttpError(400, "무게 설정 값이 올바르지 않습니다.");
+            }
+            return Math.round(num * 100) / 100;
+          });
+          while (arr.length && arr[arr.length - 1] == null) arr.pop();
+          if (arr.length) dayWeights[name] = arr;
+        }
+        if (Object.keys(dayWeights).length) weights[dayKey] = dayWeights;
+      }
       // 종목 순서: order[DAY] = 종목 키 배열 (카드 사이 추가 위치)
       const orderIn = src?.order && typeof src.order === "object" && !Array.isArray(src.order) ? src.order : {};
       const order = {};
@@ -6033,7 +6063,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const legacy = restDows == null;
       if (legacy) restDows = [((1 + offset) % 7 + 7) % 7];
       return { rest: restDows.length > 0, restDow: restDows[0] ?? null, restDows,
-        offset: legacy ? 0 : offset, extra, sets, replace, targets, order,
+        offset: legacy ? 0 : offset, extra, sets, replace, targets, weights, order,
         blank: !!src?.blank, cycleDays, dayTitles };
       };
       const routineName = (v) => {

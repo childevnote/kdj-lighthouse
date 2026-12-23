@@ -2675,6 +2675,23 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-history-ex:first-child { border-top: 0; }
 .workout-history-name { font-size: 13.5px; font-weight: 750; min-width: 0; overflow-wrap: anywhere; }
 .workout-history-sets { font-size: 12.5px; color: var(--muted-foreground); min-width: 0; overflow-wrap: anywhere; }
+.workout-history-item { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) 0; border-top: 1px solid var(--border); min-width: 0; }
+.workout-history-item:first-child { border-top: 0; padding-top: var(--sp-1); }
+.workout-history-item:last-child { padding-bottom: 0; }
+.workout-history-item-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
+.workout-history-item-name { font-size: 14px; font-weight: 750; color: var(--foreground); min-width: 0; overflow-wrap: anywhere; }
+.workout-history-vol { flex: none; font-size: 12.5px; font-weight: 700; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.workout-history-set-list { display: flex; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+.workout-history-set-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--muted); color: var(--muted-foreground);
+  font-size: 12.5px; font-variant-numeric: tabular-nums; max-width: 100%; }
+.workout-history-set-chip.done { background: var(--card); border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); color: var(--foreground); }
+.workout-history-set-no { font-weight: 750; color: var(--muted-foreground); }
+.workout-history-set-val { font-weight: 650; }
+.workout-history-badge { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 5px;
+  font-size: 11px; font-weight: 750; line-height: 1.3; background: var(--muted); color: var(--muted-foreground); }
+.workout-history-badge.done { background: color-mix(in srgb, var(--foreground) 10%, transparent); color: var(--foreground); }
+.workout-history-badge.failure { background: color-mix(in srgb, var(--danger, #e11d48) 12%, transparent); color: var(--danger, #e11d48); }
 .workout-routine-list { display: flex; flex-direction: column; gap: var(--sp-3); }
 .workout-routine-row { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
 .workout-routine-row.active { border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); }
@@ -2691,6 +2708,8 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-history-toolbar { flex-direction: column; align-items: stretch; }
   .workout-history-actions { align-self: flex-end; }
   .workout-history-ex { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
+  .workout-history-item-head { flex-wrap: wrap; }
+  .workout-history-set-chip { font-size: 12px; padding: 5px 8px; }
   .workout-routine-days { grid-template-columns: minmax(0, 1fr); }
   .workout-head-actions { justify-content: flex-start; }
 }
@@ -2716,12 +2735,16 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-routine-day-seg { margin-top: var(--sp-4); overflow-x: auto; }
 .workout-set-head-routine, .workout-ex-card .workout-set-routine {
   grid-template-columns: 36px minmax(0, 1fr) 24px; }
+.workout-set-head-routine-weighted, .workout-ex-card .workout-set-routine-weighted {
+  grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr) 24px; }
 .workout-target-unit { color: var(--muted-foreground); font-size: 13px; font-weight: 650; }
 .workout-rest .workout-routine-add-actions { margin: var(--sp-4) auto 0; justify-content: center; }
 @media (max-width: 640px) {
   .workout-routine-add-actions { margin-left: 0; }
   .workout-set-head-routine, .workout-ex-card .workout-set-routine {
     grid-template-columns: 32px minmax(0, 1fr) 20px; }
+  .workout-set-head-routine-weighted, .workout-ex-card .workout-set-routine-weighted {
+    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1fr) 18px; }
 }
 .workout-routine-day-seg .seg { display: flex; width: 100%; box-sizing: border-box; }
 .workout-routine-day-seg .seg button { flex: 1 1 0; min-width: 0; white-space: nowrap; padding-left: 4px; padding-right: 4px; }
@@ -2751,7 +2774,8 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 }
 /* 루틴 보기/수정 화면: 주간 부위별 볼륨 · 반복주기 카드 그리드 */
 .workout-routine-stats { margin-top: var(--sp-4); min-width: 0; }
-.workout-routine-stats .workout-ex-head { margin-bottom: var(--sp-3); }
+.workout-routine-stats .workout-ex-head { margin-bottom: var(--sp-3); align-items: flex-start; gap: var(--sp-2); }
+.workout-routine-stats .seg { flex: none; white-space: nowrap; }
 .workout-routine-stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
 .workout-routine-stat-card { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0;
   padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
@@ -2767,5 +2791,6 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 }
 @media (max-width: 640px) {
   .workout-routine-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workout-routine-stats .workout-ex-head { flex-wrap: wrap; }
 }
 

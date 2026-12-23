@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, estimateSet1RM, estimateBig3, routineWeeklyStats, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, estimateSet1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
 import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -1020,6 +1020,152 @@ check("요약 카드 글자·바 배치 통일",
     && workoutTabSrc.includes("Nuzzo JL et al. (2024)")
     && skeletonHtml("workout", { workoutTab: "routine" }).includes("workout-routine-sidebar")
     && skeletonHtml("workout", { workoutTab: "settings" }).includes("workout-routine-sidebar"));
+}
+
+// 루틴 목표 무게 API 검증·정규화·더티 체크
+{
+  const planWithWeights = {
+    name: "무게 테스트",
+    activeRoutineId: "r-w",
+    routines: [{
+      id: "r-w", name: "무게 테스트", rest: true, restDows: [1], offset: 0,
+      extra: {}, sets: {}, replace: {}, targets: { "1": { "바벨 벤치프레스": "6~8" } },
+      weights: { "1": { "바벨 벤치프레스": [60, 65, null, 70, null, null], "인클라인 덤벨 프레스": 40 } },
+      blank: false, cycleDays: 6,
+      dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"],
+    }],
+  };
+  let rw = await call("PUT", "/api/workouts/plan", planWithWeights);
+  check("서버 루틴 무게 저장·끝 null 정리·단일 숫자 배열화",
+    rw.status === 200
+    && JSON.stringify(rw.data.plan.weights["1"]["바벨 벤치프레스"]) === "[60,65,null,70]"
+    && JSON.stringify(rw.data.plan.weights["1"]["인클라인 덤벨 프레스"]) === "[40]"
+    && JSON.stringify(rw.data.plan.routines[0].weights["1"]["바벨 벤치프레스"]) === "[60,65,null,70]");
+  rw = await call("GET", "/api/workouts/plan");
+  check("서버 루틴 무게 조회 유지",
+    rw.status === 200 && JSON.stringify(rw.data.plan.weights["1"]["바벨 벤치프레스"]) === "[60,65,null,70]");
+  rw = await call("PUT", "/api/workouts/plan", {
+    ...planWithWeights,
+    routines: [{ ...planWithWeights.routines[0], weights: { "1": { "바벨 벤치프레스": [1500] } } }],
+  });
+  check("서버 루틴 무게 상한 초과 400", rw.status === 400);
+  rw = await call("PUT", "/api/workouts/plan", {
+    ...planWithWeights,
+    routines: [{ ...planWithWeights.routines[0], weights: { "1": { "바벨 벤치프레스": [-5] } } }],
+  });
+  check("서버 루틴 무게 음수 400", rw.status === 400);
+  rw = await call("PUT", "/api/workouts/plan", {
+    ...planWithWeights,
+    routines: [{ ...planWithWeights.routines[0], weights: { "1": { "바벨 벤치프레스": Array(11).fill(50) } } }],
+  });
+  check("서버 루틴 무게 11세트 초과 400", rw.status === 400);
+
+  const normW = normalizeWeightsMap({ "1": { "A": [60, null, null], "B": [null, null], "C": 35.556 } });
+  const baseR = normalizeWorkoutPlan({ activeRoutineId: "r1", routines: [
+    { id: "r1", name: "기본", rest: true, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {} },
+  ] }).routines[0];
+  const withWeightDraft = { ...baseR, weights: { "1": { "바벨 벤치프레스": [60, 60] } } };
+  const day1Ex = exercisesOfPlan(WORKOUT_DAYS[0], withWeightDraft)[0];
+  check("클라이언트 무게 정규화·더티 감지·exercisesOfPlan 연동",
+    JSON.stringify(normW) === '{"1":{"A":[60],"C":[35.56]}}'
+    && isRoutineDraftDirty(baseR, withWeightDraft)
+    && !isRoutineDraftDirty(baseR, { ...baseR, weights: { "1": { "바벨 벤치프레스": [null, null] } } })
+    && JSON.stringify(day1Ex.weights) === "[60,60,null,null]");
+}
+
+// 3대 운동 근육군 유사도 기반 가중 블렌딩
+{
+  const simBenchSelf = big3MuscleSimilarity(
+    [["대흉근 중부", 50], ["대흉근 상부", 20], ["삼두근 외측두", 20], ["전면 삼각근", 10]], "bench");
+  const simBiceps = big3MuscleSimilarity([["이두근", 100]], "bench");
+  const simTriceps = big3MuscleSimilarity([["삼두근 장두", 50], ["삼두근 외측두", 50]], "bench");
+  check("3대 운동 근육군 코사인 유사도",
+    simBenchSelf.cosSim > 0.99
+    && simBiceps.cosSim === 0
+    && simTriceps.cosSim > 0.2 && simTriceps.cosSim < 0.35);
+
+  const mockTargets = {
+    "케이블 체스트 프레스": [["대흉근 중부", 60], ["삼두근 외측두", 25], ["전면 삼각근", 15]],
+    "트라이셉스 푸시다운": [["삼두근 외측두", 60], ["삼두근 장두", 40]],
+    "바벨 컬": [["이두근", 100]],
+    "크런치": [["상복근", 60], ["중복근", 40]],
+    "어시스트 풀업 머신": [["광배근 상부", 60], ["이두근", 40]],
+    "어시스트 딥스": [["대흉근 하부", 50], ["삼두근 외측두", 35], ["전면 삼각근", 15]],
+  };
+  const blendLogs = [
+    { date: "2026-12-20", exercise: "케이블 체스트 프레스", weight: 70, reps: 1, done: 1 },
+    { date: "2026-12-20", exercise: "트라이셉스 푸시다운", weight: 40, reps: 1, done: 1 },
+    { date: "2026-12-20", exercise: "바벨 컬", weight: 100, reps: 5, done: 1 },
+    { date: "2026-12-20", exercise: "크런치", weight: 100, reps: 10, done: 1 },
+    { date: "2026-12-20", exercise: "어시스트 풀업 머신", weight: 20, reps: 10, done: 1 },
+  ];
+  const bBlend = estimateBig3(blendLogs, { bodyWeightKg: 75 }, mockTargets, "2026-12-22");
+  check("근육군 유사도 다중 블렌딩 및 무관 종목 제외",
+    bBlend.bench !== null
+    && bBlend.bench.sourceCount === 2
+    && bBlend.bench.exercise === "케이블 체스트 프레스"
+    && bBlend.bench.contributors[0].weightPct > bBlend.bench.contributors[1].weightPct * 4
+    && bBlend.squat === null
+    && bBlend.deadlift === null);
+
+  // 어시스트 딥스: 보조 무게(20kg)만큼 차감해 계산해야 하며, 보조 무게 자체를 부하로 쓰면 안 된다
+  const assistLogs = [
+    { date: "2026-12-20", exercise: "어시스트 딥스", weight: 20, reps: 1, done: 1 },
+  ];
+  const bAssist = estimateBig3(assistLogs, { bodyWeightKg: 80 }, mockTargets, "2026-12-22");
+  // 체중 80 * 0.95 - 20 = 56kg (raw 1RM) -> 보조 무게 20kg보다 반드시 크고 합리적 범위
+  check("어시스트 종목은 보조 차감 부하 사용",
+    bAssist.bench !== null && bAssist.bench.kg > 50 && bAssist.bench.kg < 110);
+}
+
+// 루틴 목표 횟수 파싱 및 주간 볼륨 모드 계산
+{
+  check("목표 횟수 파싱(범위·단일·빈값)",
+    parseRoutineTargetReps("6~8") === 7
+    && parseRoutineTargetReps("8-12") === 10
+    && parseRoutineTargetReps("10회") === 10
+    && parseRoutineTargetReps("") === 0
+    && parseRoutineTargetReps("AMRAP") === 0
+    && WORKOUT_ROUTINE_STAT_MODES.map((m) => m.label).join("/") === "세트/볼륨");
+
+  const volRoutine = normalizeWorkoutPlan({
+    rest: true, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {},
+    bodyWeightKg: 70,
+    targets: { "1": { "바벨 벤치프레스": "10" }, "3": { "바벨 스쿼트": "10" } },
+    weights: { "1": { "바벨 벤치프레스": [60, 60, 60, 60] }, "3": { "바벨 스쿼트": [100, 100, 100, 100] } },
+  });
+  const stVol = routineWeeklyStats(volRoutine.routines[0], {}, volRoutine.bodyWeightKg);
+  const volSumPct = stVol.groups.reduce((s, g) => s + g.volumeSharePct, 0);
+  check("루틴 주간 볼륨 모드 비중 합 100%·미입력 종목 집계",
+    stVol.totalWeeklyVolume > 0
+    && Math.abs(volSumPct - 100) < 0.1
+    && stVol.groups.find((g) => g.id === "legs").volumeSharePct > stVol.groups.find((g) => g.id === "chest").volumeSharePct
+    && stVol.unweightedCount > 0);
+}
+
+// 계산 방법 총정리 해라체(~이다/~한다)·기록 카드 개선·루틴 무게 입력 UI
+{
+  const calcSlice = workoutTabSrc.slice(
+    workoutTabSrc.indexOf("function workoutCalcSummaryHtml()"),
+    workoutTabSrc.indexOf("function historyTabHtml()"),
+  );
+  check("계산 방법 총정리 설명 문체(~이다/~한다) 통일",
+    !/합니다|입니다|습니다/.test(calcSlice)
+    && calcSlice.includes("코사인 유사도")
+    && calcSlice.includes("세트/볼륨 토글"));
+  check("기록 카드 종목별 총볼륨·세트 칩 UI",
+    workoutTabSrc.includes("workout-history-item")
+    && workoutTabSrc.includes("workout-history-vol")
+    && workoutTabSrc.includes("workout-history-set-chip")
+    && workoutTabSrc.includes("총 볼륨")
+    && workoutTabSrc.includes("체중 미입력"));
+  check("루틴 무게 입력 폼 및 세트/볼륨 토글 UI",
+    workoutTabSrc.includes("data-routine-weight")
+    && workoutTabSrc.includes("workout-set-routine-weighted")
+    && workoutTabSrc.includes("data-workout-routine-stats")
+    && workoutTabSrc.includes('dataAttr: "routine-stat-mode"')
+    && workoutTabSrc.includes("patchRoutineStatsUi")
+    && workoutTabSrc.includes("bindRoutineStats"));
 }
 
 finish();

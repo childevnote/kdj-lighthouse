@@ -70,11 +70,32 @@ export const MAX_WORKOUT_REST_DAYS = 4;
 // 주 5일 루틴처럼 사이클이 6보다 짧으면 DAY 1~cycleDays만 돌고,
 // 제목도 루틴마다 다르게 표시한다 (예: 상체/하체/밀기/당기기/하체).
 export const DEFAULT_DAY_TITLES = WORKOUT_DAYS.map((d) => d.title);
-export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, order: {}, blank: false, cycleDays: 6, dayTitles: [...DEFAULT_DAY_TITLES] };
+export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: false, cycleDays: 6, dayTitles: [...DEFAULT_DAY_TITLES] };
 // 빈 루틴: 기본 DAY 종목 없이 시작한다. 종목이 하나도 없어도 그대로 저장된다.
 export const emptyWorkoutRoutineFields = () => ({ rest: true, restDow: 1, restDows: [1],
-  offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, order: {}, blank: true,
+  offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: true,
   cycleDays: 6, dayTitles: [...DEFAULT_DAY_TITLES] });
+export function normalizeWeightsMap(weightsIn) {
+  const weights = {};
+  if (!weightsIn || typeof weightsIn !== "object" || Array.isArray(weightsIn)) return weights;
+  for (const [dayKey, map] of Object.entries(weightsIn)) {
+    if (!map || typeof map !== "object" || Array.isArray(map)) continue;
+    const dayWeights = {};
+    for (const [exKey, raw] of Object.entries(map)) {
+      const list = Array.isArray(raw) ? raw : (raw == null || raw === "" ? [] : [raw]);
+      const arr = list.slice(0, 10).map((v) => {
+        if (v == null || v === "") return null;
+        const num = Number(v);
+        if (!Number.isFinite(num) || num < 0 || num > 1000) return null;
+        return Math.round(num * 100) / 100;
+      });
+      while (arr.length && arr[arr.length - 1] == null) arr.pop();
+      if (arr.length) dayWeights[exKey] = arr;
+    }
+    if (Object.keys(dayWeights).length) weights[dayKey] = dayWeights;
+  }
+  return weights;
+}
 const normalizeCycleDays = (v) => {
   const n = Number(v);
   return Number.isInteger(n) && n >= 1 && n <= WORKOUT_DAYS.length ? n : WORKOUT_DAYS.length;
@@ -109,7 +130,8 @@ const routineFields = (src = {}) => {
   const base = { ...DEFAULT_WORKOUT_PLAN,
     offset: src?.offset,
     extra: src?.extra || {}, sets: src?.sets || {}, replace: src?.replace || {},
-    targets: src?.targets || {}, order: src?.order || {}, blank: !!src?.blank,
+    targets: src?.targets || {}, weights: normalizeWeightsMap(src?.weights),
+    order: src?.order || {}, blank: !!src?.blank,
     cycleDays, dayTitles: normalizeDayTitles(src?.dayTitles, cycleDays) };
   let restDows;
   let offset = Number(base.offset) || 0;
@@ -182,7 +204,7 @@ export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
   // 옛 항목보다 우선하고 현재 루틴 항목에도 그대로 동기화된다 (자동 저장).
   const top = {};
   if (Array.isArray(src.routines) && src.routines.length) {
-    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace", "targets", "order", "blank", "cycleDays", "dayTitles"]) {
+    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace", "targets", "weights", "order", "blank", "cycleDays", "dayTitles"]) {
       if (k in src) top[k] = src[k];
     }
   }
@@ -239,10 +261,11 @@ export function normalizeRoutineDraft(draft) {
       targets[day][k] = String(v ?? "").trim().slice(0, 20);
     }
   }
+  const weights = normalizeWeightsMap(draft.weights);
   return {
     id: String(draft.id || ""),
     name: String(draft.name ?? "").trim().slice(0, 40),
-    ...routineFields({ ...draft, targets }),
+    ...routineFields({ ...draft, targets, weights }),
   };
 }
 export function isRoutineDraftDirty(saved, draft) {
@@ -690,6 +713,9 @@ export function workoutSetLoadLabel(log) {
 //   11~20회는 고반복 과대추정을 줄이기 위해 Mayhew·Wathen 2식 평균(Reynolds et al. 2006, JSCR).
 // - 레그 프레스 반복-강도 보정: Nuzzo et al. 2024 (Sports Med 54:303–321, 269편 메타회귀) —
 //   80% 1RM에서 레그 프레스는 벤치프레스 대비 약 1.48배 많은 반복이 가능하므로 유효 반복수에 0.68 보정.
+// - 근육군 유사도 기반 가중 블렌딩: 직접 바벨 기록(Tier 1)이 없을 때, 같은 기능 근육군을
+//   사용하는 모든 기록 종목을 코사인 유사도(sim)로 비교해 tierWeight × sim² 비중으로 합산한다.
+//   비중이 적은 보조·고립 종목은 sim²로 반영 강도가 크게 줄고, 무관 종목(sim = 0)은 제외된다.
 // - 유사 종목→바벨 환산:
 //   * 덤벨(양손 합계) → 바벨: 덤벨 합계 ÷ 0.85 (사용자 기준 · Saeterbakken et al. 2011, J Sports Sci)
 //   * 인클라인 프레스 → 플랫 벤치: ÷ 0.83 (Rodríguez-Ridao et al. 2020, IJERPH)
@@ -697,7 +723,7 @@ export function workoutSetLoadLabel(log) {
 //   * 프론트 스쿼트 → 백 스쿼트: ÷ 0.80 (Gullett et al. 2009, JSCR)
 //   * 레그 프레스 → 백 스쿼트: (LP - 16.1) / 1.66 (Wong et al. 2010, JSCR)
 //   * 트랩바 → 컨벤셔널 데드: ÷ 1.08 (Swinton et al. 2011, JSCR) · RDL/SLDL: ÷ 0.75
-//   * 기록 없는 경우 교차 추정: 데드리프트 ≈ 백 스쿼트 × 1.15 (Ebben et al. 2008 / Wong et al. 2010)
+//   * 스쿼트↔데드리프트 교차 추정: 1.15 비율 (Ebben et al. 2008 / Wong et al. 2010)
 export function estimateSet1RM(weight, reps, { repScale = 1 } = {}) {
   const w = Number(weight);
   const rawReps = Number(reps);
@@ -717,6 +743,57 @@ export function estimateSet1RM(weight, reps, { repScale = 1 } = {}) {
 }
 
 const BIG3_DUMBBELL_RATIO = 0.85;
+const BIG3_TIER_WEIGHT = { 2: 1.0, 3: 0.55, 4: 0.25 };
+const BIG3_CROSS_WEIGHT = { 1: 0.10, 2: 0.12, 3: 0.06 };
+const BIG3_PROFILES = {
+  squat: { quads: 0.50, glutes: 0.30, hamstrings: 0.10, erectors: 0.05, other: 0.05 },
+  bench: { chest: 0.70, triceps: 0.20, frontDelt: 0.10 },
+  deadlift: { glutes: 0.35, hamstrings: 0.30, erectors: 0.20, quads: 0.10, lats: 0.05 },
+};
+const BIG3_PART_MAP = new Map([
+  ["대흉근 상부", "chest"], ["대흉근 중부", "chest"], ["대흉근 하부", "chest"],
+  ["삼두근 장두", "triceps"], ["삼두근 외측두", "triceps"], ["삼두근 내측두", "triceps"],
+  ["전면 삼각근", "frontDelt"],
+  ["대퇴직근", "quads"], ["외측광근", "quads"], ["내측광근", "quads"],
+  ["대둔근", "glutes"], ["중둔근", "glutes"],
+  ["대퇴이두근", "hamstrings"], ["반건양근", "hamstrings"], ["반막양근", "hamstrings"],
+  ["척추기립근", "erectors"],
+  ["광배근 상부", "lats"], ["광배근 하부", "lats"], ["대원근", "lats"],
+  ["승모근 상부", "upperBack"], ["승모근 중부", "upperBack"], ["승모근 하부", "upperBack"],
+  ["능형근", "upperBack"], ["소원근", "upperBack"],
+]);
+export function big3MuscleSimilarity(muscles, lift) {
+  const target = BIG3_PROFILES[lift];
+  if (!target || !Array.isArray(muscles) || !muscles.length) {
+    return { cosSim: 0, primaryShare: 0 };
+  }
+  const vec = {};
+  let total = 0;
+  for (const [part, pct] of expandMuscleParts(muscles)) {
+    const val = Number(pct) || 0;
+    if (val <= 0) continue;
+    const key = BIG3_PART_MAP.get(part) || "other";
+    vec[key] = (vec[key] || 0) + val;
+    total += val;
+  }
+  if (total <= 0) return { cosSim: 0, primaryShare: 0 };
+  let dot = 0;
+  let exNormSq = 0;
+  let primaryShare = 0;
+  for (const [k, raw] of Object.entries(vec)) {
+    const w = raw / total;
+    exNormSq += w * w;
+    if (k !== "other" && target[k]) {
+      dot += w * target[k];
+      if (target[k] >= 0.10) primaryShare += w;
+    }
+  }
+  let tNormSq = 0;
+  for (const v of Object.values(target)) tNormSq += v * v;
+  const denom = Math.sqrt(exNormSq) * Math.sqrt(tNormSq);
+  return { cosSim: denom > 0 ? dot / denom : 0, primaryShare };
+}
+
 function classifyBig3Exercise(name) {
   const raw = String(name || "").trim();
   if (!raw) return null;
@@ -768,7 +845,10 @@ function classifyBig3Exercise(name) {
     return { lift: "squat", tier: 3, repScale: 0.68, convert: lpToSquat };
   }
   if (/스쿼트|squat/.test(n)) {
-    if (isSingle || /맨몸|에어|점프|불가리안|스플릿|피스톨|쉬림프|코삭|씨씨|sissy|오버헤드|overhead|밴드|band|카프|calf/.test(n)) {
+    if (/불가리안|스플릿|bulgarian|splitsquat/.test(n)) {
+      return { lift: "squat", tier: 4, useBodyweight: true, bwFallback: 0.94, convert: (v) => v / 0.75 };
+    }
+    if (isSingle || /맨몸|에어|점프|피스톨|쉬림프|코삭|씨씨|sissy|오버헤드|overhead|밴드|band|카프|calf/.test(n)) {
       return null;
     }
     const isFront = /프론트|front/.test(n);
@@ -791,8 +871,42 @@ function classifyBig3Exercise(name) {
     return null;
   }
 
-  // 3) 벤치프레스 · 가슴 프레스 계열
-  if (/플라이|fly|크로스오버|풀오버|pullover|컬|curl|익스텐션|푸시다운|레이즈|raise|트위스트|twist|로우|row|크런치|crunch|숄더|shoulder|오버헤드|아놀드|밀리터리|military/.test(n)) {
+  // 3) Tier 4 보조·고립 종목 (부위 유사도 sim² 가중 반영)
+  if (/펙덱|pecdeck/.test(n)) {
+    return { lift: "bench", tier: 4, convert: (v) => v / 0.87 };
+  }
+  if (/플라이|fly|크로스오버|crossover/.test(n) && !/리어|리버스|후면|rear|reverse/.test(n)) {
+    return { lift: "bench", tier: 4, convert: (v) => v / (isDb ? 0.48 : 0.50) };
+  }
+  if (/오버헤드프레스|숄더프레스|밀리터리프레스|아놀드프레스|overheadpress|shoulderpress|militarypress|arnoldpress/.test(n) && !isSingle) {
+    return { lift: "bench", tier: 4, convert: (v) => (isDb ? v / BIG3_DUMBBELL_RATIO : v) / 0.65 };
+  }
+  if (/트라이셉|삼두|푸시다운|pushdown|스컬크러셔|skullcrusher|라잉트라이셉|클로즈그립푸시/.test(n)
+    || (/익스텐션|extension/.test(n) && !/레그|leg|백|back|허리|하이퍼|hyper|힙|hip/.test(n))) {
+    if (isSingle) return null;
+    return { lift: "bench", tier: 4, convert: (v) => v / 0.52 };
+  }
+  if (/런지|스텝업|lunge|step-?up/.test(n)) {
+    return { lift: "squat", tier: 4, useBodyweight: true, convert: (v) => v / 0.75 };
+  }
+  if (/레그익스텐션|legextension/.test(n) && !isSingle) {
+    return { lift: "squat", tier: 4, repScale: 0.85, convert: (v) => v / 0.72 };
+  }
+  if (/레그컬|legcurl/.test(n) && !isSingle) {
+    return { lift: "deadlift", tier: 4, repScale: 0.85, convert: (v) => v / 0.52 };
+  }
+  if (/굿모닝|goodmorning/.test(n)) {
+    return { lift: "deadlift", tier: 4, convert: (v) => v / 0.55 };
+  }
+  if (/백익스텐션|하이퍼익스텐션|backextension|hyperextension/.test(n)) {
+    return { lift: "deadlift", tier: 4, useBodyweight: true, bwFallback: 0.55, convert: (v) => v / 0.45 };
+  }
+  if (/바벨로우|티바로우|펜들레이로우|barbellrow|t-?barrow|pendlayrow/.test(n)) {
+    return { lift: "deadlift", tier: 4, convert: (v) => v / 0.58 };
+  }
+
+  // 4) 벤치프레스 · 가슴 프레스 계열
+  if (/컬|curl|레이즈|raise|트위스트|twist|로우|row|크런치|crunch|숄더|shoulder|오버헤드|아놀드|밀리터리|military|풀오버|pullover/.test(n)) {
     return null;
   }
   if (/벤치프레스|benchpress|체스트프레스|chestpress|인클라인.*프레스|디클라인.*프레스|가슴프레스/.test(n)) {
@@ -828,92 +942,181 @@ function classifyBig3Exercise(name) {
   return null;
 }
 
-export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, _targets = null, asOfDate = todayIso()) {
+export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = null, asOfDate = todayIso()) {
   const bw = Number(planArg?.bodyWeightKg);
   const hasBw = Number.isFinite(bw) && bw > 0;
   const asOfMs = Date.parse(asOfDate + "T00:00:00Z");
   const buckets = { squat: [], bench: [], deadlift: [] };
 
+  const resolveEffectiveLoad = (l, spec = null) => {
+    const rawW = Number(l.weight);
+    const hasW = Number.isFinite(rawW) && rawW > 0;
+    const assisted = isAssistedExercise(l.exercise);
+    const factor = bodyweightLoadFactor(l.exercise) ?? spec?.bwFallback ?? 0;
+    if (assisted) {
+      if (!hasBw || !factor) return 0;
+      return Math.max(0, bw * factor - (hasW ? rawW : 0));
+    }
+    if (spec?.useBodyweight || (factor > 0 && !spec)) {
+      if (!hasBw || !factor) return 0;
+      return bw * factor + (hasW ? rawW : 0);
+    }
+    return hasW ? rawW : 0;
+  };
+
   for (const l of logRows || []) {
     if (!l.done || !isWorkoutSetRecorded(l) || !l.date || l.date > asOfDate) continue;
     const reps = Number(l.reps);
     if (!Number.isFinite(reps) || reps < 1 || reps > 20) continue;
-    const spec = classifyBig3Exercise(l.exercise);
-    if (!spec) continue;
-    let load = Number(l.weight);
-    if (spec.useBodyweight) {
-      if (!hasBw) continue;
-      const factor = bodyweightLoadFactor(l.exercise) || 0;
-      if (!factor) continue;
-      load = bw * factor + (Number.isFinite(load) && load > 0 ? load : 0);
-    }
-    if (!Number.isFinite(load) || load <= 0) continue;
-    const raw1rm = estimateSet1RM(load, reps, { repScale: spec.repScale || 1 });
-    const kg = spec.convert(raw1rm);
-    if (!Number.isFinite(kg) || kg <= 0) continue;
     const ageDays = Math.max(0, Math.round((asOfMs - Date.parse(l.date + "T00:00:00Z")) / 86400000));
-    buckets[spec.lift].push({
-      tier: spec.tier,
-      direct: spec.tier === 1,
-      recent: ageDays <= 90,
-      lowRep: reps <= 12,
-      kg,
-      raw1rm,
-      exercise: l.exercise,
-      date: l.date,
-      weight: load,
-      reps,
-    });
+    const recent = ageDays <= 90;
+    const lowRep = reps <= 12;
+    const muscles = exerciseMuscles(l.exercise, planArg, targets, l.exercise_id);
+    const spec = classifyBig3Exercise(l.exercise);
+
+    if (spec) {
+      const load = resolveEffectiveLoad(l, spec);
+      if (!Number.isFinite(load) || load <= 0) continue;
+      const raw1rm = estimateSet1RM(load, reps, { repScale: spec.repScale || 1 });
+      const kg = spec.convert(raw1rm);
+      if (!Number.isFinite(kg) || kg <= 0) continue;
+      const { cosSim } = big3MuscleSimilarity(muscles, spec.lift);
+      const fallbackSim = spec.tier === 1 ? 1 : spec.tier === 2 ? 0.90 : spec.tier === 3 ? 0.72 : 0.45;
+      const sim = spec.tier === 1 ? 1 : (muscles.length ? cosSim : fallbackSim);
+      const tierWeight = spec.tier === 1 ? 1 : (BIG3_TIER_WEIGHT[spec.tier] || 0.25);
+      buckets[spec.lift].push({
+        tier: spec.tier,
+        direct: spec.tier === 1,
+        recent,
+        lowRep,
+        kg,
+        sim,
+        w: spec.tier === 1 ? 1 : tierWeight * (sim * sim),
+        exercise: l.exercise,
+        date: l.date,
+        cross: false,
+      });
+      // 스쿼트↔데드리프트 교차 추정 후보 (약한 가중치로 보완)
+      if ((spec.lift === "squat" || spec.lift === "deadlift") && spec.tier <= 3) {
+        const other = spec.lift === "squat" ? "deadlift" : "squat";
+        const crossKg = spec.lift === "squat" ? kg * 1.15 : kg / 1.15;
+        const { cosSim: crossCos } = big3MuscleSimilarity(muscles, other);
+        const crossSim = muscles.length ? crossCos : 0.55;
+        buckets[other].push({
+          tier: 4,
+          direct: false,
+          recent,
+          lowRep,
+          kg: crossKg,
+          sim: crossSim,
+          w: (BIG3_CROSS_WEIGHT[spec.tier] || 0.06) * (crossSim * crossSim),
+          exercise: `${l.exercise} 교차 추정`,
+          date: l.date,
+          cross: true,
+        });
+      }
+      continue;
+    }
+
+    // 명시 규칙에 없는 DB 종목: 부위 유사도(cosSim >= 0.20) 기반 일반 보조 추정
+    if (!muscles.length) continue;
+    const rawName = String(l.exercise || "").replace(/\s+/g, "").toLowerCase();
+    if (/원암|원레그|싱글|한팔|한다리|onearm|oneleg|single/.test(rawName)) continue;
+    const load = resolveEffectiveLoad(l, null);
+    if (!Number.isFinite(load) || load <= 0) continue;
+    const raw1rm = estimateSet1RM(load, reps);
+    if (!Number.isFinite(raw1rm) || raw1rm <= 0) continue;
+    const isDb = isDumbbellExercise(l.exercise);
+    const isMachineOrCable = /머신|machine|케이블|cable|스미스|smith/.test(rawName);
+    for (const lift of ["squat", "bench", "deadlift"]) {
+      const { cosSim, primaryShare } = big3MuscleSimilarity(muscles, lift);
+      if (cosSim < 0.20) continue;
+      const baseRatio = Math.min(0.90, Math.max(0.45, 0.35 + 0.55 * primaryShare));
+      const kg = (isDb ? raw1rm / BIG3_DUMBBELL_RATIO : raw1rm) / baseRatio * (isMachineOrCable ? 0.90 : 1);
+      if (!Number.isFinite(kg) || kg <= 0) continue;
+      buckets[lift].push({
+        tier: 4,
+        direct: false,
+        recent,
+        lowRep,
+        kg,
+        sim: cosSim,
+        w: BIG3_TIER_WEIGHT[4] * (cosSim * cosSim),
+        exercise: l.exercise,
+        date: l.date,
+        cross: false,
+      });
+    }
   }
 
   const pickBest = (list) => {
     if (!list.length) return null;
     const recentList = list.filter((c) => c.recent);
     const pool = recentList.length ? recentList : list;
-    const bestTier = Math.min(...pool.map((c) => c.tier));
-    const tierPool = pool.filter((c) => c.tier === bestTier);
-    const repPool = tierPool.some((c) => c.lowRep) ? tierPool.filter((c) => c.lowRep) : tierPool;
-    const best = repPool.reduce((a, b) => (b.kg > a.kg ? b : a));
+    const directList = pool.filter((c) => c.direct);
+    if (directList.length) {
+      const repPool = directList.some((c) => c.lowRep) ? directList.filter((c) => c.lowRep) : directList;
+      const best = repPool.reduce((a, b) => (b.kg > a.kg ? b : a));
+      return {
+        kg: Math.round(best.kg),
+        exactKg: best.kg,
+        tier: 1,
+        direct: true,
+        recent: best.recent,
+        exercise: best.exercise,
+        date: best.date,
+        cross: false,
+        sourceCount: 1,
+        contributors: [{
+          exercise: best.exercise,
+          kg: Math.round(best.kg),
+          sim: 1,
+          weightPct: 100,
+          cross: false,
+          direct: true,
+        }],
+      };
+    }
+    // 종목별 최고 추정치 1건만 반영 (세트 수 많은 종목이 과대표되지 않게)
+    const byEx = new Map();
+    for (const c of pool) {
+      const prev = byEx.get(c.exercise);
+      if (!prev
+        || (c.lowRep && !prev.lowRep)
+        || (c.lowRep === prev.lowRep && c.kg > prev.kg)) {
+        byEx.set(c.exercise, c);
+      }
+    }
+    const items = [...byEx.values()].filter((c) => c.w > 0);
+    if (!items.length) return null;
+    const totalW = items.reduce((sum, c) => sum + c.w, 0);
+    const blendedKg = items.reduce((sum, c) => sum + c.kg * c.w, 0) / totalW;
+    const ranked = [...items].sort((a, b) => b.w - a.w || b.kg - a.kg);
+    const top = ranked[0];
     return {
-      kg: Math.round(best.kg),
-      exactKg: best.kg,
-      tier: best.tier,
-      direct: best.direct,
-      recent: best.recent,
-      exercise: best.exercise,
-      date: best.date,
-      cross: false,
+      kg: Math.round(blendedKg),
+      exactKg: blendedKg,
+      tier: Math.min(...items.map((c) => c.tier)),
+      direct: false,
+      recent: items.some((c) => c.recent),
+      exercise: top.exercise,
+      date: top.date,
+      cross: items.every((c) => c.cross),
+      sourceCount: items.length,
+      contributors: ranked.slice(0, 5).map((c) => ({
+        exercise: c.exercise,
+        kg: Math.round(c.kg),
+        sim: Math.round(c.sim * 100) / 100,
+        weightPct: Math.max(1, Math.round((c.w / totalW) * 100)),
+        cross: c.cross,
+        direct: false,
+      })),
     };
   };
 
-  let squat = pickBest(buckets.squat);
-  let bench = pickBest(buckets.bench);
-  let deadlift = pickBest(buckets.deadlift);
-
-  // 교차 추정(Tier 4): 스쿼트·데드리프트 중 한쪽 기록이 전혀 없을 때만 보완 (Ebben 2008 / Wong 2010)
-  if (!deadlift && squat && squat.tier <= 2) {
-    deadlift = {
-      kg: Math.round(squat.exactKg * 1.15),
-      exactKg: squat.exactKg * 1.15,
-      tier: 4,
-      direct: false,
-      recent: squat.recent,
-      exercise: `${squat.exercise} 교차 추정`,
-      date: squat.date,
-      cross: true,
-    };
-  } else if (!squat && deadlift && deadlift.tier <= 2) {
-    squat = {
-      kg: Math.round(deadlift.exactKg / 1.15),
-      exactKg: deadlift.exactKg / 1.15,
-      tier: 4,
-      direct: false,
-      recent: deadlift.recent,
-      exercise: `${deadlift.exercise} 교차 추정`,
-      date: deadlift.date,
-      cross: true,
-    };
-  }
+  const squat = pickBest(buckets.squat);
+  const bench = pickBest(buckets.bench);
+  const deadlift = pickBest(buckets.deadlift);
 
   const items = [squat, bench, deadlift].filter(Boolean);
   return {
@@ -927,28 +1130,72 @@ export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, _targets =
 
 // ---------- 루틴 주간 부위별/총 볼륨 및 반복주기 ----------
 // 루틴의 휴식일(restDows)과 사이클 길이(cycleDays)를 반영해 주당 사이클 수
-// (주 운동일 ÷ 사이클 길이)로 환산한다. 큰 부위 8종별 주간 유효세트, 비중(%),
-// 주당 반복 횟수 및 평균 반복 간격(일)을 계산한다.
-export function routineWeeklyStats(planArg, targets = null) {
+// (주 운동일 ÷ 사이클 길이)로 환산한다. 큰 부위 8종별 주간 유효세트·유효볼륨,
+// 비중(%), 주당 반복 횟수 및 평균 반복 간격(일)을 계산한다.
+export const WORKOUT_ROUTINE_STAT_MODES = [
+  { id: "sets", label: "세트" },
+  { id: "volume", label: "볼륨" },
+];
+export function parseRoutineTargetReps(target) {
+  const s = String(target ?? "").trim();
+  if (!s) return 0;
+  const range = s.match(/(\d+(?:\.\d+)?)\s*[~–—-]\s*(\d+(?:\.\d+)?)/);
+  const val = range
+    ? (Number(range[1]) + Number(range[2])) / 2
+    : Number((s.match(/(\d+(?:\.\d+)?)/) || [])[1]);
+  return Number.isFinite(val) && val > 0 && val <= 100 ? val : 0;
+}
+export function routineWeeklyStats(planArg, targets = null, bodyWeightKg = planArg?.bodyWeightKg ?? null) {
   const days = workoutDaysOf(planArg);
   const restDows = workoutRestDows(planArg);
   const trainingDaysPerWeek = Math.max(0, 7 - restDows.length);
   const cycleDays = days.length || 1;
   const cyclesPerWeek = trainingDaysPerWeek / cycleDays;
+  const bw = Number(bodyWeightKg);
+  const hasBw = Number.isFinite(bw) && bw > 0;
   const majorGroups = WORKOUT_MUSCLE_GROUPS.filter((g) => g.id !== "all");
   const acc = new Map(majorGroups.map((g) => [g.id, {
-    id: g.id, label: g.label, cycleSets: 0, cycleFreqDays: 0,
+    id: g.id, label: g.label, cycleSets: 0, cycleVolume: 0, cycleFreqDays: 0,
   }]));
   let totalCycleSets = 0;
+  let totalCycleVolume = 0;
+  let unweightedCount = 0;
 
   for (const day of days) {
     const exercises = exercisesOfPlan(day, planArg);
     const daySets = new Map(majorGroups.map((g) => [g.id, 0]));
+    const dayVols = new Map(majorGroups.map((g) => [g.id, 0]));
     const dayPrimary = new Set();
     for (const e of exercises) {
       const sets = Number(e.sets) || 0;
       if (sets <= 0) continue;
       totalCycleSets += sets;
+      const targetReps = parseRoutineTargetReps(e.target);
+      const bwFactor = bodyweightLoadFactor(e.name);
+      const assisted = isAssistedExercise(e.name);
+      let exVol = 0;
+      let counted = false;
+      if (targetReps > 0) {
+        if (bwFactor != null) {
+          if (hasBw) {
+            for (let i = 0; i < sets; i++) {
+              const assist = assisted ? (Number(e.weights?.[i]) || 0) : 0;
+              exVol += Math.max(0, bw * bwFactor - assist) * targetReps;
+            }
+            counted = true;
+          }
+        } else {
+          for (let i = 0; i < sets; i++) {
+            const w = e.weights?.[i];
+            if (w != null && w !== "" && Number.isFinite(Number(w)) && Number(w) > 0) {
+              exVol += Number(w) * targetReps;
+              counted = true;
+            }
+          }
+        }
+      }
+      if (!counted) unweightedCount += 1;
+      totalCycleVolume += exVol;
       const eid = e.id || (e.custom || e.replacedFrom ? `custom:${e.name}` : `routine:${e.name}`);
       const muscles = exerciseMuscles(e.name, planArg, targets, eid);
       if (!muscles.length) continue;
@@ -956,6 +1203,7 @@ export function routineWeeklyStats(planArg, targets = null) {
         const share = exerciseGroupShare(muscles, g.id);
         if (share <= 0) continue;
         daySets.set(g.id, daySets.get(g.id) + sets * (share / 100));
+        dayVols.set(g.id, dayVols.get(g.id) + exVol * (share / 100));
         if (share >= 25) dayPrimary.add(g.id);
       }
     }
@@ -963,25 +1211,31 @@ export function routineWeeklyStats(planArg, targets = null) {
       const dSets = daySets.get(g.id);
       const row = acc.get(g.id);
       row.cycleSets += dSets;
+      row.cycleVolume += dayVols.get(g.id);
       if (dayPrimary.has(g.id) || dSets >= 1.0) row.cycleFreqDays += 1;
     }
   }
 
   const totalWeeklySets = totalCycleSets * cyclesPerWeek;
+  const totalWeeklyVolume = totalCycleVolume * cyclesPerWeek;
   const rawGroups = [...acc.values()].map((row) => {
     const weeklySets = row.cycleSets * cyclesPerWeek;
+    const weeklyVolume = row.cycleVolume * cyclesPerWeek;
     const weeklyFreq = row.cycleFreqDays * cyclesPerWeek;
     return {
       ...row,
       weeklySets,
+      weeklyVolume,
       weeklyFreq,
       intervalDays: weeklyFreq > 0 ? 7 / weeklyFreq : null,
     };
   });
   const totalEffectiveWeeklySets = rawGroups.reduce((sum, g) => sum + g.weeklySets, 0);
+  const totalEffectiveWeeklyVolume = rawGroups.reduce((sum, g) => sum + g.weeklyVolume, 0);
   const groups = rawGroups.map((g) => ({
     ...g,
     sharePct: totalEffectiveWeeklySets > 0 ? (g.weeklySets / totalEffectiveWeeklySets) * 100 : 0,
+    volumeSharePct: totalEffectiveWeeklyVolume > 0 ? (g.weeklyVolume / totalEffectiveWeeklyVolume) * 100 : 0,
   }));
 
   return {
@@ -991,6 +1245,10 @@ export function routineWeeklyStats(planArg, targets = null) {
     totalCycleSets,
     totalWeeklySets,
     totalEffectiveWeeklySets,
+    totalCycleVolume,
+    totalWeeklyVolume,
+    totalEffectiveWeeklyVolume,
+    unweightedCount,
     groups,
   };
 }
@@ -1090,6 +1348,7 @@ let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
 let historyLogs = null; let catalogQuery = ""; let catalogGroup = "all"; let volumeMode = "month";
+let routineStatMode = "sets";
 let historyOpenDates = new Set(); // 기록 탭 날짜 카드 펼침 상태 (기본 전부 접힘)
 let exerciseCols = 2; let exerciseColsLoaded = false; let muscleDetailOpen = false;
 let editingRoutineId = null; let editingDraft = null; let editingDay = 1; let savingRoutineEdit = false; // 루틴 탭 수정 폼 임시 상태 (수정완료 전 미저장)
@@ -1177,20 +1436,32 @@ export const exercisesOfPlan = (routine, planArg) => {
     const v = planArg?.targets?.[routine.day]?.[key];
     return v === undefined ? fallback : v; // 빈 문자열도 목표 없음으로 유지
   };
+  const weightsOf = (key, setsCount) => {
+    const raw = planArg?.weights?.[routine.day]?.[key];
+    const arr = Array.isArray(raw) ? raw : (raw == null || raw === "" ? [] : [raw]);
+    return Array.from({ length: Math.max(0, Number(setsCount) || 0) }, (_, i) => {
+      const v = arr[i];
+      if (v == null || v === "") return null;
+      const num = Number(v);
+      return Number.isFinite(num) && num >= 0 && num <= 1000 ? Math.round(num * 100) / 100 : null;
+    });
+  };
   const list = [
     ...(planArg?.blank ? [] : routine.exercises)
       .map((e) => {
         const rep = planArg?.replace?.[routine.day]?.[e.name];
+        const sets = planArg?.sets?.[routine.day]?.[e.name] ?? e.sets;
         return { ...e, key: e.name, id: rep?.id || null,
           ...(rep ? { name: rep.name, target: rep.target ?? e.target,
             muscles: rep.muscles || [], replacedFrom: e.name } : {}),
           target: targetOf(e.name, rep ? (rep.target ?? e.target) : e.target),
-          sets: planArg?.sets?.[routine.day]?.[e.name] ?? e.sets };
+          sets, weights: weightsOf(e.name, sets) };
       })
       .filter((e) => e.sets > 0),
     ...((planArg?.extra?.[routine.day] || []).map((e) =>
       ({ ...e, custom: true, key: e.name, id: e.id || null,
-        target: targetOf(e.name, e.target ?? "") }))),
+        target: targetOf(e.name, e.target ?? ""),
+        weights: weightsOf(e.name, e.sets) }))),
   ];
   // 카드 사이 종목 추가 위치: order[DAY]의 종목 키 순서대로 정렬하고,
   // order에 없는 종목은 기존 순서 그대로 뒤에 둔다.
@@ -1612,6 +1883,7 @@ function patchBodyWeightUi(el) {
     smTrend.innerHTML = bodyMetricTrendHtml(n.skeletalMuscleHistory, "2일 이상 기록하면 추이가 표시됩니다.");
     bindTips(smTrend);
   }
+  patchRoutineStatsUi(el);
   const descEl = el.querySelector("[data-workout-volume-desc]");
   if (!descEl) return;
   const { fmtKg, desc, chart, streakSub } = volumeCardParts();
@@ -1642,15 +1914,21 @@ function big3CardHtml() {
     </div></div>
     <p class="workout-big3-total">${totalHtml}</p>
     <div class="workout-big3-list">
-      ${rows.map(([label, item]) => `<div class="workout-big3-row">
+      ${rows.map(([label, item]) => {
+        const srcText = item
+          ? `${item.direct ? "직접" : item.cross ? "교차" : "유사"}${item.recent ? "" : "(이전)"} · ${esc(item.exercise)}${item.sourceCount > 1 ? ` 외 ${item.sourceCount - 1}종` : ""}`
+          : "기록 없음";
+        const tipText = item?.contributors?.length
+          ? item.contributors.map((c) => `${c.exercise} ${c.weightPct}%(${c.kg.toLocaleString("ko-KR")}kg)`).join(" · ")
+          : "";
+        return `<div class="workout-big3-row">
         <div class="workout-big3-info">
           <span class="workout-big3-name">${label}</span>
-          <span class="workout-big3-src">${item
-            ? `${item.direct ? "직접" : "유사"}${item.recent ? "" : "(이전)"} · ${esc(item.exercise)}`
-            : "기록 없음"}</span>
+          <span class="workout-big3-src"${tipText ? ` title="${esc(tipText)}"` : ""}>${srcText}</span>
         </div>
         <strong class="workout-big3-kg">${item ? `${item.kg.toLocaleString("ko-KR")}kg` : "-"}</strong>
-      </div>`).join("")}
+      </div>`;
+      }).join("")}
     </div>
   </div>`;
 }
@@ -1724,46 +2002,102 @@ function settingsHtml(planArg = plan, routineId = plan.activeRoutineId) {
   </div>`;
 }
 
-function routineWeeklyStatsHtml(planArg) {
-  const st = routineWeeklyStats(planArg, targetMuscles);
+function routineWeeklyStatsParts(planArg) {
+  const st = routineWeeklyStats(planArg, targetMuscles, plan?.bodyWeightKg ?? null);
+  const isVol = routineStatMode === "volume";
   const fmtNum = (v) => {
     const rounded = Math.round(v * 10) / 10;
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
   };
+  const fmtVol = (v) => `${Math.round(v).toLocaleString("ko-KR")}kg`;
   const cycleNote = st.cycleDays !== st.trainingDaysPerWeek
-    ? ` (1사이클 ${st.cycleDays}일 · ${st.totalCycleSets}세트)` : "";
-  return `<div class="card workout-routine-stats">
+    ? (isVol
+      ? ` (1사이클 ${st.cycleDays}일 · ${fmtVol(st.totalCycleVolume)})`
+      : ` (1사이클 ${st.cycleDays}일 · ${st.totalCycleSets}세트)`)
+    : "";
+  const descHtml = isVol
+    ? (st.totalWeeklyVolume > 0
+      ? `주 ${st.trainingDaysPerWeek}일 운동 · 총 <strong>${fmtVol(st.totalWeeklyVolume)}</strong>${esc(cycleNote)} 기준 부위별 유효볼륨 비중과 주간 반복주기입니다.${st.unweightedCount ? ` (미입력 ${st.unweightedCount}종목 제외)` : ""}`
+      : "설정된 무게·목표 횟수가 없어 볼륨을 계산할 수 없습니다. 종목 카드에서 무게를 입력하면 볼륨 비중이 표시됩니다.")
+    : `주 ${st.trainingDaysPerWeek}일 운동 · 총 <strong>${fmtNum(st.totalWeeklySets)}세트</strong>${esc(cycleNote)} 기준 부위별 유효세트 비중과 주간 반복주기입니다.`;
+  const gridHtml = st.groups.map((g) => {
+    const share = isVol ? g.volumeSharePct : g.sharePct;
+    const pct = Math.round(share);
+    const active = isVol ? g.weeklyVolume > 0 : g.weeklySets > 0;
+    const amountText = isVol ? `주 ${fmtVol(g.weeklyVolume)}` : `주 ${fmtNum(g.weeklySets)}세트`;
+    const freqText = g.weeklyFreq > 0
+      ? `주 ${fmtNum(g.weeklyFreq)}회 · 약 ${g.intervalDays.toFixed(1)}일`
+      : "미포함";
+    return `<div class="workout-routine-stat-card${active ? "" : " muted-stat"}">
+      <div class="workout-routine-stat-top">
+        <span class="workout-routine-stat-name">${esc(g.label)}</span>
+        <strong class="workout-routine-stat-pct">${pct}%</strong>
+      </div>
+      ${progressBar(Math.min(1, share / 100))}
+      <div class="workout-routine-stat-meta">
+        <span>${esc(amountText)}</span>
+        <span>${esc(freqText)}</span>
+      </div>
+    </div>`;
+  }).join("");
+  return { descHtml, gridHtml };
+}
+
+function routineWeeklyStatsHtml(planArg) {
+  const { descHtml, gridHtml } = routineWeeklyStatsParts(planArg);
+  return `<div class="card workout-routine-stats" data-workout-routine-stats>
     <div class="workout-ex-head"><div class="workout-ex-main">
       <h3 class="card-title">주간 볼륨 · 반복주기</h3>
-      <p class="card-desc">주 ${st.trainingDaysPerWeek}일 운동 · 총 <strong>${fmtNum(st.totalWeeklySets)}세트</strong>${esc(cycleNote)} 기준 부위별 유효세트 비중과 주간 반복주기입니다.</p>
-    </div></div>
-    <div class="workout-routine-stats-grid">
-      ${st.groups.map((g) => {
-        const pct = Math.round(g.sharePct);
-        const active = g.weeklySets > 0;
-        const freqText = g.weeklyFreq > 0
-          ? `주 ${fmtNum(g.weeklyFreq)}회 · 약 ${g.intervalDays.toFixed(1)}일`
-          : "미포함";
-        return `<div class="workout-routine-stat-card${active ? "" : " muted-stat"}">
-          <div class="workout-routine-stat-top">
-            <span class="workout-routine-stat-name">${esc(g.label)}</span>
-            <strong class="workout-routine-stat-pct">${pct}%</strong>
-          </div>
-          ${progressBar(Math.min(1, g.sharePct / 100))}
-          <div class="workout-routine-stat-meta">
-            <span>주 ${fmtNum(g.weeklySets)}세트</span>
-            <span>${esc(freqText)}</span>
-          </div>
-        </div>`;
-      }).join("")}
+      <p class="card-desc" data-workout-routine-stats-desc>${descHtml}</p>
     </div>
+    ${segTabs(WORKOUT_ROUTINE_STAT_MODES, routineStatMode, { dataAttr: "routine-stat-mode", label: "주간 집계 기준" })}</div>
+    <div class="workout-routine-stats-grid" data-workout-routine-stats-grid>${gridHtml}</div>
   </div>`;
+}
+
+function bindRoutineStats(el) {
+  const box = el?.querySelector?.("[data-workout-routine-stats]");
+  if (!box) return;
+  box.querySelectorAll("[data-routine-stat-mode]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const nextMode = btn.dataset.routineStatMode;
+      if (!nextMode || nextMode === routineStatMode) return;
+      routineStatMode = nextMode;
+      patchRoutineStatsUi(el);
+    }));
+}
+
+function patchRoutineStatsUi(el) {
+  const box = el?.querySelector?.("[data-workout-routine-stats]");
+  if (!box || !editingDraft) return;
+  const { descHtml, gridHtml } = routineWeeklyStatsParts(editingDraft);
+  const descEl = box.querySelector("[data-workout-routine-stats-desc]");
+  if (descEl) descEl.innerHTML = descHtml;
+  const gridEl = box.querySelector("[data-workout-routine-stats-grid]");
+  if (gridEl) gridEl.innerHTML = gridHtml;
+  box.querySelectorAll("[data-routine-stat-mode]").forEach((btn) => {
+    const active = btn.dataset.routineStatMode === routineStatMode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function formatRoutineWeightSummary(weights, assisted) {
+  const vals = (weights || [])
+    .filter((w) => w != null && w !== "" && Number.isFinite(Number(w)))
+    .map(Number);
+  if (!vals.length) return "";
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const fmt = (v) => (Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100));
+  if (min === max) return assisted ? `보조 -${fmt(min)}kg` : `${fmt(min)}kg`;
+  return assisted ? `보조 -${fmt(min)}~${fmt(max)}kg` : `${fmt(min)}~${fmt(max)}kg`;
 }
 
 // 홈 기록 폼과 루틴 수정 폼이 같은 종목 카드를 쓴다. 홈은 세트별
 // 무게·횟수·실패·완료를 기록하고(횟수 없는 세트는 기록하지 않음),
-// 루틴 수정은 같은 카드에서 종목·세트 수·목표 횟수를 임시 편집하며
-// 수정완료를 눌렀을 때 저장된다. 목표 횟수가 비어 있어도, 종목이 없어도 그대로 저장된다.
+// 루틴 수정은 같은 카드에서 종목·세트 수·목표 무게·목표 횟수를 임시 편집하며
+// 수정완료를 눌렀을 때 저장된다. 목표 횟수와 무게가 비어 있어도, 종목이 없어도 그대로 저장된다.
 function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = false }) {
   const isToday = selectedDate === todayIso();
   const exercises = exercisesOfPlan(day, planArg);
@@ -1812,7 +2146,7 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
     </div></div>${addButton}`;
   }
   const cards = exercises.map((exercise, exerciseIndex) => {
-    const { name, sets, target } = exercise;
+    const { name, sets, target, weights = [] } = exercise;
     const eid = exerciseIdOf(exercise);
     const muscles = exerciseMuscles(name, planArg, targetMuscles, eid);
     const doneCount = mode === "home" ? Array.from({ length: sets }, (_, i) => {
@@ -1825,24 +2159,36 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
     const dumbbell = !assisted && !bodyweight && isDumbbellExercise(name);
     const weightColLabel = assisted ? "보조 무게(kg)" : dumbbell ? "양손 합계(kg)" : "무게(kg)";
     const weightPlaceholder = assisted ? "-kg" : dumbbell ? "양손 합계" : "kg";
+    const weightSummary = !bodyweight ? formatRoutineWeightSummary(weights, assisted) : "";
+    const targetSummary = `${sets}세트${target ? ` × ${esc(target)}회` : " · 목표 횟수 없음"}${mode === "routine" && weightSummary ? ` · ${esc(weightSummary)}` : ""}`;
     const targetInput = (setNo) => `<label class="workout-field"><span class="sr-only">목표 횟수</span>
       <input type="text" inputmode="numeric" maxlength="20" placeholder="목표 횟수 없음"
         data-routine-target data-day="${day.day}" data-routine-id="${esc(routineId || "")}"
         data-exercise-key="${esc(exercise.key || name)}" value="${esc(target ?? "")}"
         aria-label="${esc(name)} ${setNo}세트 목표 횟수"></label><span class="workout-target-unit">회</span>`;
+    const routineWeightInput = (setNo) => `<label class="workout-field"><span class="sr-only">${weightColLabel}</span>
+      <input type="number" inputmode="decimal" min="0" max="1000" step="0.5" placeholder="${weightPlaceholder}"
+        data-routine-weight data-set="${setNo}" data-day="${day.day}" data-routine-id="${esc(routineId || "")}"
+        data-exercise-key="${esc(exercise.key || name)}" value="${weights[setNo - 1] ?? ""}"
+        aria-label="${esc(name)} ${setNo}세트 ${weightColLabel}"></label>`;
+    const showRoutineWeights = mode === "routine" && !bodyweight && sets > 0;
     const rows = mode === "routine"
       ? (sets > 0 ? Array.from({ length: sets }, (_, i) =>
-          `<div class="workout-set workout-set-routine" data-exercise="${esc(name)}" data-set="${i + 1}">
-            <span class="workout-set-no">${i + 1}</span>${targetInput(i + 1)}</div>`).join("")
+          `<div class="workout-set workout-set-routine${showRoutineWeights ? " workout-set-routine-weighted" : ""}" data-exercise="${esc(name)}" data-set="${i + 1}">
+            <span class="workout-set-no">${i + 1}</span>${showRoutineWeights ? routineWeightInput(i + 1) : ""}${targetInput(i + 1)}</div>`).join("")
         : `<div class="workout-set workout-set-routine" data-exercise="${esc(name)}" data-set="0">
             <span class="workout-set-no">-</span>${targetInput(0)}</div>`)
       : Array.from({ length: sets }, (_, i) => {
         const setNo = i + 1;
         const l = getLog(eid, name, setNo) || {};
+        const plannedW = weights[i];
+        const setWeightPlaceholder = plannedW != null
+          ? (assisted ? `-${plannedW}kg` : `${plannedW}kg`)
+          : weightPlaceholder;
         return `<div class="workout-set ${bodyweight ? "workout-set-bodyweight " : ""}${l.done ? "done" : ""}" data-exercise="${esc(name)}" data-exercise-id="${esc(eid)}" data-set="${setNo}" data-date="${esc(selectedDate)}">
           <span class="workout-set-no">${setNo}</span>
           ${bodyweight ? "" : `<label class="workout-field"><span class="sr-only">${weightColLabel}</span>
-            <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="${weightPlaceholder}"
+            <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="${esc(setWeightPlaceholder)}"
               data-field="weight" value="${l.weight ?? ""}" ${readOnly ? "disabled" : ""} aria-label="${esc(name)} ${setNo}세트 ${weightColLabel}"></label>`}
           <label class="workout-field"><span class="sr-only">횟수</span>
             <input type="number" inputmode="numeric" min="1" step="1" placeholder="회"
@@ -1858,7 +2204,7 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
     return `<div class="card workout-ex-card"><div class="workout-ex-head">
         <div class="workout-ex-main">
           <h3 class="card-title">${esc(name)}${exercise.custom ? ` <span class="workout-custom-badge">추가 종목</span>` : ""}</h3>
-          <p class="workout-ex-target">${sets}세트${target ? ` × ${esc(target)}회` : " · 목표 횟수 없음"}</p>
+          <p class="workout-ex-target">${targetSummary}</p>
           ${prev ? `<p class="workout-ex-meta workout-ex-prev">${esc(prev)}</p>` : ""}
         </div>
         <span class="workout-ex-actions"><span class="workout-ex-count">${mode === "routine" ? `${sets}세트` : `${doneCount}/${sets}`}</span>
@@ -1871,7 +2217,9 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
       </div>
       ${muscleBar(muscles)}
       ${mode === "routine"
-        ? `<div class="workout-set-head workout-set-head-routine" aria-hidden="true"><span>세트</span><span>목표 횟수</span><span></span></div>`
+        ? (showRoutineWeights
+          ? `<div class="workout-set-head workout-set-head-routine-weighted" aria-hidden="true"><span>세트</span><span>${weightColLabel}</span><span>목표 횟수</span><span></span></div>`
+          : `<div class="workout-set-head workout-set-head-routine" aria-hidden="true"><span>세트</span><span>목표 횟수</span><span></span></div>`)
         : bodyweight
           ? `<div class="workout-set-head workout-set-head-bodyweight" aria-hidden="true"><span>세트</span><span>횟수</span><span>실패</span><span>완료</span></div>`
           : `<div class="workout-set-head" aria-hidden="true"><span>세트</span><span>${weightColLabel}</span><span>횟수</span><span>실패</span><span>완료</span></div>`}
@@ -1946,20 +2294,20 @@ function exercisesTabHtml() {
 // 기록 탭 최하단: 운동 계산 방법 총정리 (고정 안내 카드)
 function workoutCalcSummaryHtml() {
   const rows = [
-    ["운동 볼륨", "완료한 세트만 부하(kg) × 횟수를 합산합니다. 덤벨 종목은 양손 합계 무게(kg)로 입력·합산하며, 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계입니다."],
-    ["맨몸·어시스트", "맨몸 부하는 체중 × 종목별 체중 비율입니다(푸시업 0.64·풀업/딥스 0.95·스쿼트/런지 0.88·행잉 레그 레이즈 0.32 등, Ebben et al. 2011 실측과 de Leva 1996 분절 질량 기준). 설정 탭에서 체중을 입력하지 않으면 맨몸 볼륨은 제외됩니다. 어시스트 종목은 (체중 × 비율 − 보조 무게) × 횟수로, 보조 무게만큼 빠집니다."],
-    ["3대 운동 예측(1RM)", "최근 90일 완료 세트(없으면 전체 기록)의 최고 추정 1RM을 계산합니다. 2~10회는 Epley(1985)·Brzycki(1993)·Mayhew(1992)·Wathen(1994) 4식 평균, 11~20회는 Mayhew·Wathen 2식 평균을 씁니다(LeSuer et al. 1997·Reynolds et al. 2006). 직접 바벨 기록을 최우선으로 쓰며, 없을 때 유사 종목으로 환산합니다: 덤벨(양손 합계) ÷ 0.85(Saeterbakken et al. 2011), 인클라인 ÷ 0.83(Rodríguez-Ridao et al. 2020), 클로즈그립 ÷ 0.90(Wagner et al. 1992), 스미스 벤치 ÷ 0.97·스미스 스쿼트 × 0.92(Cotterman et al. 2005), 프론트 스쿼트 ÷ 0.80(Gullett et al. 2009), 레그 프레스는 반복-강도 보정(×0.68, Nuzzo et al. 2024) 후 (LP−16.1)÷1.66(Wong et al. 2010), 트랩바 ÷ 1.08(Swinton et al. 2011), RDL ÷ 0.75, 스쿼트·데드리프트 한쪽 기록이 전혀 없으면 1.15 비율로 교차 추정합니다(Ebben et al. 2008)."],
-    ["루틴 주간 볼륨·반복주기", "루틴의 주 운동일(7 − 휴식일) ÷ 사이클 길이로 주당 사이클 수를 구해 총 세트와 큰 부위 8종(가슴·등·어깨·팔·하체·복근·전완·종아리)별 주간 유효세트·비중(%)·주간 반복 횟수·평균 간격(일)을 계산합니다."],
-    ["부위별 피로도", "완료 세트마다 자극 비율 × 강도계수(실패지점 1.25배, 그 외 1.0) × 횟수계수(10회 기준 0.7~1.3)를 유효세트로 환산해 세부 부위 44종에 나눠 쌓고, 잔여 유효세트 8개를 피로도 100%로 표시합니다."],
-    ["부위별 회복 속도", "잔여 피로는 exp(−경과일 ÷ τ)로 줄고, τ = (2.8 − 1.8 × 지근 비율) × 손상 민감도 보정입니다. 지근이 많은 가자미근(81%)은 반감기 약 0.8일, 속근이 많은 삼두근 외측두(지근 33%)는 약 1.8일로, 부위 목록에서 지근 비율과 반감기를 확인할 수 있습니다. 근거는 Johnson et al. 1973의 근육별 지근 분포, Schiaffino & Reggiani 2011의 섬유형 생리학, Chen et al. 2011의 부위별 손상 비교를 결합한 추정 모델입니다."],
-    ["날짜별 주요 부위", "그날 기록한 세트의 자극 비율을 큰 부위(가슴·등·어깨·팔·하체·복근·전완·종아리)로 합산해 비중 높은 순 상위 3개를 표시합니다."],
-    ["연속 운동주", "월요일부터 일요일까지 한 주에 완료 세트가 1개라도 있으면 운동한 주로 셉니다. 이번 주 기록이 아직 없으면 지난주까지의 연속을 유지합니다."],
-    ["참고 문서", "Johnson MA et al. (1973) Data on the distribution of fibre types in thirty-six human muscles. J Neurol Sci 18(1):111–129. DOI 10.1016/0022-510X(73)90023-3 · Schiaffino S, Reggiani C (2011) Fiber types in mammalian skeletal muscles. Physiol Rev 91(4):1447–1531 · Chen TC et al. (2011) Comparison in eccentric exercise-induced muscle damage among four limb muscles. Eur J Appl Physiol 111(2):211–223 · Jamurtas AZ et al. (2005) Comparison between leg and arm eccentric exercises of the same relative intensity on indices of muscle damage. Eur J Appl Physiol 95:179–185 · Ebben WP et al. (2011) 푸시업 지면반력 실측, J Strength Cond Res · de Leva P (1996) Adjustments to Zatsiorsky-Seluyanov's segment inertia parameters. J Biomech 29(9):1223–1230 · Schoenfeld BJ et al. (2021) IUSCA 근비대 포지션 스탠드 · LeSuer DA et al. (1997) The accuracy of prediction equations for estimating 1-RM performance in the bench press, squat, and deadlift. J Strength Cond Res 11(4):211–213 · Reynolds JM et al. (2006) Prediction of one repetition maximum strength from multiple repetition maximum testing. J Strength Cond Res 20(3):584–592 · Nuzzo JL et al. (2024) Number of repetitions to failure across relative loads. Sports Med 54:303–321 · Saeterbakken AH et al. (2011) A comparison of muscle activity and 1-RM strength of three chest-press exercises. J Sports Sci 29(5):533–538 · Rodríguez-Ridao D et al. (2020) Effect of five bench inclinations on the EMG activity. IJERPH 17(19):7339 · Cotterman ML et al. (2005) Comparison of muscle force production using the Smith machine and free weights for bench press and squat. J Strength Cond Res 19(1):169–173 · Gullett JC et al. (2009) A biomechanical comparison of back and front squats. J Strength Cond Res 23(1):284–292 · Swinton PA et al. (2011) A biomechanical analysis of straight and hexagonal barbell deadlifts. J Strength Cond Res 25(7):2000–2009 · Ebben WP et al. (2008) / Wong DP et al. (2010) 하체·3대 운동 1RM 상관·회귀 추정, J Strength Cond Res. 부위별 회복 반감기를 직접 측정한 표는 문헌에 없어, 지근 분포와 손상 비교를 결합한 추정 모델입니다."],
-    ["기록 규칙", "기록은 오늘 날짜만 저장되고, 횟수가 0이거나 비어 있는 세트는 기록하지 않습니다. 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외됩니다."],
+    ["운동 볼륨", "완료한 세트만 부하(kg) × 횟수를 합산한다. 덤벨 종목은 양손 합계 무게(kg)로 입력·합산하며, 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계다."],
+    ["맨몸·어시스트", "맨몸 부하는 체중 × 종목별 체중 비율이다(푸시업 0.64·풀업/딥스 0.95·스쿼트/런지 0.88·행잉 레그 레이즈 0.32 등, Ebben et al. 2011 실측과 de Leva 1996 분절 질량 기준). 설정 탭에서 체중을 입력하지 않으면 맨몸 볼륨은 제외된다. 어시스트 종목은 (체중 × 비율 − 보조 무게) × 횟수로, 보조 무게만큼 빠진다."],
+    ["3대 운동 예측(1RM)", "최근 90일 완료 세트(없으면 전체 기록)로 추정 1RM을 계산한다. 2~10회는 Epley(1985)·Brzycki(1993)·Mayhew(1992)·Wathen(1994) 4식 평균, 11~20회는 Mayhew·Wathen 2식 평균을 쓴다(LeSuer et al. 1997·Reynolds et al. 2006). 직접 바벨 기록이 있으면 그 값을 최우선으로 쓰고, 없을 때 같은 기능 근육군을 쓰는 기록 종목들을 코사인 유사도 제곱(tier 가중 × sim²)으로 가중 평균한다. 비중이 적은 보조·고립 종목은 반영 강도가 크게 줄고 무관 종목은 제외된다. 주요 환산 비율은 덤벨(양손 합계) ÷ 0.85(Saeterbakken et al. 2011), 인클라인 ÷ 0.83(Rodríguez-Ridao et al. 2020), 클로즈그립 ÷ 0.90(Wagner et al. 1992), 스미스 벤치 ÷ 0.97·스미스 스쿼트 × 0.92(Cotterman et al. 2005), 프론트 스쿼트 ÷ 0.80(Gullett et al. 2009), 레그 프레스는 반복-강도 보정(×0.68, Nuzzo et al. 2024) 후 (LP−16.1)÷1.66(Wong et al. 2010), 트랩바 ÷ 1.08(Swinton et al. 2011), RDL ÷ 0.75, 스쿼트↔데드리프트 교차 추정은 1.15 비율을 쓴다(Ebben et al. 2008)."],
+    ["루틴 주간 볼륨·반복주기", "루틴의 주 운동일(7 − 휴식일) ÷ 사이클 길이로 주당 사이클 수를 구해 총 세트와 큰 부위 8종(가슴·등·어깨·팔·하체·복근·전완·종아리)별 주간 유효세트·비중(%)·주간 반복 횟수·평균 간격(일)을 계산한다. 세트/볼륨 토글로 볼륨 기준(설정 무게 × 목표 횟수, 맨몸·어시스트는 체중 반영) 비중으로도 전환해 볼 수 있다."],
+    ["부위별 피로도", "완료 세트마다 자극 비율 × 강도계수(실패지점 1.25배, 그 외 1.0) × 횟수계수(10회 기준 0.7~1.3)를 유효세트로 환산해 세부 부위 44종에 나눠 쌓고, 잔여 유효세트 8개를 피로도 100%로 표시한다."],
+    ["부위별 회복 속도", "잔여 피로는 exp(−경과일 ÷ τ)로 줄고, τ = (2.8 − 1.8 × 지근 비율) × 손상 민감도 보정이다. 지근이 많은 가자미근(81%)은 반감기 약 0.8일, 속근이 많은 삼두근 외측두(지근 33%)는 약 1.8일로, 부위 목록에서 지근 비율과 반감기를 확인할 수 있다. 근거는 Johnson et al. 1973의 근육별 지근 분포, Schiaffino & Reggiani 2011의 섬유형 생리학, Chen et al. 2011의 부위별 손상 비교를 결합한 추정 모델이다."],
+    ["날짜별 주요 부위", "그날 기록한 세트의 자극 비율을 큰 부위(가슴·등·어깨·팔·하체·복근·전완·종아리)로 합산해 비중 높은 순 상위 3개를 표시한다."],
+    ["연속 운동주", "월요일부터 일요일까지 한 주에 완료 세트가 1개라도 있으면 운동한 주로 센다. 이번 주 기록이 아직 없으면 지난주까지의 연속을 유지한다."],
+    ["참고 문서", "Johnson MA et al. (1973) Data on the distribution of fibre types in thirty-six human muscles. J Neurol Sci 18(1):111–129. DOI 10.1016/0022-510X(73)90023-3 · Schiaffino S, Reggiani C (2011) Fiber types in mammalian skeletal muscles. Physiol Rev 91(4):1447–1531 · Chen TC et al. (2011) Comparison in eccentric exercise-induced muscle damage among four limb muscles. Eur J Appl Physiol 111(2):211–223 · Jamurtas AZ et al. (2005) Comparison between leg and arm eccentric exercises of the same relative intensity on indices of muscle damage. Eur J Appl Physiol 95:179–185 · Ebben WP et al. (2011) 푸시업 지면반력 실측, J Strength Cond Res · de Leva P (1996) Adjustments to Zatsiorsky-Seluyanov's segment inertia parameters. J Biomech 29(9):1223–1230 · Schoenfeld BJ et al. (2021) IUSCA 근비대 포지션 스탠드 · LeSuer DA et al. (1997) The accuracy of prediction equations for estimating 1-RM performance in the bench press, squat, and deadlift. J Strength Cond Res 11(4):211–213 · Reynolds JM et al. (2006) Prediction of one repetition maximum strength from multiple repetition maximum testing. J Strength Cond Res 20(3):584–592 · Nuzzo JL et al. (2024) Number of repetitions to failure across relative loads. Sports Med 54:303–321 · Saeterbakken AH et al. (2011) A comparison of muscle activity and 1-RM strength of three chest-press exercises. J Sports Sci 29(5):533–538 · Rodríguez-Ridao D et al. (2020) Effect of five bench inclinations on the EMG activity. IJERPH 17(19):7339 · Cotterman ML et al. (2005) Comparison of muscle force production using the Smith machine and free weights for bench press and squat. J Strength Cond Res 19(1):169–173 · Gullett JC et al. (2009) A biomechanical comparison of back and front squats. J Strength Cond Res 23(1):284–292 · Swinton PA et al. (2011) A biomechanical analysis of straight and hexagonal barbell deadlifts. J Strength Cond Res 25(7):2000–2009 · Ebben WP et al. (2008) / Wong DP et al. (2010) 하체·3대 운동 1RM 상관·회귀 추정, J Strength Cond Res. 부위별 회복 반감기를 직접 측정한 표는 문헌에 없어, 지근 분포와 손상 비교를 결합한 추정 모델이다."],
+    ["기록 규칙", "기록은 오늘 날짜만 저장되고, 횟수가 0이거나 비어 있는 세트는 기록하지 않는다. 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외된다."],
   ];
   return `<div class="card stack workout-calc-summary">
     <h3 class="card-title">계산 방법 총정리</h3>
-    <p class="card-desc">볼륨·3대 운동 예측·피로도·회복·연속 운동주가 어떻게 계산되는지 한곳에 정리했습니다. 모두 추정값이며 의학적 진단이 아닙니다.</p>
+    <p class="card-desc">볼륨·3대 운동 예측·피로도·회복·연속 운동주가 어떻게 계산되는지 한곳에 정리했다. 모두 추정값이며 의학적 진단이 아니다.</p>
     <div class="workout-history-body">
       ${rows.map(([name, desc]) => `<div class="workout-history-ex">
         <span class="workout-history-name">${esc(name)}</span>
@@ -1971,6 +2319,8 @@ function workoutCalcSummaryHtml() {
 function historyTabHtml() {
   const rows = [...(historyLogs || [])].filter((l) => l.date <= todayIso() && isWorkoutSetRecorded(l));
   if (!rows.length) return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>` + workoutCalcSummaryHtml();
+  const bw = Number(plan?.bodyWeightKg);
+  const hasBw = Number.isFinite(bw) && bw > 0;
   const byDate = new Map();
   for (const l of rows) {
     if (!byDate.has(l.date)) byDate.set(l.date, new Map());
@@ -1993,23 +2343,47 @@ function historyTabHtml() {
   return toolbar + dates.map((date) => {
     const exs = [...byDate.get(date).values()];
     const dayRows = exs.flatMap(({ sets }) => sets);
-    const doneSets = dayRows.filter((l) => l.done).length;
+    const doneRows = dayRows.filter((l) => l.done);
+    const doneSets = doneRows.length;
+    const dayVol = doneRows.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
+    const dayMissingBw = !hasBw && doneRows.some((l) => bodyweightLoadFactor(l.exercise) != null);
+    const dayVolText = dayVol > 0 || !dayMissingBw
+      ? `총 볼륨 ${Math.round(dayVol).toLocaleString("ko-KR")}kg`
+      : "총 볼륨 - (체중 미입력)";
     const open = historyOpenDates.has(date);
     const bodyId = `workout-history-${date}`;
     return `<div class="card stack workout-history-day" data-workout-history-day="${esc(date)}">
       <div class="workout-ex-head"><div class="workout-ex-main">
         <h3 class="card-title">${esc(fmtDate(date))}</h3>
         <p class="card-desc">주요 부위 ${esc(workoutHistoryPartSummary(dayRows, plan, targetMuscles))}</p>
-        <p class="card-desc">완료 ${doneSets}세트 · 종목 ${exs.length}개</p>
+        <p class="card-desc">완료 ${doneSets}세트 · 종목 ${exs.length}개 · ${esc(dayVolText)}</p>
       </div>
       <button type="button" class="btn workout-history-toggle" data-workout-history-toggle="${esc(date)}"
         aria-expanded="${open}" aria-controls="${bodyId}">${open ? "접기" : "펼치기"}</button></div>
       <div class="workout-history-body" id="${bodyId}" ${open ? "" : "hidden"}>
-        ${exs.map(({ name, sets }) => `<div class="workout-history-ex">
-          <span class="workout-history-name">${esc(name)}</span>
-          <span class="workout-history-sets">${[...sets].sort((a, b) => a.set_no - b.set_no).map((l) =>
-            `${l.set_no}세트 ${workoutSetLoadLabel(l)}×${l.reps ?? "-"}${l.to_failure ? "·실패지점" : ""}${l.done ? "·완료" : ""}`).join(" / ")}</span>
-        </div>`).join("")}
+        ${exs.map(({ name, sets }) => {
+          const sorted = [...sets].sort((a, b) => a.set_no - b.set_no);
+          const doneEx = sorted.filter((l) => l.done);
+          const exVol = doneEx.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
+          const isBwEx = bodyweightLoadFactor(name) != null;
+          const volText = isBwEx && !hasBw
+            ? "볼륨 - (체중 미입력)"
+            : `볼륨 ${Math.round(exVol).toLocaleString("ko-KR")}kg`;
+          return `<div class="workout-history-item">
+            <div class="workout-history-item-head">
+              <span class="workout-history-item-name">${esc(name)}</span>
+              <span class="workout-history-vol">${esc(volText)}</span>
+            </div>
+            <div class="workout-history-set-list">
+              ${sorted.map((l) => `<span class="workout-history-set-chip${l.done ? " done" : ""}${l.to_failure ? " failure" : ""}">
+                <span class="workout-history-set-no">${l.set_no}세트</span>
+                <span class="workout-history-set-val">${esc(workoutSetLoadLabel(l))} × ${l.reps ?? "-"}회</span>
+                ${l.to_failure ? `<span class="workout-history-badge failure">실패</span>` : ""}
+                <span class="workout-history-badge${l.done ? " done" : ""}">${l.done ? "✓" : "미완료"}</span>
+              </span>`).join("")}
+            </div>
+          </div>`;
+        }).join("")}
       </div>
     </div>`;
   }).join("") + workoutCalcSummaryHtml();
@@ -2485,6 +2859,37 @@ function bind(el, monday) {
       });
       if (targets) editingDraft = { ...editingDraft, targets };
     }
+    const weightInputs = el.querySelectorAll("[data-routine-weight]");
+    if (weightInputs.length) {
+      let weights = null;
+      weightInputs.forEach((input) => {
+        const dayNo = Number(input.dataset.day) || editingDay;
+        const key = input.dataset.exerciseKey;
+        const setIdx = (Number(input.dataset.set) || 1) - 1;
+        if (setIdx < 0 || setIdx >= 10) return;
+        const raw = input.value.trim();
+        let nextVal = null;
+        if (raw !== "") {
+          const num = Number(raw);
+          if (!Number.isFinite(num) || num < 0 || num > 1000) return;
+          nextVal = Math.round(num * 100) / 100;
+        }
+        const curArr = weights?.[dayNo]?.[key] ?? editingDraft.weights?.[dayNo]?.[key] ?? [];
+        const curVal = curArr[setIdx] ?? null;
+        if (nextVal === curVal) return;
+        if (!weights) weights = { ...(editingDraft.weights || {}) };
+        const dayMap = { ...(weights[dayNo] || {}) };
+        const arr = [...(dayMap[key] || [])];
+        while (arr.length <= setIdx) arr.push(null);
+        arr[setIdx] = nextVal;
+        while (arr.length && arr[arr.length - 1] == null) arr.pop();
+        if (arr.length) dayMap[key] = arr;
+        else delete dayMap[key];
+        if (Object.keys(dayMap).length) weights[dayNo] = dayMap;
+        else delete weights[dayNo];
+      });
+      if (weights) editingDraft = { ...editingDraft, weights };
+    }
   };
   const commitCurrentEdit = async ({ nextTarget = null } = {}) => {
     const saved = normalizeWorkoutPlan(plan).routines.find((r) => r.id === editingRoutineId);
@@ -2560,7 +2965,7 @@ function bind(el, monday) {
     })));
   el.querySelectorAll("[data-workout-routine-add-default]").forEach((btn) =>
     btn.addEventListener("click", () => addRoutine({
-      fields: { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {}, targets: {} },
+      fields: { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {}, targets: {}, weights: {} },
       defaultName: "푸시풀하체",
       message: (name) => `“${name}” 기본 루틴을 추가했습니다.`,
     })));
@@ -2603,6 +3008,7 @@ function bind(el, monday) {
       editingDay = Number(btn.dataset.routineEditDay) || 1;
       draw(el, monday);
     }));
+  bindRoutineStats(el);
   el.querySelectorAll("[data-workout-routine-use]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const n = normalizeWorkoutPlan(plan);
@@ -2641,6 +3047,18 @@ function bind(el, monday) {
     editingDraft = { ...editingDraft, name: e.target.value.slice(0, 40) };
     syncRoutineEditButton();
   });
+  const updateRoutineCardSummary = (card, dayNo, key) => {
+    if (!card || !editingDraft) return;
+    const targetText = card.querySelector(".workout-ex-target");
+    const ex = exercisesOfPlan(workoutDaysOf(editingDraft)[dayNo - 1] || WORKOUT_DAYS[dayNo - 1], editingDraft)
+      .find((x) => (x.key || x.name) === key);
+    if (!targetText || !ex) return;
+    const trimmed = String(ex.target ?? "").trim();
+    const assisted = isAssistedExercise(ex.name);
+    const bodyweight = !assisted && isBodyweightExercise(ex.name);
+    const weightSummary = !bodyweight ? formatRoutineWeightSummary(ex.weights, assisted) : "";
+    targetText.textContent = `${ex.sets}세트${trimmed ? ` × ${trimmed}회` : " · 목표 횟수 없음"}${weightSummary ? ` · ${weightSummary}` : ""}`;
+  };
   // 루틴 목표 횟수: 수정완료 시까지 임시 상태로 보관하며, 비워도 그대로 저장된다.
   el.querySelectorAll("[data-routine-target]").forEach((input) =>
     input.addEventListener("input", () => {
@@ -2651,14 +3069,43 @@ function bind(el, monday) {
       const targets = { ...(editingDraft.targets || {}) };
       targets[dayNo] = { ...(targets[dayNo] || {}), [key]: value };
       editingDraft = { ...editingDraft, targets };
-      const targetText = input.closest(".workout-ex-card")?.querySelector(".workout-ex-target");
-      const ex = exercisesOfPlan(workoutDaysOf(editingDraft)[dayNo - 1] || WORKOUT_DAYS[dayNo - 1], editingDraft)
-        .find((x) => (x.key || x.name) === key);
-      if (targetText && ex) {
-        const trimmed = value.trim();
-        targetText.textContent = `${ex.sets}세트${trimmed ? ` × ${trimmed}회` : " · 목표 횟수 없음"}`;
-      }
+      const card = input.closest(".workout-ex-card");
+      card?.querySelectorAll("[data-routine-target]").forEach((other) => {
+        if (other !== input && other.dataset.exerciseKey === key) other.value = value;
+      });
+      updateRoutineCardSummary(card, dayNo, key);
       syncRoutineEditButton();
+      patchRoutineStatsUi(el);
+    }));
+  // 루틴 목표 무게: 세트별 임시 상태로 보관하고 수정완료 시 저장한다.
+  el.querySelectorAll("[data-routine-weight]").forEach((input) =>
+    input.addEventListener("input", () => {
+      if (!editingDraft) return;
+      const dayNo = Number(input.dataset.day) || editingDay;
+      const key = input.dataset.exerciseKey;
+      const setIdx = (Number(input.dataset.set) || 1) - 1;
+      if (setIdx < 0 || setIdx >= 10) return;
+      const raw = input.value.trim();
+      let nextVal = null;
+      if (raw !== "") {
+        const num = Number(raw);
+        if (!Number.isFinite(num) || num < 0 || num > 1000) return;
+        nextVal = Math.round(num * 100) / 100;
+      }
+      const weights = { ...(editingDraft.weights || {}) };
+      const dayMap = { ...(weights[dayNo] || {}) };
+      const arr = [...(dayMap[key] || [])];
+      while (arr.length <= setIdx) arr.push(null);
+      arr[setIdx] = nextVal;
+      while (arr.length && arr[arr.length - 1] == null) arr.pop();
+      if (arr.length) dayMap[key] = arr;
+      else delete dayMap[key];
+      if (Object.keys(dayMap).length) weights[dayNo] = dayMap;
+      else delete weights[dayNo];
+      editingDraft = { ...editingDraft, weights };
+      updateRoutineCardSummary(input.closest(".workout-ex-card"), dayNo, key);
+      syncRoutineEditButton();
+      patchRoutineStatsUi(el);
     }));
   // 신체도 호버/탭: 해당 근육을 다른 색으로 칠하고, 마우스(터치) 위치 옆에 작은 카드로 부위명을 띄운다.
   // 아래쪽에 글자로 표시하지 않는다.
@@ -2805,6 +3252,22 @@ function bind(el, monday) {
           : "휴식일은 그대로 두고 운동을 하루 당겼습니다.");
     }));
 
+  const trimWeightKey = (weightsIn, dayNo, exKey, maxLen) => {
+    const weights = { ...(weightsIn || {}) };
+    if (!weights[dayNo]?.[exKey]) return weights;
+    const dayMap = { ...weights[dayNo] };
+    if (maxLen <= 0) {
+      delete dayMap[exKey];
+    } else {
+      const arr = [...dayMap[exKey]].slice(0, maxLen);
+      while (arr.length && arr[arr.length - 1] == null) arr.pop();
+      if (arr.length) dayMap[exKey] = arr;
+      else delete dayMap[exKey];
+    }
+    if (Object.keys(dayMap).length) weights[dayNo] = dayMap;
+    else delete weights[dayNo];
+    return weights;
+  };
   // 종목별 세트 수 줄이기/늘리기 (1세트에서 줄이면 종목 삭제)
   el.querySelectorAll("[data-workout-set-delta]").forEach((btn) =>
     btn.addEventListener("click", async () => {
@@ -2823,17 +3286,21 @@ function bind(el, monday) {
       }
       if (ctx.isDraftEdit) flushDraftInputs();
       const base = ctx.isDraftEdit ? editingDraft : target;
+      const exKey = current.key || name;
+      const weightsPatch = delta < 0
+        ? { weights: trimWeightKey(base.weights, day.day, exKey, nextSets) }
+        : {};
       if (current.custom) {
         const extra = { ...(base.extra || {}) };
         extra[day.day] = (extra[day.day] || [])
           .map((e) => e.name === name ? { ...e, sets: nextSets } : e)
           .filter((e) => e.sets > 0);
-        applyRoutinePatch(ctx, { extra },
+        applyRoutinePatch(ctx, { extra, ...weightsPatch },
           nextSets === 0 ? `“${name}” 종목을 삭제했습니다.` : `“${name}”을 ${nextSets}세트로 바꿨습니다.`);
       } else {
         const sets = { ...(base.sets || {}) };
-        sets[day.day] = { ...(sets[day.day] || {}), [current.key || name]: nextSets };
-        applyRoutinePatch(ctx, { sets },
+        sets[day.day] = { ...(sets[day.day] || {}), [exKey]: nextSets };
+        applyRoutinePatch(ctx, { sets, ...weightsPatch },
           nextSets === 0 ? `“${name}” 종목을 삭제했습니다.` : `“${name}”을 ${nextSets}세트로 바꿨습니다.`);
       }
     }));
@@ -3011,7 +3478,8 @@ function bind(el, monday) {
           const targets = { ...(base.targets || {}) };
           targets[day.day] = { ...(targets[day.day] || {}) };
           delete targets[day.day][key];
-          await applyRoutinePatch(ctx, { replace, targets },
+          const weights = trimWeightKey(base.weights, day.day, key, 0);
+          await applyRoutinePatch(ctx, { replace, targets, weights },
             `“${current.replacedFrom}”(으)로 되돌렸습니다.`, { skipHistory: true });
           return;
         }
@@ -3032,18 +3500,21 @@ function bind(el, monday) {
           const base = ctx.isDraftEdit ? editingDraft : target;
           const targets = { ...(base.targets || {}) };
           targets[day.day] = { ...(targets[day.day] || {}), [key]: goal };
+          const weightsPatch = name !== current.name
+            ? { weights: trimWeightKey(base.weights, day.day, key, 0) }
+            : {};
           if (current.custom) {
             const extra = { ...(base.extra || {}) };
             extra[day.day] = (extra[day.day] || []).map((e) =>
               e.name === key ? { ...e, name, target: goal, id, muscles } : e);
-            await applyRoutinePatch(ctx, { extra, targets },
+            await applyRoutinePatch(ctx, { extra, targets, ...weightsPatch },
               `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`, { skipHistory: true });
           } else {
             const replace = { ...(base.replace || {}) };
             replace[day.day] = { ...(replace[day.day] || {}) };
             if (name === key) delete replace[day.day][key];
             else replace[day.day][key] = { name, target: goal, id, muscles };
-            await applyRoutinePatch(ctx, { replace, targets },
+            await applyRoutinePatch(ctx, { replace, targets, ...weightsPatch },
               `“${current.name}”을(를) “${name}”(으)로 교체했습니다.`, { skipHistory: true });
           }
         },
@@ -3066,7 +3537,8 @@ function bind(el, monday) {
       const targets = { ...(base.targets || {}) };
       targets[day.day] = { ...(targets[day.day] || {}) };
       delete targets[day.day][name];
-      applyRoutinePatch(ctx, { extra, targets }, `“${name}” 종목을 삭제했습니다.`);
+      const weights = trimWeightKey(base.weights, day.day, name, 0);
+      applyRoutinePatch(ctx, { extra, targets, weights }, `“${name}” 종목을 삭제했습니다.`);
     }));
 
   el.querySelectorAll(".workout-set:not(.workout-set-routine)").forEach((row) => {
