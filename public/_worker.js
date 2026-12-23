@@ -454,16 +454,21 @@ const AUTH_ATTEMPTS_DDL = `CREATE TABLE IF NOT EXISTS auth_attempts (
   updated_at INTEGER NOT NULL
 )`;
 
-const authAttemptsReadyByDb = new WeakMap();
-function ensureAuthAttempts(db) {
+// Cloudflare Workers의 handle_cross_request_promise_resolution 호환:
+// 진행 중인 Promise를 모듈 전역 WeakMap/변수에 캐시하면 생성 요청이 끝난 뒤
+// 다른 요청이 await할 때 영구 오류("created by a request that has since ended")가 발생한다.
+// 완료된 사실(WeakSet)만 기록하고, 실행 중 Promise는 항상 현재 요청 내부에서만 생성한다.
+async function ensureOnce(doneSet, db, fn) {
   const cacheKey = db.__historyKey || db;
-  let ready = authAttemptsReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = db.prepare(AUTH_ATTEMPTS_DDL).run()
-      .catch((e) => { authAttemptsReadyByDb.delete(cacheKey); throw e; });
-    authAttemptsReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  if (doneSet.has(cacheKey)) return;
+  await fn();
+  doneSet.add(cacheKey);
+}
+const isDuplicateColErr = (e) => /duplicate column/i.test(String(e?.message || e));
+
+const authAttemptsReadyByDb = new WeakSet();
+function ensureAuthAttempts(db) {
+  return ensureOnce(authAttemptsReadyByDb, db, () => db.prepare(AUTH_ATTEMPTS_DDL).run());
 }
 
 function clientIp(request) {
@@ -959,18 +964,12 @@ const HISTORY_BYTES_EXPR =
   " + length(CAST(COALESCE(summary, '') AS BLOB))" +
   " + length(CAST(COALESCE(title, '') AS BLOB))";
 
-const historyReadyByDb = new WeakMap();
+const historyReadyByDb = new WeakSet();
 function ensureHistory(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = historyReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = (async () => {
-      await db.prepare(HISTORY_DDL).run();
-      await db.prepare(HISTORY_IDX_DDL).run();
-    })().catch((e) => { historyReadyByDb.delete(cacheKey); throw e; });
-    historyReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  return ensureOnce(historyReadyByDb, db, async () => {
+    await db.prepare(HISTORY_DDL).run();
+    await db.prepare(HISTORY_IDX_DDL).run();
+  });
 }
 
 const NOTE_KIND_LABELS = {
@@ -1150,16 +1149,9 @@ const IDEMPOTENCY_DDL = `CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at TEXT NOT NULL,
   PRIMARY KEY (user_id, key)
 )`;
-const idempotencyReadyByDb = new WeakMap();
+const idempotencyReadyByDb = new WeakSet();
 function ensureIdempotency(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = idempotencyReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = db.prepare(IDEMPOTENCY_DDL).run()
-      .catch((e) => { idempotencyReadyByDb.delete(cacheKey); throw e; });
-    idempotencyReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  return ensureOnce(idempotencyReadyByDb, db, () => db.prepare(IDEMPOTENCY_DDL).run());
 }
 function idempotencyKeyOf(request, b) {
   const raw = request.headers.get("idempotency-key")
@@ -1199,49 +1191,47 @@ async function fetchRowById(db, table, id) {
 // 클라이언트가 expected_version을 보내면 일치할 때만 수정된다 (불일치 409).
 // expected_version을 보내지 않는 스킬·자동화 쓰기는 기존처럼 허용하되 version은 올린다.
 const VERSIONED_TABLES = ["notes", "expenses", "events", "assets", "holdings"];
-const versionReadyByDb = new WeakMap();
+const versionReadyByDb = new WeakSet();
 function ensureVersionColumns(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = versionReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = (async () => {
-      for (const t of VERSIONED_TABLES) {
-        const cols = (await db.prepare(`PRAGMA table_info(${t})`).all()).results;
-        if (cols.length && !cols.some((c) => c.name === "version")) {
+  return ensureOnce(versionReadyByDb, db, async () => {
+    for (const t of VERSIONED_TABLES) {
+      const cols = (await db.prepare(`PRAGMA table_info(${t})`).all()).results;
+      if (cols.length && !cols.some((c) => c.name === "version")) {
+        try {
           await db.prepare(`ALTER TABLE ${t} ADD COLUMN version INTEGER NOT NULL DEFAULT 1`).run();
-        }
+        } catch (e) { if (!isDuplicateColErr(e)) throw e; }
       }
-    })().catch((e) => { versionReadyByDb.delete(cacheKey); throw e; });
-    versionReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+    }
+  });
 }
 // 노트 수동 고정: notes.pinned_at (NULL=고정 아님). 열을 새로 만들 때만
 // 기존 자동 고정 문서(일일 업무 일지)를 고정 상태로 승계한다. 이후 해제는
 // 수동 상태가 정본이라 다시 자동으로 고정하지 않는다.
-const notePinReadyByDb = new WeakMap();
+const notePinReadyByDb = new WeakSet();
 function ensureNotePins(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = notePinReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = (async () => {
-      const cols = (await db.prepare("PRAGMA table_info(notes)").all()).results;
-      if (!cols.length) return;
-      if (!cols.some((c) => c.name === "pinned_at")) {
+  return ensureOnce(notePinReadyByDb, db, async () => {
+    const cols = (await db.prepare("PRAGMA table_info(notes)").all()).results;
+    if (!cols.length) return;
+    if (!cols.some((c) => c.name === "pinned_at")) {
+      let added = true;
+      try {
         await db.prepare("ALTER TABLE notes ADD COLUMN pinned_at TEXT").run();
+      } catch (e) {
+        if (isDuplicateColErr(e)) added = false;
+        else throw e;
+      }
+      if (added) {
         await db.prepare(
           `UPDATE notes SET pinned_at = datetime('now')
            WHERE user_id = ? AND kind = 'worklog'
              AND replace(title, ' ', '') = '일일업무일지'`
         ).bind(USER_ID).run();
       }
-      await db.prepare(
-        "CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at)"
-      ).run();
-    })().catch((e) => { notePinReadyByDb.delete(cacheKey); throw e; });
-    notePinReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+    }
+    await db.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at)"
+    ).run();
+  });
 }
 function versionConflict(before, b) {
   if (!before || b == null || !("expected_version" in b) || b.expected_version == null) return null;
@@ -2093,7 +2083,6 @@ async function getWeather(env, db) {
 const NEWS_FRESH_MS = 30 * 60 * 1000;
 const NEWS_STALE_MS = 6 * 60 * 60 * 1000;
 const newsCache = new Map(); // tab -> { at, data } (isolate 메모리)
-const newsInflight = new Map(); // tab -> Promise (중복 갱신 방지)
 const NEWS_LIMIT = 7;
 const NEWS_ITEMS_PER_SOURCE = 12;
 
@@ -2468,18 +2457,12 @@ async function writeNewsEdgeCache(origin, tab, entry) {
   } catch { /* 캐시 실패는 응답을 막지 않음 */ }
 }
 
-function refreshNews(tab, origin, db = null) {
-  if (!newsInflight.has(tab)) {
-    const job = (async () => {
-      const data = await fetchNewsTab(tab, db);
-      const entry = { at: Date.now(), data };
-      newsCache.set(tab, entry);
-      await writeNewsEdgeCache(origin, tab, entry);
-      return entry;
-    })().finally(() => newsInflight.delete(tab));
-    newsInflight.set(tab, job);
-  }
-  return newsInflight.get(tab);
+async function refreshNews(tab, origin, db = null) {
+  const data = await fetchNewsTab(tab, db);
+  const entry = { at: Date.now(), data };
+  newsCache.set(tab, entry);
+  await writeNewsEdgeCache(origin, tab, entry);
+  return entry;
 }
 
 // API 실패 원인 기록 (D1 api_errors, 30일 보관). Pages 로그를 API로 볼 수 없어
@@ -3166,16 +3149,9 @@ const SHORTCUT_TOKEN_DDL = `CREATE TABLE IF NOT EXISTS shortcut_tokens (
   last_used_at TEXT
 )`;
 
-const shortcutTokenReadyByDb = new WeakMap();
+const shortcutTokenReadyByDb = new WeakSet();
 function ensureShortcutTokens(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = shortcutTokenReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = db.prepare(SHORTCUT_TOKEN_DDL).run()
-      .catch((e) => { shortcutTokenReadyByDb.delete(cacheKey); throw e; });
-    shortcutTokenReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  return ensureOnce(shortcutTokenReadyByDb, db, () => db.prepare(SHORTCUT_TOKEN_DDL).run());
 }
 
 async function sha256Hex(text) {
@@ -3985,12 +3961,9 @@ const expenseFieldEq = (field, a, b) => {
     : numeric ? Number(v) : String(v).trim();
   return norm(a) === norm(b);
 };
-const expenseSourceReadyByDb = new WeakMap();
+const expenseSourceReadyByDb = new WeakSet();
 function ensureExpenseSource(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = expenseSourceReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = (async () => {
+  return ensureOnce(expenseSourceReadyByDb, db, async () => {
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN source TEXT").run(); }
       catch { /* 이미 있음 */ }
       try { await db.prepare("ALTER TABLE expenses ADD COLUMN name_locked INTEGER NOT NULL DEFAULT 0").run(); }
@@ -4129,10 +4102,7 @@ function ensureExpenseSource(db) {
           ).bind(USER_ID).run();
         }
       } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
-    })().catch((e) => { expenseSourceReadyByDb.delete(cacheKey); throw e; });
-    expenseSourceReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  });
 }
 
 // 진단 요약 문자열 (원문·값·이름 없음). 성공·실패 기록이 같은 형식을 쓴다.
@@ -4439,21 +4409,15 @@ const BENEFIT_LEDGER_DDL = `CREATE TABLE IF NOT EXISTS shortcut_benefit_lines (
   created_at TEXT NOT NULL,
   PRIMARY KEY (user_id, line_hash)
 )`;
-const benefitLedgerReadyByDb = new WeakMap();
+const benefitLedgerReadyByDb = new WeakSet();
 function ensureBenefitLedger(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = benefitLedgerReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = (async () => {
-      await db.prepare(BENEFIT_LEDGER_DDL).run();
-      // 기존 운영 테이블에는 component 열이 없을 수 있다 (이미 있으면 무시).
-      await db.prepare(
-        "ALTER TABLE shortcut_benefit_lines ADD COLUMN component TEXT"
-      ).run().catch(() => {});
-    })().catch((e) => { benefitLedgerReadyByDb.delete(cacheKey); throw e; });
-    benefitLedgerReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  return ensureOnce(benefitLedgerReadyByDb, db, async () => {
+    await db.prepare(BENEFIT_LEDGER_DDL).run();
+    // 기존 운영 테이블에는 component 열이 없을 수 있다 (이미 있으면 무시).
+    await db.prepare(
+      "ALTER TABLE shortcut_benefit_lines ADD COLUMN component TEXT"
+    ).run().catch(() => {});
+  });
 }
 
 // 가맹점 비교용 정규화: 공백·구두점·법인 표기 제거, 괄호 안 병기 제거,
@@ -5855,12 +5819,9 @@ const ASSET_PRESCRIPTION_DEFAULTS = {};
 
 const ASSET_CHECKLIST_DEFAULTS = [];
 
-const assetsReadyByDb = new WeakMap();
+const assetsReadyByDb = new WeakSet();
 function ensureAssets(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = assetsReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = (async () => {
+  return ensureOnce(assetsReadyByDb, db, async () => {
       await db.prepare(ASSETS_DDL).run();
       await db.prepare(ASSET_SNAPSHOTS_DDL).run();
       const seeded = await db.prepare(
@@ -5894,10 +5855,7 @@ function ensureAssets(db) {
                    '수동 수정 + 주식 자동 연동', NULL, NULL, 'applied', ?, ?, ?)`
         ).bind(USER_ID, now, now, now).run();
       }
-    })().catch((e) => { assetsReadyByDb.delete(cacheKey); throw e; });
-    assetsReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  });
 }
 
 function kstToday() {
@@ -6330,12 +6288,9 @@ const EXERCISE_ALIASES_DDL = `CREATE TABLE IF NOT EXISTS exercise_target_aliases
   alias TEXT PRIMARY KEY,
   exercise TEXT NOT NULL
 )`;
-const workoutReadyByDb = new WeakMap();
+const workoutReadyByDb = new WeakSet();
 function ensureWorkouts(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = workoutReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = (async () => {
+  return ensureOnce(workoutReadyByDb, db, async () => {
       await db.prepare(WORKOUT_DDL).run();
       await db.prepare(EXERCISE_TARGETS_DDL).run();
       await db.prepare(EXERCISE_ALIASES_DDL).run();
@@ -6377,10 +6332,7 @@ function ensureWorkouts(db) {
           "UPDATE workout_logs SET exercise_id = 'custom:' || exercise WHERE exercise_id IS NULL"
         ).run();
       }
-    })().catch((e) => { workoutReadyByDb.delete(cacheKey); throw e; });
-    workoutReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  });
 }
 
 const WORKOUT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -6915,24 +6867,19 @@ const REGISTRY_DDL = `CREATE TABLE IF NOT EXISTS registry (
   applied_at TEXT
 )`;
 
-const registryReadyByDb = new WeakMap();
+const registryReadyByDb = new WeakSet();
 function ensureRegistry(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = registryReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = db.prepare(REGISTRY_DDL).run()
-      // md 스킬 등록 행 시드 (없을 때만; 삭제해도 다음 콜드 스타트에 복원됨)
-      .then(() => db.prepare(
-        `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, skill_path, schedule, cron_id, status, created_at, updated_at, applied_at)
-         SELECT ?, '관리', '문서 md (주간 점검)', '전체 컨디션·인프라 구성도 상태·성능 실측 개선치를 주간 점검 문서로 쌓음',
-                '스킬 자동', 'md', '~/workspace/custom-skills/local-admin-doc-md/SKILL.md', '월 08:24', 'skill-md',
-                'applied', datetime('now'), datetime('now'), datetime('now')
-         WHERE NOT EXISTS (SELECT 1 FROM registry WHERE user_id = ? AND skill = 'md')`
-      ).bind(USER_ID, USER_ID).run())
-      .catch((e) => { registryReadyByDb.delete(cacheKey); throw e; });
-    registryReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  return ensureOnce(registryReadyByDb, db, async () => {
+    await db.prepare(REGISTRY_DDL).run();
+    // md 스킬 등록 행 시드 (없을 때만; 삭제해도 다음 콜드 스타트에 복원됨)
+    await db.prepare(
+      `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, skill_path, schedule, cron_id, status, created_at, updated_at, applied_at)
+       SELECT ?, '관리', '문서 md (주간 점검)', '전체 컨디션·인프라 구성도 상태·성능 실측 개선치를 주간 점검 문서로 쌓음',
+              '스킬 자동', 'md', '~/workspace/custom-skills/local-admin-doc-md/SKILL.md', '월 08:24', 'skill-md',
+              'applied', datetime('now'), datetime('now'), datetime('now')
+       WHERE NOT EXISTS (SELECT 1 FROM registry WHERE user_id = ? AND skill = 'md')`
+    ).bind(USER_ID, USER_ID).run();
+  });
 }
 
 const REGISTRY_FIELDS = ["menu", "name", "data_desc", "add_method", "skill",
@@ -7666,10 +7613,13 @@ const REQ_STATS_DDL = `CREATE TABLE IF NOT EXISTS req_stats (
   method TEXT NOT NULL, status_class TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, hour, path_group, method, status_class))`;
 
-let reqStatsReady = null;
-function ensureReqStats(env) {
-  reqStatsReady ??= env.DB.prepare(REQ_STATS_DDL).run().catch(() => { reqStatsReady = null; });
-  return reqStatsReady;
+let reqStatsReady = false;
+async function ensureReqStats(env) {
+  if (reqStatsReady) return;
+  try {
+    await env.DB.prepare(REQ_STATS_DDL).run();
+    reqStatsReady = true;
+  } catch { /* 다음 요청에서 재시도 */ }
 }
 
 const D1_USAGE_DDL = `CREATE TABLE IF NOT EXISTS d1_usage (
@@ -7678,10 +7628,13 @@ const D1_USAGE_DDL = `CREATE TABLE IF NOT EXISTS d1_usage (
   rows_written INTEGER NOT NULL DEFAULT 0,
   queries INTEGER NOT NULL DEFAULT 0)`;
 
-let d1UsageReady = null;
-function ensureD1Usage(env) {
-  d1UsageReady ??= env.DB.prepare(D1_USAGE_DDL).run().catch(() => { d1UsageReady = null; });
-  return d1UsageReady;
+let d1UsageReady = false;
+async function ensureD1Usage(env) {
+  if (d1UsageReady) return;
+  try {
+    await env.DB.prepare(D1_USAGE_DDL).run();
+    d1UsageReady = true;
+  } catch { /* 다음 요청에서 재시도 */ }
 }
 
 // 모든 쿼리의 meta.rows_read/rows_written을 요청 단위로 집계한다.
@@ -7783,18 +7736,12 @@ const PERF_SAMPLES_DDL = `CREATE TABLE IF NOT EXISTS perf_samples (
 )`;
 const PERF_SAMPLES_IDX_DDL =
   "CREATE INDEX IF NOT EXISTS idx_perf_samples_user_day ON perf_samples(user_id, day, id)";
-const perfSamplesReadyByDb = new WeakMap();
+const perfSamplesReadyByDb = new WeakSet();
 function ensurePerfSamples(db) {
-  const cacheKey = db.__historyKey || db;
-  let ready = perfSamplesReadyByDb.get(cacheKey);
-  if (!ready) {
-    ready = (async () => {
-      await db.prepare(PERF_SAMPLES_DDL).run();
-      await db.prepare(PERF_SAMPLES_IDX_DDL).run();
-    })().catch((e) => { perfSamplesReadyByDb.delete(cacheKey); throw e; });
-    perfSamplesReadyByDb.set(cacheKey, ready);
-  }
-  return ready;
+  return ensureOnce(perfSamplesReadyByDb, db, async () => {
+    await db.prepare(PERF_SAMPLES_DDL).run();
+    await db.prepare(PERF_SAMPLES_IDX_DDL).run();
+  });
 }
 const perfInt = (v, max) => {
   const n = Number(v);

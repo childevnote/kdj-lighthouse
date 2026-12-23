@@ -297,4 +297,54 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
     wSrc.includes("body LIKE '%/api/files/%'"));
 }
 
+// 13. 교차 요청 Promise 캐시 금지 (handle_cross_request_promise_resolution 재발 방지)
+{
+  const wSrc = read("public/_worker.js");
+  check("전역 WeakMap Promise 캐시 없음 (WeakSet 완료 플래그만 사용)",
+    !/new WeakMap\s*\(/.test(wSrc)
+    && !wSrc.includes("newsInflight")
+    && wSrc.includes("let reqStatsReady = false;")
+    && wSrc.includes("let d1UsageReady = false;"));
+  check("ensureOnce 완료 후에만 WeakSet 기록·중복 컬럼 오류 허용",
+    wSrc.includes("async function ensureOnce(doneSet, db, fn)")
+    && wSrc.includes("isDuplicateColErr"));
+
+  // 첫 요청의 PRAGMA가 미완료(중단/실패) 상태여도 동시·후속 요청이 같은 Promise를 공유하지 않아야 한다.
+  const isolatedSqlite = createTestDb();
+  let firstPragma = true;
+  const flakyDb = {
+    prepare(sql) {
+      const base = isolatedSqlite.prepare(sql);
+      let binds = [];
+      const stmt = {
+        bind(...a) { binds = a; return stmt; },
+        async all() {
+          if (/PRAGMA table_info\(notes\)/i.test(sql) && firstPragma) {
+            firstPragma = false;
+            throw new Error("simulated canceled request");
+          }
+          return { results: base.all(...binds), meta: { rows_read: 1, rows_written: 0 } };
+        },
+        async first() { return (await stmt.all()).results[0] ?? null; },
+        async run() {
+          const r = base.run(...binds);
+          return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid), rows_written: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+  };
+  const flakyEnv = { ...env, DB: flakyDb };
+  const c2 = makeCookie(2);
+  const [res1, res2] = await Promise.all([
+    worker.fetch(new Request(HOST + "/api/events", { headers: c2 }), flakyEnv, { waitUntil() {} }),
+    worker.fetch(new Request(HOST + "/api/holdings", { headers: c2 }), flakyEnv, { waitUntil() {} }),
+  ]);
+  check("첫 요청 스키마 점검 실패가 동시 요청을 전염시키지 않음",
+    res1.status === 500 && res2.status === 200,
+    `res1=${res1.status}, res2=${res2.status}`);
+  const res3 = await worker.fetch(new Request(HOST + "/api/events", { headers: c2 }), flakyEnv, { waitUntil() {} });
+  check("이후 재요청 정상 복구", res3.status === 200, `res3=${res3.status}`);
+}
+
 finish("audit fixes");
