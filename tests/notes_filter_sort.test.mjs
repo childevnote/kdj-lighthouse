@@ -107,15 +107,22 @@ check("노트 필터 툴바·정렬 선택", notesJs.includes("note-filter-toolb
 check("노트 URL 상태 동기화", notesJs.includes("hydrateNoteUrl") && notesJs.includes("syncNoteUrl"));
 check("업무 다중선택 칩", notesJs.includes("data-worklog-tag") && notesJs.includes("selectedTags"));
 check("전역검색 종류 칩", notesJs.includes("data-gs-kind") && notesJs.includes("kind_counts"));
-check("스켈레톤 툴바 자리", uiJs.includes('"sermon", "project", "worklog", "mail"'));
-check("모바일 툴바 2열·날짜 열 유지", css.includes(".note-filter-toolbar { display: grid")
+check("스켈레톤 툴바 자리", uiJs.includes('"sermon", "project", "worklog", "mail"')
+  && uiJs.includes('noteToolbarSkel') && uiJs.includes('note-filter-skel'));
+check("모바일 상단 폼 3열·날짜 열 유지", css.includes(".note-list-controls {\n    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));")
+  && css.includes(".note-filter-toolbar { display: contents; }")
   && css.includes(".col-created { display: none; }"));
-check("PC 연월 검색 옆·추가 버튼 우측 끝",
-  notesJs.indexOf('data-role="note-q"') < notesJs.indexOf('data-role="note-month-slot"')
-  && notesJs.indexOf('data-role="note-month-slot"') < notesJs.indexOf('data-role="note-add"')
-  && notesJs.includes('selectHtml("month", "연월", monthOpts, st.month, "note-month-select")')
-  && !notesJs.includes('let toolbar = selectHtml("month"')
-  && css.includes(".note-add-btn, .note-add-skel { margin-left: auto; }")
-  && uiJs.includes('note-month-skel') && uiJs.includes('note-add-skel'));
+check("PC 상단 폼 한 줄·추가 버튼 우측 끝",
+  notesJs.indexOf('data-role="note-q"') < notesJs.indexOf('data-role="note-toolbar"')
+  && notesJs.indexOf('data-role="note-toolbar"') < notesJs.indexOf('data-role="note-add"')
+  && notesJs.includes('let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select")')
+  && notesJs.includes('selectHtml("dateState", "날짜", dateOpts, st.dateState, "note-date-select")')
+  && notesJs.includes('note-sort-select')
+  && !notesJs.includes('data-role="note-month-slot"')
+  && !notesJs.includes('chipsBox.innerHTML = tabs\n    + `<div class="note-filter-toolbar"')
+  && css.includes(".note-list-controls { flex-wrap: nowrap; min-width: 0; }")
+  && css.includes(".note-filter-toolbar {\n  display: flex; gap: var(--sp-3); flex-wrap: nowrap;")
+  && css.includes(".note-add-btn, .note-add-skel { margin-left: auto; flex: 0 0 auto; }")
+  && uiJs.includes('note-add-skel'));
 
 finish();

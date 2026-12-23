@@ -805,14 +805,20 @@ export function skeletonHtml(view, opts = {}) {
     case "worklog":
     case "briefing":
     case "mail": {
-      // 노트 목록 공통: pageHead(+종류 seg) → 검색+추가 필터 → (종류 칩) → 목록 카드/표
+      // 노트 목록 공통: pageHead(+종류 seg) → 검색+필터·정렬 폼+추가 한 줄 → (종류 칩) → 목록 카드/표
       const withSeg = ["qt", "sermon", "resume", "project"].includes(view);
       const withChips = ["sermon", "project", "worklog", "mail"].includes(view);
+      const noteSkelSelect = (label, cls) => `<label class="note-filter-select ${cls}"><span class="note-filter-label">${label}</span><span class="skel skel-input note-filter-skel"></span></label>`;
+      const noteToolbarSkel = `<div class="note-filter-toolbar">
+        ${noteSkelSelect("연월", "note-month-select")}
+        ${noteSkelSelect("날짜", "note-date-select")}
+        ${view === "sermon" ? noteSkelSelect("설교자", "note-preacher-select") : ""}
+        ${["sermon", "qt"].includes(view) ? noteSkelSelect("본문", "note-passage-select") : ""}
+        ${noteSkelSelect("정렬", "note-sort-select")}
+      </div>`;
       return `${head(withSeg ? skelSeg(190) : "")}
-        ${skelFilters(`${skelSearch()}<div class="skel skel-input note-month-skel"></div><div class="skel skel-input note-add-skel"></div>`, "note-list-controls")}
+        ${skelFilters(`<div class="skel skel-input note-search-input"></div>${noteToolbarSkel}<div class="skel skel-input note-add-skel"></div>`, "note-list-controls")}
         ${withChips ? skelChips(view === "worklog" ? 8 : 6) : ""}
-        <div class="skel-chips" aria-hidden="true">${[150, 150, 170].map((w) =>
-          `<div class="skel skel-chip" style="width:${w}px;height:36px;border-radius:8px"></div>`).join("")}</div>
         ${view === "worklog" ? "" : skelLine("90px", 13, "margin-bottom:10px")}
         ${view === "worklog" ? skelTableCard(10)
           : skeletonCard(`${skelLine("100%", 15, "margin-bottom:12px")}${

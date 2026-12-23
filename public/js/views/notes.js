@@ -767,16 +767,20 @@ export async function renderNotes(kind) {
     briefing: ["보고", "아침 브리핑 기록"],
     mail: ["메일", "메일 정리 기록"],
   };
-  const withChips = true; // 전 종류 필터 툴바(연월·정렬 등) 자리
+  const withChips = ["sermon", "project", "worklog", "mail"].includes(kind);
+  const toolbarSkel = (label, cls) => `<label class="note-filter-select ${cls}"><span class="note-filter-label">${label}</span>
+      <span class="skel skel-input note-filter-skel" aria-hidden="true"></span></label>`;
   el.innerHTML = `
     ${pageHead(PAGE_HEAD[kind][0], PAGE_HEAD[kind][1], switchTabs)}
     <div class="filters note-list-controls">
       <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input note-search-input">
-      <span class="note-month-slot" data-role="note-month-slot">
-        <label class="note-filter-select note-month-select"><span>연월</span>
-          <span class="skel skel-input note-month-skel" aria-hidden="true"></span></label>
-      </span>
-      <span class="muted" data-role="note-search-status"></span>
+      <div class="note-filter-toolbar" data-role="note-toolbar" aria-label="노트 필터와 정렬">
+        ${toolbarSkel("연월", "note-month-select")}
+        ${toolbarSkel("날짜", "note-date-select")}
+        ${kind === "sermon" ? toolbarSkel("설교자", "note-preacher-select") : ""}
+        ${["sermon", "qt"].includes(kind) ? toolbarSkel("본문", "note-passage-select") : ""}
+        ${toolbarSkel("정렬", "note-sort-select")}
+      </div>
       <button class="btn btn-primary note-add-btn" data-role="note-add">${cfg.addLabel}</button>
     </div>
     <div data-role="note-chips">${withChips
@@ -811,7 +815,7 @@ export async function renderNotes(kind) {
   const opt = (v, text, cur) =>
     `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(text)}</option>`;
   const selectHtml = (role, label, options, cur, cls = "") => `<label class="note-filter-select ${cls}">
-      <span>${label}</span><select data-note-filter="${role}" aria-label="${label} 필터"
+      <span class="note-filter-label">${label}</span><select data-note-filter="${role}" aria-label="${label} 필터"
         class="${cur ? "active" : ""}">${options}</select></label>`;
   const monthOpts = opt("", `연월 전체${st.totalAll != null ? ` (${num(st.totalAll, 0)})` : ""}`, st.month)
     + (st.months || []).map((m) => opt(m.month, `${m.month} (${num(m.c, 0)})`, st.month)).join("")
@@ -825,15 +829,13 @@ export async function renderNotes(kind) {
   const sortOpts = opt("", "정렬·기본 날짜순", sortValue)
     + noteSortOptions(kind).flatMap(([key, label]) => ["asc", "desc"].map((dir) =>
       opt(`${key}:${dir}`, `정렬·${label} ${dir === "asc" ? "오름차순" : "내림차순"}`, sortValue))).join("");
-  const monthSlot = $('[data-role="note-month-slot"]', el);
-  if (monthSlot) monthSlot.innerHTML =
-    selectHtml("month", "연월", monthOpts, st.month, "note-month-select");
-  let toolbar = selectHtml("dateState", "날짜", dateOpts, st.dateState);
+  let toolbar = selectHtml("month", "연월", monthOpts, st.month, "note-month-select")
+    + selectHtml("dateState", "날짜", dateOpts, st.dateState, "note-date-select");
   if (kind === "sermon") {
     const preOpts = opt("", "설교자 전체", st.preacher)
       + (st.preachers || []).map((x) => opt(x.preacher,
         `${x.preacher === "__none__" ? "설교자 없음" : x.preacher} (${num(x.c, 0)})`, st.preacher)).join("");
-    toolbar += selectHtml("preacher", "설교자", preOpts, st.preacher);
+    toolbar += selectHtml("preacher", "설교자", preOpts, st.preacher, "note-preacher-select");
   }
   if (["sermon", "qt"].includes(kind) && (st.passages?.length || st.passage)) {
     const passOpts = opt("", "본문 전체", st.passage)
@@ -841,10 +843,12 @@ export async function renderNotes(kind) {
         `${x.passage} (${num(x.c, 0)})`, st.passage)).join("")
       + (st.passage && !(st.passages || []).some((x) => x.passage === st.passage)
         ? opt(st.passage, `${st.passage} (0)`, st.passage) : "");
-    toolbar += selectHtml("passage", "본문", passOpts, st.passage);
+    toolbar += selectHtml("passage", "본문", passOpts, st.passage, "note-passage-select");
   }
-  toolbar += `<label class="note-filter-select"><span>정렬</span>
+  toolbar += `<label class="note-filter-select note-sort-select"><span class="note-filter-label">정렬</span>
     <select data-note-sort-select aria-label="정렬" class="${sortValue ? "active" : ""}">${sortOpts}</select></label>`;
+  const toolbarBox = $('[data-role="note-toolbar"]', el);
+  if (toolbarBox) toolbarBox.innerHTML = toolbar;
 
   let tabs = "";
   if (kind === "project" && st.groups?.length) {
@@ -894,8 +898,7 @@ export async function renderNotes(kind) {
     ], st.mailState, { name: "mail-state", label: "메일 상태" });
   }
   const chipsBox = $('[data-role="note-chips"]', el);
-  if (chipsBox) chipsBox.innerHTML = tabs
-    + `<div class="note-filter-toolbar" aria-label="노트 필터와 정렬">${toolbar}</div>`;
+  if (chipsBox) chipsBox.innerHTML = tabs;
   const rerender = () => { resetNotePage(kind, st); renderNotes(kind); };
   $$("[data-note-filter]", el).forEach((sel) => sel.addEventListener("change", () => {
     st[sel.dataset.noteFilter] = sel.value;
