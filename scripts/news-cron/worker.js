@@ -129,6 +129,14 @@ export const NEWS_DDL = `CREATE TABLE IF NOT EXISTS news_items (
 // 기존 테이블(link 단독 UNIQUE — 같은 기사가 인기+국내 양쪽에 못 들어감)을
 // (tab, link) UNIQUE + rank 열로 옮긴다. 중단돼도 다음 실행에서 이어서 복구한다.
 export async function ensureNewsSchema(db) {
+  const ensureIndexes = async () => {
+    await db.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_news_items_tab_collected ON news_items(tab, collected_at DESC)"
+    ).run();
+    await db.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_news_items_tab_batch ON news_items(tab, batch DESC, rank ASC)"
+    ).run();
+  };
   const tables = (await db.prepare(
     "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('news_items', 'news_items_new')"
   ).all()).results || [];
@@ -136,6 +144,7 @@ export async function ensureNewsSchema(db) {
   const staged = tables.find((t) => t.name === "news_items_new");
   if (staged && !cur) {
     await db.prepare("ALTER TABLE news_items_new RENAME TO news_items").run();
+    await ensureIndexes();
     return;
   }
   if (staged && cur) {
@@ -146,9 +155,10 @@ export async function ensureNewsSchema(db) {
         ${/\bbatch\b/.test(cur.sql || "") ? "batch" : "NULL"} FROM news_items`).run();
     await db.prepare("DROP TABLE news_items").run();
     await db.prepare("ALTER TABLE news_items_new RENAME TO news_items").run();
+    await ensureIndexes();
     return;
   }
-  if (!cur) { await db.prepare(NEWS_DDL).run(); return; }
+  if (!cur) { await db.prepare(NEWS_DDL).run(); await ensureIndexes(); return; }
   if (/link TEXT NOT NULL UNIQUE/.test(cur.sql || "")) {
     await db.prepare(NEWS_DDL.replace("news_items", "news_items_new")).run();
     await db.prepare(`INSERT OR IGNORE INTO news_items_new
@@ -158,12 +168,14 @@ export async function ensureNewsSchema(db) {
         ${/\bbatch\b/.test(cur.sql || "") ? "batch" : "NULL"} FROM news_items`).run();
     await db.prepare("DROP TABLE news_items").run();
     await db.prepare("ALTER TABLE news_items_new RENAME TO news_items").run();
+    await ensureIndexes();
     return;
   }
   for (const col of ["rank", "batch"]) {
     try { await db.prepare(`ALTER TABLE news_items ADD COLUMN ${col} INTEGER`).run(); }
     catch { /* 이미 있음 */ }
   }
+  await ensureIndexes();
 }
 
 function decodeXmlEntities(s) {
@@ -459,21 +471,39 @@ export async function collectNews(env, fetchFn = fetch) {
       candidates.push({ tab, ...it });
   }
 
-  // 이미 저장된 링크는 건너뛴다 (새 기사만 처리). 같은 기사라도 탭이 다르면 별도 행.
-  // 인기는 이미 저장된 건도 순위·태그·수집 시각을 갱신해 최신 순위 배치가 유지되게 한다
-  // (정리본은 다시 만들지 않는다).
+  // 이미 저장된 (tab, link)는 1회 조회로 일괄 판별 (N+1 제거).
+  // 인기는 이미 저장된 건도 순위·태그·수집 시각을 배치 갱신해 최신 순위 배치를 유지한다
+  // (기존 정리본은 유지하고 다시 만들지 않는다).
+  const existingRows = (await db.prepare("SELECT tab, link FROM news_items").all()).results || [];
+  const seenKeys = new Set(existingRows.map((r) => `${r.tab}\0${r.link}`));
   const fresh = [];
+  const seenPopular = [];
   const batch = Date.now(); // 이번 수집 배치 (인기 최신 순위 묶음 식별)
   for (const it of candidates) {
-    const seen = await db.prepare("SELECT id FROM news_items WHERE tab = ? AND link = ?")
-      .bind(it.tab, it.link).first();
-    if (!seen) { fresh.push(it); continue; }
-    if (it.tab === "popular") {
-      await db.prepare(
-        `UPDATE news_items SET title = ?, source = ?, tag = ?, rank = ?, batch = ?,
-           published_at = ?, collected_at = datetime('now') WHERE id = ?`
-      ).bind(it.title, it.source, it.tag, it.rank ?? null, batch, it.published_at, seen.id).run();
+    const key = `${it.tab}\0${it.link}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      fresh.push(it);
+      continue;
     }
+    if (it.tab === "popular") seenPopular.push(it);
+  }
+
+  if (seenPopular.length) {
+    const popularStmts = seenPopular.map((it) => db.prepare(
+      `INSERT INTO news_items (tab, title, source, tag, link, published_at, rank, batch, collected_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(tab, link) DO UPDATE SET
+         title = excluded.title,
+         source = excluded.source,
+         tag = excluded.tag,
+         rank = excluded.rank,
+         batch = excluded.batch,
+         published_at = excluded.published_at,
+         collected_at = datetime('now')`
+    ).bind(it.tab, it.title, it.source, it.tag, it.link, it.published_at, it.rank ?? null, batch));
+    if (typeof db.batch === "function") await db.batch(popularStmts);
+    else for (const s of popularStmts) await s.run();
   }
 
   let stored = 0, aiCount = 0;
@@ -483,9 +513,17 @@ export async function collectNews(env, fetchFn = fetch) {
       || extractiveSummary(it, body);
     if (result.kind.startsWith("ai:")) aiCount++;
     await db.prepare(
-      `INSERT OR IGNORE INTO news_items
+      `INSERT INTO news_items
          (tab, title, source, tag, link, summary, summary_kind, published_at, rank, batch)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(tab, link) DO UPDATE SET
+         title = excluded.title,
+         source = excluded.source,
+         tag = excluded.tag,
+         published_at = excluded.published_at,
+         rank = COALESCE(excluded.rank, news_items.rank),
+         batch = COALESCE(excluded.batch, news_items.batch),
+         collected_at = datetime('now')`
     ).bind(it.tab, it.title, it.source, it.tag, it.link,
       result.summary, result.kind, it.published_at, it.rank ?? null,
       it.tab === "popular" ? batch : null).run();

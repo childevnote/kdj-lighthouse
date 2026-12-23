@@ -164,11 +164,22 @@ CREATE TABLE IF NOT EXISTS files (
   name TEXT NOT NULL,
   mime TEXT,
   size INTEGER,
-  data TEXT,                       -- base64 (노션에서 이관한 이미지/pdf, 과대 이미지는 리사이즈)
+  data TEXT,                       -- base64 (R2 미바인딩 시 폴백, R2 저장 시 NULL)
+  r2_key TEXT,                     -- R2 오브젝트 키 (FILES_BUCKET 바인딩 시 사용)
   source_ref TEXT,                 -- 노션 파일 uuid (중복 이관 방지)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (user_id, source_ref)
 );
+CREATE INDEX IF NOT EXISTS idx_files_user_created ON files(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS file_refs (
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  file_id INTEGER NOT NULL,
+  entity TEXT NOT NULL,            -- notes/reports
+  entity_id INTEGER NOT NULL,
+  PRIMARY KEY (user_id, file_id, entity, entity_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_file_refs_entity ON file_refs(user_id, entity, entity_id);
 
 CREATE TABLE IF NOT EXISTS req_stats (
   day TEXT NOT NULL,              -- KST YYYY-MM-DD
@@ -203,6 +214,7 @@ CREATE TABLE IF NOT EXISTS d1_usage (
 
 -- 조회 성능 보강 인덱스 (신규/기존 DB 모두 안전 적용)
 CREATE INDEX IF NOT EXISTS idx_holdings_user_qty ON holdings(user_id, qty, eval_krw);
+CREATE INDEX IF NOT EXISTS idx_holdings_user_eval ON holdings(user_id, eval_krw DESC);
 CREATE INDEX IF NOT EXISTS idx_reports_user_kind_date ON reports(user_id, kind, date);
 CREATE INDEX IF NOT EXISTS idx_events_user_end ON events(user_id, end_date);
 CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
@@ -226,6 +238,8 @@ CREATE TABLE IF NOT EXISTS history (
   restored_from INTEGER            -- 복원이 되돌린 history id
 );
 CREATE INDEX IF NOT EXISTS idx_history_user_id ON history(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_history_user_created ON history(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_user_actor_entity_created ON history(user_id, actor, entity, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS registry (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -244,6 +258,7 @@ CREATE TABLE IF NOT EXISTS registry (
   updated_at TEXT NOT NULL,
   applied_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_registry_user_menu ON registry(user_id, menu, id);
 
 CREATE TABLE IF NOT EXISTS assets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -260,6 +275,7 @@ CREATE TABLE IF NOT EXISTS assets (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   version INTEGER NOT NULL DEFAULT 1 -- 동시 수정 잠금
 );
+CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id);
 
 CREATE TABLE IF NOT EXISTS asset_snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -288,12 +304,16 @@ CREATE TABLE IF NOT EXISTS api_errors (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   root TEXT, method TEXT, actor TEXT, message TEXT, stack TEXT, status INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_api_errors_created ON api_errors(created_at DESC);
+
 CREATE TABLE IF NOT EXISTS shortcut_tokens (
   user_id INTEGER PRIMARY KEY,
   token_hash TEXT NOT NULL,
   created_at TEXT NOT NULL,
   last_used_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_shortcut_tokens_hash ON shortcut_tokens(token_hash);
+
 CREATE TABLE IF NOT EXISTS shortcut_benefit_lines (
   user_id INTEGER NOT NULL,
   line_hash TEXT NOT NULL,
@@ -319,6 +339,8 @@ CREATE TABLE IF NOT EXISTS news_items (
   batch INTEGER,
   UNIQUE (tab, link)
 );
+CREATE INDEX IF NOT EXISTS idx_news_items_tab_collected ON news_items(tab, collected_at DESC);
+CREATE INDEX IF NOT EXISTS idx_news_items_tab_batch ON news_items(tab, batch DESC, rank ASC);
 
 CREATE TABLE IF NOT EXISTS workout_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

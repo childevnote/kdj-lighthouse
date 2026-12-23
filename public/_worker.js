@@ -2,7 +2,26 @@
 // 개인 단계: user_id=1 고정. 인증은 패스키(WebAuthn), 등록은 SETUP_CODE 필요.
 // 자동화 쓰기 API(POST /reports, PUT /holdings/:id)는 Authorization: Bearer <API_TOKEN> 필요.
 
-const USER_ID = 1;
+const DEFAULT_USER_ID = 1;
+function uidOf(dbOrCtx) {
+  const n = Number(dbOrCtx?.__userId);
+  return Number.isSafeInteger(n) && n >= 1 ? n : DEFAULT_USER_ID;
+}
+function withUserDb(db, userId) {
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
+    ? Number(userId) : DEFAULT_USER_ID;
+  if (!db) return db;
+  if (db.__userId === uid) return db;
+  if ("__historyKey" in db) return { ...db, __userId: uid };
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === "__userId") return uid;
+      if (prop === "__historyKey") return target;
+      const val = Reflect.get(target, prop, target);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
+}
 const SESSION_TTL_SEC = 30 * 24 * 3600;
 const CHALLENGE_TTL_SEC = 5 * 60;
 const KST_OFFSET_MS = 9 * 3600 * 1000;
@@ -382,41 +401,51 @@ function cookieVal(request, name) {
   return null;
 }
 
-// 세션 버전: settings.session_version과 대조해 전 기기 로그아웃(무효화) 지원.
-// 구 토큰(v1.<exp>)은 버전 1로 취급 — 배포 시 기존 세션 유지, 버전 증가 시 함께 무효화.
-let sessionVerCache = { ver: 1, at: 0 };
-async function currentSessionVersion(env) {
-  if (Date.now() - sessionVerCache.at < 10000) return sessionVerCache.ver;
+// 세션 버전: settings.session_version과 대조해 사용자별 전 기기 로그아웃(무효화) 지원.
+// 구 토큰(v1.<exp>, v1.<exp>.<ver>)은 user_id=1로 취급, 멀티유저 토큰은 v1.<exp>.<ver>.<uid>.
+const sessionVerCache = new Map(); // userId -> { ver, at }
+async function currentSessionVersion(env, userId = DEFAULT_USER_ID) {
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
+    ? Number(userId) : DEFAULT_USER_ID;
+  const cached = sessionVerCache.get(uid);
+  if (cached && Date.now() - cached.at < 10000) return cached.ver;
   let ver = 1;
   try {
     const row = await env.DB.prepare(
       "SELECT value FROM settings WHERE user_id = ? AND key = 'session_version'"
-    ).bind(USER_ID).first();
+    ).bind(uid).first();
     const n = row ? Number(JSON.parse(row.value)) : 1;
     if (Number.isSafeInteger(n) && n >= 1) ver = n;
-  } catch { /* 조회 실패 시 캐시값 유지 */ return sessionVerCache.ver; }
-  sessionVerCache = { ver, at: Date.now() };
+  } catch { /* 조회 실패 시 캐시값 유지 */ return cached?.ver ?? 1; }
+  sessionVerCache.set(uid, { ver, at: Date.now() });
   return ver;
 }
 
 async function sessionPayload(request, env) {
   const payload = await verifyToken(env, cookieVal(request, "kdj_session"));
   if (!payload) return null;
-  const [v, expStr, verStr] = payload.split(".");
+  const [v, expStr, verStr, uidStr] = payload.split(".");
   const exp = Number(expStr);
   if (v !== "v1" || !Number.isFinite(exp) || exp <= Date.now()) return null;
   const ver = verStr === undefined ? 1 : Number(verStr);
-  if (!Number.isSafeInteger(ver) || ver !== (await currentSessionVersion(env))) return null;
-  return { exp };
+  const userId = uidStr === undefined ? DEFAULT_USER_ID : Number(uidStr);
+  if (!Number.isSafeInteger(ver) || ver < 1) return null;
+  if (!Number.isSafeInteger(userId) || userId < 1) return null;
+  if (ver !== (await currentSessionVersion(env, userId))) return null;
+  return { exp, userId };
 }
 
 async function sessionValid(request, env) {
   return (await sessionPayload(request, env)) !== null;
 }
 
-async function sessionCookie(env) {
+async function sessionCookie(env, userId = DEFAULT_USER_ID) {
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
+    ? Number(userId) : DEFAULT_USER_ID;
   const exp = Date.now() + SESSION_TTL_SEC * 1000;
-  const token = await signedToken(env, `v1.${exp}.${await currentSessionVersion(env)}`);
+  const ver = await currentSessionVersion(env, uid);
+  const raw = uid === DEFAULT_USER_ID ? `v1.${exp}.${ver}` : `v1.${exp}.${ver}.${uid}`;
+  const token = await signedToken(env, raw);
   return `kdj_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_SEC}`;
 }
 
@@ -730,8 +759,7 @@ async function authRoute(request, env, url) {
         || await authRateRetryAfter(db, "login-options", request);
       if (retry) return tooManyAttempts(retry);
       await recordAuthFailure(db, "login-options", request, AUTH_OPTIONS_MAX);
-      const rows = (await db.prepare("SELECT credential_id, transports FROM passkeys WHERE user_id = ?")
-        .bind(USER_ID).all()).results;
+      const rows = (await db.prepare("SELECT credential_id, transports FROM passkeys").all()).results;
       if (!rows.length) return json({ error: "등록된 패스키가 없습니다. 먼저 패스키를 등록해주세요." }, 400);
       const challenge = b64u(crypto.getRandomValues(new Uint8Array(32)));
       return json({
@@ -779,7 +807,7 @@ async function authRoute(request, env, url) {
       await db.prepare("UPDATE passkeys SET counter = ? WHERE id = ?").bind(counter, row.id).run();
       await clearAuthFailures(db, "login", request);
       return json({ ok: true }, 200, [
-        ["set-cookie", await sessionCookie(env)],
+        ["set-cookie", await sessionCookie(env, row.user_id)],
         ["set-cookie", clearChallengeCookie()],
       ]);
     }
@@ -792,13 +820,15 @@ async function authRoute(request, env, url) {
         return json({ error: "설정 코드가 올바르지 않습니다." }, 403);
       }
       await clearAuthFailures(db, "register", request);
+      const regSession = await sessionPayload(request, env);
+      const regUid = regSession?.userId ?? DEFAULT_USER_ID;
       const rows = (await db.prepare("SELECT credential_id FROM passkeys WHERE user_id = ?")
-        .bind(USER_ID).all()).results;
+        .bind(regUid).all()).results;
       const challenge = b64u(crypto.getRandomValues(new Uint8Array(32)));
       return json({
         challenge,
         rp: { id: rpId, name: "KDJ Lighthouse" },
-        user: { id: b64u(enc.encode("user-" + USER_ID)), name: "kim", displayName: "kim" },
+        user: { id: b64u(enc.encode("user-" + regUid)), name: "kim", displayName: "kim" },
         pubKeyCredParams: [
           { type: "public-key", alg: -7 },
           { type: "public-key", alg: -257 },
@@ -841,12 +871,14 @@ async function authRoute(request, env, url) {
       } catch {
         return fail();
       }
+      const regSession = await sessionPayload(request, env);
+      const regUid = regSession?.userId ?? DEFAULT_USER_ID;
       await db.prepare(
         `INSERT INTO passkeys (user_id, credential_id, public_key, counter, transports)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(credential_id) DO UPDATE SET public_key = excluded.public_key`
       ).bind(
-        USER_ID,
+        regUid,
         b64u(credId),
         stored,
         initialCounter,
@@ -854,13 +886,14 @@ async function authRoute(request, env, url) {
       ).run();
       // 패스키 등록도 변경 기록에 남긴다 (자격증명 자체는 저장하지 않음, 복원 불가)
       await recordHistory(db, {
+        userId: regUid,
         actor: "사용자", entity: "passkeys", entityId: null,
         menu: "인증", title: "패스키", action: "생성",
         summary: "패스키 등록", before: null, after: { registered: true },
       }).catch(() => { /* 기록 실패가 등록을 막지 않음 */ });
       await clearAuthFailures(db, "register", request);
       return json({ ok: true }, 200, [
-        ["set-cookie", await sessionCookie(env)],
+        ["set-cookie", await sessionCookie(env, regUid)],
         ["set-cookie", clearChallengeCookie()],
       ]);
     }
@@ -877,6 +910,23 @@ async function authRoute(request, env, url) {
 // ============================================================================
 
 const likePat = (q) => "%" + String(q).replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+// 인덱스 친화적 ISO 날짜 범위 경계 헬퍼 (substr/COALESCE 제거용)
+function nextMonthIso(ym) {
+  const [y, m] = String(ym).split("-").map(Number);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+}
+function addDaysIsoStr(ymd, delta) {
+  const [y, m, d] = String(ymd).slice(0, 10).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+function nextMinuteIso(ymhm) {
+  const str = String(ymhm).slice(0, 16);
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})([T ])(\d{2}):(\d{2})$/);
+  if (!m) return str + "\uffff";
+  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[5], +m[6] + 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}${m[4]}${String(dt.getUTCHours()).padStart(2, "0")}:${String(dt.getUTCMinutes()).padStart(2, "0")}`;
+}
 
 const snippetSql = (col) => `CASE WHEN instr(lower(COALESCE(${col}, '')), lower(?)) > 0
   THEN substr(${col}, max(1, instr(lower(${col}), lower(?)) - 40), 140)
@@ -981,6 +1031,8 @@ function ensureHistory(db) {
   return ensureOnce(historyReadyByDb, db, async () => {
     await db.prepare(HISTORY_DDL).run();
     await db.prepare(HISTORY_IDX_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_created ON history(user_id, created_at DESC)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_entity_created ON history(user_id, actor, entity, created_at DESC)").run();
   });
 }
 
@@ -1062,9 +1114,28 @@ function changedFields(before, after) {
   return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
 }
 
-function historyInsertDesc({ actor, entity, entityId, menu, title, action, summary, before, after, batchId, restoredFrom, guardChanges = false }) {
+function historyInsertDesc({ userId = DEFAULT_USER_ID, actor, entity, entityId, menu, title, action, summary, before, after, batchId, restoredFrom, guardChanges = false, useLastInsertId = false }) {
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
+    ? Number(userId) : DEFAULT_USER_ID;
   const cols = `user_id, created_at, actor, entity, entity_id, menu, title,
             action, summary, before_json, after_json, batch_id, restored_from`;
+  if (useLastInsertId) {
+    const afterExpr = after == null ? "NULL" : "json_set(?, '$.id', last_insert_rowid())";
+    const binds = [
+      uid, new Date().toISOString(), actor, entity,
+      menu, title || null, action, summary || null,
+      before == null ? null : JSON.stringify(before),
+      ...(after == null ? [] : [JSON.stringify(after)]),
+      batchId || null, restoredFrom ?? null,
+    ];
+    const vals = `?, ?, ?, ?, CAST(last_insert_rowid() AS TEXT), ?, ?, ?, ?, ?, ${afterExpr}, ?, ?`;
+    return {
+      sql: guardChanges
+        ? `INSERT INTO history (${cols}) SELECT ${vals} WHERE changes() > 0`
+        : `INSERT INTO history (${cols}) VALUES (${vals})`,
+      binds,
+    };
+  }
   return {
     // guardChanges: 직전 쓰기가 실제로 행을 바꿨을 때만 기록한다.
     // version 가드에 걸려 UPDATE가 0행이면 history도 남지 않는다.
@@ -1072,7 +1143,7 @@ function historyInsertDesc({ actor, entity, entityId, menu, title, action, summa
       ? `INSERT INTO history (${cols}) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0`
       : `INSERT INTO history (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     binds: [
-      USER_ID, new Date().toISOString(), actor, entity,
+      uid, new Date().toISOString(), actor, entity,
       entityId == null ? null : String(entityId), menu, title || null, action, summary || null,
       before == null ? null : JSON.stringify(before),
       after == null ? null : JSON.stringify(after),
@@ -1083,7 +1154,7 @@ function historyInsertDesc({ actor, entity, entityId, menu, title, action, summa
 
 async function recordHistory(db, entry) {
   await ensureHistory(db);
-  const d = historyInsertDesc(entry);
+  const d = historyInsertDesc({ userId: uidOf(db), ...entry });
   await db.prepare(d.sql).bind(...d.binds).run();
   await maybePruneHistory(db);
 }
@@ -1094,33 +1165,36 @@ async function recordHistory(db, entry) {
 const HISTORY_RETENTION_DAYS = 365;
 const historyCutoffIso = () =>
   new Date(Date.now() - HISTORY_RETENTION_DAYS * 86400000).toISOString();
-let lastHistoryPruneAt = 0;
+const lastHistoryPruneByUser = new Map();
 async function maybePruneHistory(db) {
+  const uid = uidOf(db);
   const now = Date.now();
-  if (now - lastHistoryPruneAt < 6 * 3600000) return;
-  lastHistoryPruneAt = now;
+  if (now - (lastHistoryPruneByUser.get(uid) || 0) < 6 * 3600000) return;
+  lastHistoryPruneByUser.set(uid, now);
   try {
     const cutoff = historyCutoffIso();
     await db.prepare(
       `DELETE FROM history WHERE user_id = ? AND created_at < ?
          AND id IN (SELECT id FROM history
                     WHERE user_id = ? AND created_at < ? ORDER BY id LIMIT 500)`
-    ).bind(USER_ID, cutoff, USER_ID, cutoff).run();
+    ).bind(uid, cutoff, uid, cutoff).run();
   } catch { /* 정리 실패는 본 쓰기에 영향 주지 않음 */ }
 }
 
 // 행 단위 변경 기록 문장 생성. 실질 변경이 없으면( updated_at만) null.
-function rowChangeDesc(actor, entity, before, after, actionOverride = null, guardChanges = false) {
+function rowChangeDesc(actor, entity, before, after, actionOverride = null, guardChanges = false, useLastInsertId = false, userId = null) {
   if (!before && !after) return null;
   const fields = changedFields(before, after);
   if (before && after && !fields.length) return null;
   const meta = ENTITY_META[entity];
   const ref = after || before;
+  const uid = userId ?? ref?.user_id ?? DEFAULT_USER_ID;
   const action = actionOverride || (!before ? "생성" : !after ? "삭제" : "수정");
   const fieldText = fields.length
     ? " · " + fields.map((f) => HISTORY_FIELD_LABELS[f] || f).join(", ") + " 변경"
     : "";
   return historyInsertDesc({
+    userId: uid,
     actor, entity,
     entityId: entity === "settings" ? ref.key : ref.id,
     menu: meta.menu(ref), title: meta.title(ref),
@@ -1128,12 +1202,12 @@ function rowChangeDesc(actor, entity, before, after, actionOverride = null, guar
     summary: action.startsWith("배치")
       ? `카드 ${action}`
       : `${meta.title(ref) || entity} ${action}${fieldText}`,
-    before, after, guardChanges,
+    before, after, guardChanges, useLastInsertId,
   });
 }
 
 async function recordRowChange(db, actor, entity, before, after, actionOverride = null) {
-  const desc = rowChangeDesc(actor, entity, before, after, actionOverride);
+  const desc = rowChangeDesc(actor, entity, before, after, actionOverride, false, false, uidOf(db));
   if (!desc) return;
   await ensureHistory(db);
   await db.prepare(desc.sql).bind(...desc.binds).run();
@@ -1176,27 +1250,29 @@ async function findIdempotent(db, key) {
   await ensureIdempotency(db);
   return db.prepare(
     "SELECT entity, entity_id FROM idempotency_keys WHERE user_id = ? AND key = ?"
-  ).bind(USER_ID, key).first();
+  ).bind(uidOf(db), key).first();
 }
-function idempotencyDesc(key, entity, entityId) {
+function idempotencyDesc(key, entity, entityId, { fromHistoryLastId = false, userId = DEFAULT_USER_ID } = {}) {
   if (!key) return null;
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
+    ? Number(userId) : DEFAULT_USER_ID;
+  if (fromHistoryLastId) {
+    return {
+      sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
+            VALUES (?, ?, ?, (SELECT entity_id FROM history WHERE id = last_insert_rowid()), ?)`,
+      binds: [uid, key, entity, new Date().toISOString()],
+    };
+  }
   return {
     sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
           VALUES (?, ?, ?, ?, ?)`,
-    binds: [USER_ID, key, entity, entityId == null ? null : String(entityId),
+    binds: [uid, key, entity, entityId == null ? null : String(entityId),
       new Date().toISOString()],
   };
 }
-// 명시적 id 할당 (생성+history를 한 batch로 묶으려면 id를 미리 알아야 한다).
-// 동시 생성 경합 시 PK 충돌로 한쪽이 실패한다 (중복 행보다 안전).
-async function nextRowId(db, table) {
-  const row = await db.prepare(
-    `SELECT COALESCE(MAX(id), 0) + 1 AS id FROM ${table}`).first();
-  return Number(row?.id) || 1;
-}
 
 async function fetchRowById(db, table, id) {
-  return db.prepare(`SELECT * FROM ${table} WHERE user_id = ? AND id = ?`).bind(USER_ID, id).first();
+  return db.prepare(`SELECT * FROM ${table} WHERE user_id = ? AND id = ?`).bind(uidOf(db), id).first();
 }
 
 // 동시 수정 잠금(낙관적 잠금): 사용자 편집 대상 행은 version을 갖고,
@@ -1239,7 +1315,7 @@ function ensureNotePins(db) {
           `UPDATE notes SET pinned_at = datetime('now')
            WHERE user_id = ? AND kind = 'worklog'
              AND replace(title, ' ', '') = '일일업무일지'`
-        ).bind(USER_ID).run();
+        ).bind(uidOf(db)).run();
       }
     }
     await db.prepare(
@@ -1291,7 +1367,9 @@ const isUnrestorableSettingRow = (row) => {
 };
 
 // history 행 1건의 역적용 문장 + 복원 기록 문장 생성
-function inverseDescs(row, current, batchId) {
+function inverseDescs(row, current, batchId, userId = DEFAULT_USER_ID) {
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
+    ? Number(userId) : DEFAULT_USER_ID;
   const before = row.before_json ? JSON.parse(row.before_json) : null;
   const descs = [];
   if (row.entity === "passkeys") {
@@ -1308,19 +1386,19 @@ function inverseDescs(row, current, batchId) {
       throw new HttpError(400, "보안·전용 설정 기록은 복원할 수 없습니다.");
     }
     if (!before) {
-      descs.push({ sql: "DELETE FROM settings WHERE user_id = ? AND key = ?", binds: [USER_ID, row.entity_id] });
+      descs.push({ sql: "DELETE FROM settings WHERE user_id = ? AND key = ?", binds: [uid, row.entity_id] });
     } else {
       descs.push({
         sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
               ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-        binds: [USER_ID, before.key, before.value],
+        binds: [uid, before.key, before.value],
       });
     }
   } else if (ENTITY_COLUMNS[row.entity]) {
     if (!before) {
       descs.push({
         sql: `DELETE FROM ${row.entity} WHERE user_id = ? AND id = ?`,
-        binds: [USER_ID, Number(row.entity_id)],
+        binds: [uid, Number(row.entity_id)],
       });
     } else {
       const cols = ENTITY_COLUMNS[row.entity].filter((c) => c in before);
@@ -1357,18 +1435,22 @@ function inverseDescs(row, current, batchId) {
     throw new HttpError(400, `복원할 수 없는 기록입니다: ${row.entity}`);
   }
   descs.push(historyInsertDesc({
+    userId: uid,
     actor: "복원", entity: row.entity, entityId: row.entity_id,
     menu: row.menu, title: row.title, action: "복원",
     summary: `${row.title || row.entity} 복원 (기록 #${row.id} 되돌림)`,
     before: current, after: before, batchId, restoredFrom: row.id,
   }));
+  if (row.entity === "notes" || row.entity === "reports") {
+    descs.push(...fileRefSyncDescs(uid, row.entity, Number(row.entity_id), before?.body || ""));
+  }
   return descs;
 }
 
 async function currentStateOf(db, row) {
   if (row.entity === "settings") {
     return db.prepare("SELECT key, value FROM settings WHERE user_id = ? AND key = ?")
-      .bind(USER_ID, row.entity_id).first();
+      .bind(uidOf(db), row.entity_id).first();
   }
   if (ENTITY_COLUMNS[row.entity]) return fetchRowById(db, row.entity, Number(row.entity_id));
   return null;
@@ -1379,7 +1461,7 @@ const RESTORE_POINT_LIMIT = 1000;
 async function handleAdminHistory(request, env, db, url, segs) {
   // 관리 기록/복원은 로그인 세션 전용 (API 토큰 단독 접근 차단)
   if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
-  await Promise.all([ensureHistory(db), ensureNotePins(db)]);
+  await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
 
   if (request.method === "GET" && segs.length === 2) {
     const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
@@ -1390,7 +1472,7 @@ async function handleAdminHistory(request, env, db, url, segs) {
     const from = (url.searchParams.get("from") || "").trim();
     const to = (url.searchParams.get("to") || "").trim();
     let where = "user_id = ?";
-    const binds = [USER_ID];
+    const binds = [uidOf(db)];
     if (menu) { where += " AND menu = ?"; binds.push(menu); }
     if (actor) { where += " AND actor = ?"; binds.push(actor); }
     if (q) {
@@ -1408,7 +1490,7 @@ async function handleAdminHistory(request, env, db, url, segs) {
         .bind(...binds, limit, offset).all(),
       db.prepare(`SELECT COUNT(*) AS c FROM history WHERE ${where}`).bind(...binds).first(),
       db.prepare("SELECT DISTINCT menu FROM history WHERE user_id = ? ORDER BY menu")
-        .bind(USER_ID).all(),
+        .bind(uidOf(db)).all(),
     ]);
     return json({
       history: rowsRes.results,
@@ -1424,12 +1506,12 @@ async function handleAdminHistory(request, env, db, url, segs) {
       `SELECT COUNT(*) AS c, MIN(created_at) AS oldest, MAX(created_at) AS newest,
               COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS bytes
        FROM history WHERE user_id = ? AND created_at < ?`
-    ).bind(USER_ID, cutoff).first();
+    ).bind(uidOf(db), cutoff).first();
     const count = stat?.c ?? 0;
     if (count > 0) {
       await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?")
-        .bind(USER_ID, cutoff).run();
-      lastHistoryPruneAt = Date.now();
+        .bind(uidOf(db), cutoff).run();
+      lastHistoryPruneByUser.set(uidOf(db), Date.now());
       await recordHistory(db, {
         actor: "사용자", entity: "history", entityId: null,
         menu: "관리", title: "변경 기록 정리", action: "삭제",
@@ -1451,7 +1533,7 @@ async function handleAdminHistory(request, env, db, url, segs) {
     if (!id) return json({ error: "bad id" }, 400);
     const mode = url.searchParams.get("mode") === "point" ? "point" : "single";
     const target = await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?")
-      .bind(USER_ID, id).first();
+      .bind(uidOf(db), id).first();
     if (!target) return json({ error: "not found" }, 404);
     if (target.entity === "passkeys") {
       return json({ error: "패스키 등록 기록은 복원할 수 없습니다." }, 400);
@@ -1468,12 +1550,12 @@ async function handleAdminHistory(request, env, db, url, segs) {
     const rows = mode === "point"
       ? (await db.prepare(
           "SELECT id, created_at, actor, menu, title, action, summary FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?")
-          .bind(USER_ID, id, RESTORE_POINT_LIMIT + 1).all()).results
+          .bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results
       : [target];
     const laterSame = mode === "single"
       ? (await db.prepare(
           "SELECT COUNT(*) AS c FROM history WHERE user_id = ? AND entity = ? AND entity_id IS ? AND id > ?")
-          .bind(USER_ID, target.entity, target.entity_id, id).first())?.c ?? 0
+          .bind(uidOf(db), target.entity, target.entity_id, id).first())?.c ?? 0
       : 0;
     return json({
       mode, count: rows.length, over_limit: rows.length > RESTORE_POINT_LIMIT,
@@ -1493,9 +1575,9 @@ async function handleAdminHistory(request, env, db, url, segs) {
     const rows = mode === "point"
       ? (await db.prepare(
           "SELECT * FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?")
-          .bind(USER_ID, id, RESTORE_POINT_LIMIT + 1).all()).results
+          .bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results
       : (await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?")
-          .bind(USER_ID, id).all()).results;
+          .bind(uidOf(db), id).all()).results;
     if (!rows.length) return json({ error: "not found" }, 404);
     if (rows.length > RESTORE_POINT_LIMIT) {
       return json({ error: `한 번에 ${RESTORE_POINT_LIMIT}건까지만 복원할 수 있습니다. 더 최근 시점을 선택해주세요.` }, 400);
@@ -1522,7 +1604,7 @@ async function handleAdminHistory(request, env, db, url, segs) {
     const descs = [];
     for (const row of restorableRows) {
       const current = await currentStateOf(db, row);
-      descs.push(...inverseDescs(row, current, batchId));
+      descs.push(...inverseDescs(row, current, batchId, uidOf(db)));
     }
     await execBatch(db, descs);
     return json({ ok: true, restored: restorableRows.length, batch_id: batchId });
@@ -1614,13 +1696,13 @@ function fxAverages(txRows, holdingUsdPrincipal) {
 
 async function getSummary(db) {
   const [holdingsRes, fxRes, latest] = await Promise.all([
-    db.prepare("SELECT * FROM holdings WHERE user_id = ? AND qty > 0").bind(USER_ID).all(),
+    db.prepare("SELECT * FROM holdings WHERE user_id = ? AND qty > 0").bind(uidOf(db)).all(),
     db.prepare(
       "SELECT date, type, fx, amount_krw FROM transactions WHERE user_id = ? AND type IN ('환전원화출금','환전원화출금취소')"
-    ).bind(USER_ID).all(),
+    ).bind(uidOf(db)).all(),
     db.prepare(
       "SELECT * FROM reports WHERE user_id = ? AND kind = '총수익률' ORDER BY date DESC LIMIT 1"
-    ).bind(USER_ID).first(),
+    ).bind(uidOf(db)).first(),
   ]);
 
   const holdings = holdingsRes.results;
@@ -1758,7 +1840,7 @@ async function fxFromReports(db) {
     `SELECT date, fx_rate FROM reports
      WHERE user_id = ? AND kind = '총수익률' AND fx_rate IS NOT NULL
      ORDER BY date DESC LIMIT 60`
-  ).bind(USER_ID).all()).results;
+  ).bind(uidOf(db)).all()).results;
   const byDate = new Map();
   for (const r of rows) if (!byDate.has(r.date)) byDate.set(r.date, r.fx_rate);
   const series = [...byDate.entries()]
@@ -1804,7 +1886,7 @@ async function weatherPlaces(db) {
   try {
     const row = db && await db.prepare(
       "SELECT value FROM settings WHERE user_id = ? AND key = 'weather_places'")
-      .bind(USER_ID).first();
+      .bind(uidOf(db)).first();
     const places = row ? JSON.parse(row.value) : null;
     if (Array.isArray(places) && places.length &&
         places.every((p) => p && p.id && p.name &&
@@ -2155,7 +2237,7 @@ async function newsStockSources(db) {
   try {
     const row = db && await db.prepare(
       "SELECT value FROM settings WHERE user_id = ? AND key = 'news_stocks'")
-      .bind(USER_ID).first();
+      .bind(uidOf(db)).first();
     list = row ? JSON.parse(row.value) : null;
   } catch { /* 설정 조회 실패 시 일반 폴백 */ }
   if (!Array.isArray(list) || !list.length) {
@@ -2447,22 +2529,24 @@ async function fetchNewsTab(tab, db = null) {
 }
 
 // Cache API(전역 캐시, DB 아님) — isolate가 바뀌어도 캐시가 살아남는다.
-const newsCacheKey = (origin, tab) => new Request(`${origin}/__news_cache/v3/${tab}`);
+// stocks 탭은 사용자별 settings.news_stocks에 의존하므로 캐시 키를 사용자별로 분리한다.
+const newsScopeKey = (tab, db) => (tab === "stocks" ? `u${uidOf(db)}:stocks` : tab);
+const newsCacheKey = (origin, scopeKey) => new Request(`${origin}/__news_cache/v3/${scopeKey}`);
 
-async function readNewsEdgeCache(origin, tab) {
+async function readNewsEdgeCache(origin, scopeKey) {
   try {
     if (typeof caches === "undefined" || !caches.default) return null;
-    const hit = await caches.default.match(newsCacheKey(origin, tab));
+    const hit = await caches.default.match(newsCacheKey(origin, scopeKey));
     if (!hit) return null;
     const entry = await hit.json();
     return entry?.data ? entry : null;
   } catch { return null; }
 }
 
-async function writeNewsEdgeCache(origin, tab, entry) {
+async function writeNewsEdgeCache(origin, scopeKey, entry) {
   try {
     if (typeof caches === "undefined" || !caches.default) return;
-    await caches.default.put(newsCacheKey(origin, tab), new Response(JSON.stringify(entry), {
+    await caches.default.put(newsCacheKey(origin, scopeKey), new Response(JSON.stringify(entry), {
       headers: {
         "content-type": "application/json",
         "cache-control": `public, max-age=${Math.floor(NEWS_STALE_MS / 1000)}`,
@@ -2472,24 +2556,29 @@ async function writeNewsEdgeCache(origin, tab, entry) {
 }
 
 async function refreshNews(tab, origin, db = null) {
+  const scopeKey = newsScopeKey(tab, db);
   const data = await fetchNewsTab(tab, db);
   const entry = { at: Date.now(), data };
-  newsCache.set(tab, entry);
-  await writeNewsEdgeCache(origin, tab, entry);
+  newsCache.set(scopeKey, entry);
+  await writeNewsEdgeCache(origin, scopeKey, entry);
   return entry;
 }
 
 // API 실패 원인 기록 (D1 api_errors, 30일 보관). Pages 로그를 API로 볼 수 없어
 // 500뿐 아니라 뉴스처럼 내부에서 잡아 502로 반환하는 실패도 여기에 남긴다.
+const apiErrorsReadyByDb = new WeakSet();
 async function recordApiError(db, { root, method = "GET", actor = "사용자", status = null, message, stack = "" }) {
   if (!db) return;
   try {
-    await db.prepare(`CREATE TABLE IF NOT EXISTS api_errors (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      root TEXT, method TEXT, actor TEXT, message TEXT, stack TEXT)`).run();
-    try { await db.prepare("ALTER TABLE api_errors ADD COLUMN status INTEGER").run(); }
-    catch { /* 이미 있음 */ }
+    await ensureOnce(apiErrorsReadyByDb, db, async () => {
+      await db.prepare(`CREATE TABLE IF NOT EXISTS api_errors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        root TEXT, method TEXT, actor TEXT, message TEXT, stack TEXT, status INTEGER)`).run();
+      try { await db.prepare("ALTER TABLE api_errors ADD COLUMN status INTEGER").run(); }
+      catch { /* 이미 있음 */ }
+      await db.prepare("CREATE INDEX IF NOT EXISTS idx_api_errors_created ON api_errors(created_at DESC)").run();
+    });
     await db.prepare(
       "INSERT INTO api_errors (root, method, actor, status, message, stack) VALUES (?, ?, ?, ?, ?, ?)"
     ).bind(root, method, actor, status,
@@ -2610,10 +2699,12 @@ async function getNewsFromDb(tab, db) {
 }
 
 async function getNews(tab, { ctx = null, origin = "https://kdj-lighthouse.pages.dev", db = null } = {}) {
-  const fromDb = await getNewsFromDb(tab, db);
+  // 크론 news_items.stocks는 기본 사용자 기준이므로 타 사용자의 stocks 탭은 개인 RSS+캐시를 쓴다
+  const fromDb = (tab === "stocks" && uidOf(db) !== DEFAULT_USER_ID) ? null : await getNewsFromDb(tab, db);
   if (fromDb) return fromDb;
-  let entry = newsCache.get(tab) || await readNewsEdgeCache(origin, tab);
-  if (entry && !newsCache.has(tab)) newsCache.set(tab, entry);
+  const scopeKey = newsScopeKey(tab, db);
+  let entry = newsCache.get(scopeKey) || await readNewsEdgeCache(origin, scopeKey);
+  if (entry && !newsCache.has(scopeKey)) newsCache.set(scopeKey, entry);
   const age = entry ? Date.now() - entry.at : Infinity;
   if (entry && age < NEWS_FRESH_MS) return entry.data;
   if (entry && age < NEWS_STALE_MS) {
@@ -2637,7 +2728,7 @@ async function handleHoldings(request, env, db, segs, actor) {
   if (request.method === "GET" && segs.length === 1) {
     const rows = (await db.prepare(
       "SELECT * FROM holdings WHERE user_id = ? ORDER BY eval_krw DESC"
-    ).bind(USER_ID).all()).results;
+    ).bind(uidOf(db)).all()).results;
     return json({ holdings: rows });
   }
   if (request.method === "POST" && segs.length === 1) {
@@ -2662,7 +2753,7 @@ async function handleHoldings(request, env, db, segs, actor) {
     }
     const before = await db.prepare(
       "SELECT * FROM holdings WHERE user_id = ? AND account = ? AND name = ?")
-      .bind(USER_ID, String(b.account).trim(), String(b.name).trim()).first();
+      .bind(uidOf(db), String(b.account).trim(), String(b.name).trim()).first();
     const vals = {
       name: String(b.name).trim(),
       ticker: "ticker" in b ? (b.ticker || null) : (before?.ticker ?? null),
@@ -2677,13 +2768,13 @@ async function handleHoldings(request, env, db, segs, actor) {
       eval_krw: "eval_krw" in b ? numOrNull(b.eval_krw) : (before?.eval_krw ?? null),
       return_rate: "return_rate" in b ? numOrNull(b.return_rate) : (before?.return_rate ?? null),
     };
-    const rowId = before?.id ?? await nextRowId(db, "holdings");
-    const after = { ...before, id: rowId, user_id: USER_ID, ...vals,
+    const isNew = !before;
+    const after = { ...before, id: before?.id ?? null, user_id: uidOf(db), ...vals,
       version: (before?.version ?? 0) + 1 };
     const results = await atomicWrite(db, [{
-      sql: `INSERT INTO holdings (id, user_id, name, ticker, market, account, qty, avg_price,
+      sql: `INSERT INTO holdings (user_id, name, ticker, market, account, qty, avg_price,
          currency, purchase_fx, target_weight, current_price, eval_krw, return_rate)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, account, name) DO UPDATE SET
          ticker=excluded.ticker, market=excluded.market, qty=excluded.qty,
          avg_price=excluded.avg_price, currency=excluded.currency,
@@ -2691,10 +2782,16 @@ async function handleHoldings(request, env, db, segs, actor) {
          current_price=excluded.current_price, eval_krw=excluded.eval_krw,
          return_rate=excluded.return_rate,
          version=holdings.version + 1, updated_at=datetime('now')`,
-      binds: [rowId, USER_ID, vals.name, vals.ticker, vals.market, vals.account,
+      binds: [uidOf(db), vals.name, vals.ticker, vals.market, vals.account,
         vals.qty, vals.avg_price, vals.currency, vals.purchase_fx, vals.target_weight,
         vals.current_price, vals.eval_krw, vals.return_rate],
-    }], [rowChangeDesc(actor, "holdings", before, after)]);
+    }], [rowChangeDesc(actor, "holdings", before, after, null, false, isNew)]);
+    let rowId = before?.id ?? (Number(results[0]?.meta?.last_row_id) || null);
+    if (!rowId) {
+      const saved = await db.prepare("SELECT id FROM holdings WHERE user_id = ? AND account = ? AND name = ?")
+        .bind(uidOf(db), vals.account, vals.name).first();
+      rowId = saved?.id ?? null;
+    }
     return json({ ok: true, changes: results[0]?.meta?.changes ?? null, id: rowId });
   }
   if (request.method === "DELETE" && segs.length === 2) {
@@ -2703,7 +2800,7 @@ async function handleHoldings(request, env, db, segs, actor) {
     const before = await fetchRowById(db, "holdings", id);
     const results = await atomicWrite(db, [{
       sql: "DELETE FROM holdings WHERE user_id = ? AND id = ?",
-      binds: [USER_ID, id],
+      binds: [uidOf(db), id],
     }], [before ? rowChangeDesc(actor, "holdings", before, null, null, true) : null]);
     return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
@@ -2737,7 +2834,7 @@ async function handleHoldings(request, env, db, segs, actor) {
     const conflict = versionConflict(before, b);
     if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
     sets.push("version = version + 1", "updated_at = datetime('now')");
-    binds.push(USER_ID, id);
+    binds.push(uidOf(db), id);
     if (versionGuardSql(b)) binds.push(Number(b.expected_version));
     const after = { ...before, ...vals, version: (before.version ?? 1) + 1 };
     const results = await atomicWrite(db, [{
@@ -2769,7 +2866,7 @@ async function handleTransactions(request, db, url, segs, actor) {
     }
     const before = await db.prepare(
       "SELECT * FROM transactions WHERE user_id = ? AND row_hash = ?")
-      .bind(USER_ID, String(b.row_hash)).first();
+      .bind(uidOf(db), String(b.row_hash)).first();
     const cols = ["date", "section", "type", "name", "code", ...TX_NUM_FIELDS, "row_hash"];
     const vals = {
       date: b.date, section: String(b.section), type: String(b.type),
@@ -2778,15 +2875,21 @@ async function handleTransactions(request, db, url, segs, actor) {
       row_hash: String(b.row_hash),
     };
     for (const f of TX_NUM_FIELDS) vals[f] = f in b ? numOrNull(b[f]) : (before?.[f] ?? null);
-    const rowId = before?.id ?? await nextRowId(db, "transactions");
-    const after = { ...before, id: rowId, user_id: USER_ID, ...vals };
-    await atomicWrite(db, [{
-      sql: `INSERT INTO transactions (id, user_id, ${cols.join(", ")})
-       VALUES (?, ?, ${cols.map(() => "?").join(", ")})
+    const isNew = !before;
+    const after = { ...before, id: before?.id ?? null, user_id: uidOf(db), ...vals };
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO transactions (user_id, ${cols.join(", ")})
+       VALUES (?, ${cols.map(() => "?").join(", ")})
        ON CONFLICT(user_id, row_hash) DO UPDATE SET
          ${cols.filter((c) => c !== "row_hash").map((c) => `${c} = excluded.${c}`).join(", ")}`,
-      binds: [rowId, USER_ID, ...cols.map((c) => vals[c])],
-    }], [rowChangeDesc(actor, "transactions", before, after)]);
+      binds: [uidOf(db), ...cols.map((c) => vals[c])],
+    }], [rowChangeDesc(actor, "transactions", before, after, null, false, isNew)]);
+    let rowId = before?.id ?? (Number(results[0]?.meta?.last_row_id) || null);
+    if (!rowId) {
+      const saved = await db.prepare("SELECT id FROM transactions WHERE user_id = ? AND row_hash = ?")
+        .bind(uidOf(db), vals.row_hash).first();
+      rowId = saved?.id ?? null;
+    }
     return json({ ok: true, id: rowId });
   }
   if (request.method === "DELETE" && segs.length === 2) {
@@ -2795,7 +2898,7 @@ async function handleTransactions(request, db, url, segs, actor) {
     const before = await fetchRowById(db, "transactions", id);
     const results = await atomicWrite(db, [{
       sql: "DELETE FROM transactions WHERE user_id = ? AND id = ?",
-      binds: [USER_ID, id],
+      binds: [uidOf(db), id],
     }], [before ? rowChangeDesc(actor, "transactions", before, null, null, true) : null]);
     return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
@@ -2807,7 +2910,7 @@ async function handleTransactions(request, db, url, segs, actor) {
   const pg = pageParams(url, 200, 1000);
 
   let where = "user_id = ?";
-  const binds = [USER_ID];
+  const binds = [uidOf(db)];
   if (from) { where += " AND date >= ?"; binds.push(from); }
   if (to) { where += " AND date <= ?"; binds.push(to); }
   if (type) { where += " AND type = ?"; binds.push(type); }
@@ -2820,7 +2923,7 @@ async function handleTransactions(request, db, url, segs, actor) {
     db.prepare(`SELECT * FROM transactions WHERE ${where} ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`)
       .bind(...binds, pg.limit, pg.offset).all(),
     db.prepare(`SELECT COUNT(*) AS c FROM transactions WHERE ${where}`).bind(...binds).first(),
-    db.prepare("SELECT DISTINCT type FROM transactions WHERE user_id = ? ORDER BY type").bind(USER_ID).all(),
+    db.prepare("SELECT DISTINCT type FROM transactions WHERE user_id = ? ORDER BY type").bind(uidOf(db)).all(),
     // 차트용 월×거래구분 집계 (필터 전체 적용, 표 limit과 무관).
     // 금액은 amount_krw 합계 — 달러 거래도 거래 시점 환율로 환산된 원화값이 들어 있음.
     db.prepare(`SELECT substr(date, 1, 7) AS ym, type, COUNT(*) AS c,
@@ -2870,7 +2973,7 @@ async function handleReports(request, env, db, url, segs, actor) {
                length(COALESCE(body, '')) AS body_len
                ${rq ? ", " + snippetSql("body") + " AS snippet" : ""}
                FROM reports WHERE user_id = ?`;
-    const binds = rq ? [rq, rq, USER_ID] : [USER_ID];
+    const binds = rq ? [rq, rq, uidOf(db)] : [uidOf(db)];
     if (rq) {
       sql += " AND (date LIKE ? ESCAPE '\\' OR kind LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')";
       binds.push(likePat(rq), likePat(rq), likePat(rq));
@@ -2881,7 +2984,7 @@ async function handleReports(request, env, db, url, segs, actor) {
       const dateWhere = rq
         ? "user_id = ? AND (date LIKE ? ESCAPE '\\' OR kind LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"
         : "user_id = ?";
-      const dateBinds = rq ? [USER_ID, likePat(rq), likePat(rq), likePat(rq)] : [USER_ID];
+      const dateBinds = rq ? [uidOf(db), likePat(rq), likePat(rq), likePat(rq)] : [uidOf(db)];
       const countRes = await db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM reports WHERE ${dateWhere}`)
         .bind(...dateBinds).first();
       total = countRes?.c ?? 0;
@@ -2896,7 +2999,7 @@ async function handleReports(request, env, db, url, segs, actor) {
     const countWhere = rq
       ? "user_id = ? AND (date LIKE ? ESCAPE '\\' OR kind LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"
       : "user_id = ?";
-    const countBinds = rq ? [USER_ID, likePat(rq), likePat(rq), likePat(rq)] : [USER_ID];
+    const countBinds = rq ? [uidOf(db), likePat(rq), likePat(rq), likePat(rq)] : [uidOf(db)];
     const [rows, countRes] = await Promise.all([
       db.prepare(sql).bind(...binds).all().then((r) => r.results),
       db.prepare(`SELECT COUNT(*) AS c FROM reports WHERE ${countWhere}`).bind(...countBinds).first(),
@@ -2907,12 +3010,12 @@ async function handleReports(request, env, db, url, segs, actor) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     const row = await db.prepare("SELECT * FROM reports WHERE user_id = ? AND id = ?")
-      .bind(USER_ID, id).first();
+      .bind(uidOf(db), id).first();
     if (!row) return json({ error: "not found" }, 404);
     // 같은 날짜의 다른 종류 행까지 합쳐서 상세로 내려줌
     const siblings = (await db.prepare(
       "SELECT * FROM reports WHERE user_id = ? AND date = ? ORDER BY id")
-      .bind(USER_ID, row.date).all()).results;
+      .bind(uidOf(db), row.date).all()).results;
     const metric = siblings.find((r) => r.kind === "총수익률") || row;
     const summary = siblings.find((r) => r.kind === "총수익률")?.body || null;
     const reportBody = siblings
@@ -2948,7 +3051,7 @@ async function handleReports(request, env, db, url, segs, actor) {
     }
     const before = await db.prepare(
       "SELECT * FROM reports WHERE user_id = ? AND date = ? AND kind = ?")
-      .bind(USER_ID, b.date, b.kind).first();
+      .bind(uidOf(db), b.date, b.kind).first();
     const vals = {
       date: b.date, kind: b.kind,
       total_eval_krw: "total_eval_krw" in b ? numOrNull(b.total_eval_krw) : (before?.total_eval_krw ?? null),
@@ -2958,28 +3061,42 @@ async function handleReports(request, env, db, url, segs, actor) {
       fx_pnl_krw: "fx_pnl_krw" in b ? numOrNull(b.fx_pnl_krw) : (before?.fx_pnl_krw ?? null),
       body: "body" in b ? (b.body ?? null) : (before?.body ?? null),
     };
-    const rowId = before?.id ?? await nextRowId(db, "reports");
-    const after = { ...before, id: rowId, user_id: USER_ID, ...vals };
-    await atomicWrite(db, [{
-      sql: `INSERT INTO reports (id, user_id, date, kind, total_eval_krw, principal_krw, return_rate, fx_rate, fx_pnl_krw, body)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const isNew = !before;
+    const after = { ...before, id: before?.id ?? null, user_id: uidOf(db), ...vals };
+    await ensureFileRefs(db);
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO reports (user_id, date, kind, total_eval_krw, principal_krw, return_rate, fx_rate, fx_pnl_krw, body)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, date, kind) DO UPDATE SET
          total_eval_krw=excluded.total_eval_krw, principal_krw=excluded.principal_krw,
          return_rate=excluded.return_rate, fx_rate=excluded.fx_rate,
          fx_pnl_krw=excluded.fx_pnl_krw, body=excluded.body`,
-      binds: [rowId, USER_ID, vals.date, vals.kind, vals.total_eval_krw,
+      binds: [uidOf(db), vals.date, vals.kind, vals.total_eval_krw,
         vals.principal_krw, vals.return_rate, vals.fx_rate, vals.fx_pnl_krw, vals.body],
-    }], [rowChangeDesc(actor, "reports", before, after)]);
+    }], [rowChangeDesc(actor, "reports", before, after, null, false, isNew)]);
+    let rowId = before?.id ?? (Number(results[0]?.meta?.last_row_id) || null);
+    if (!rowId) {
+      const saved = await db.prepare("SELECT id FROM reports WHERE user_id = ? AND date = ? AND kind = ?")
+        .bind(uidOf(db), vals.date, vals.kind).first();
+      rowId = saved?.id ?? null;
+    }
+    if (rowId && (before?.body ?? null) !== (vals.body ?? null)) {
+      await execBatch(db, fileRefSyncDescs(uidOf(db), "reports", rowId, vals.body));
+    }
     return json({ ok: true, id: rowId });
   }
   if (request.method === "DELETE" && segs.length === 2) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     const before = await fetchRowById(db, "reports", id);
+    await ensureFileRefs(db);
     const results = await atomicWrite(db, [{
       sql: "DELETE FROM reports WHERE user_id = ? AND id = ?",
-      binds: [USER_ID, id],
-    }], [before ? rowChangeDesc(actor, "reports", before, null, null, true) : null]);
+      binds: [uidOf(db), id],
+    }], [
+      before ? rowChangeDesc(actor, "reports", before, null, null, true) : null,
+      { sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ? AND entity_id = ?", binds: [uidOf(db), "reports", id] },
+    ]);
     return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
   return null;
@@ -2995,9 +3112,12 @@ async function handleEvents(request, db, url, segs, actor) {
     const eq = (url.searchParams.get("q") || "").trim();
     const pg = pageParams(url, eq ? 100 : 1000, 2000);
     let sql = "SELECT id, title, date, end_date, category, priority, focus, done, notion_url, version FROM events WHERE user_id = ?";
-    const binds = [USER_ID];
-    if (to) { sql += " AND substr(date, 1, 10) <= ?"; binds.push(to); }
-    if (from) { sql += " AND substr(COALESCE(end_date, date), 1, 10) >= ?"; binds.push(from); }
+    const binds = [uidOf(db)];
+    if (to) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(to)) { sql += " AND date < ?"; binds.push(addDaysIsoStr(to, 1)); }
+      else { sql += " AND date <= ?"; binds.push(to + "\uffff"); }
+    }
+    if (from) { sql += " AND ((end_date IS NULL AND date >= ?) OR end_date >= ?)"; binds.push(from, from); }
     if (eq) {
       sql += " AND (title LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')";
       binds.push(likePat(eq), likePat(eq));
@@ -3017,17 +3137,19 @@ async function handleEvents(request, db, url, segs, actor) {
     const idemKey = idempotencyKeyOf(request, b);
     const dup = await findIdempotent(db, idemKey);
     if (dup) return json({ ok: true, id: Number(dup.entity_id), duplicate: true });
-    const rowId = await nextRowId(db, "events");
-    const created = { id: rowId, user_id: USER_ID, title: b.title.trim(), date: b.date,
+    const created = { id: null, user_id: uidOf(db), title: b.title.trim(), date: b.date,
       end_date: b.end_date || null, category: b.category || null,
       priority: b.priority || null, focus: b.focus || null, done: b.done ? 1 : 0,
       notion_url: b.notion_url || null, version: 1 };
-    await atomicWrite(db, [{
-      sql: "INSERT INTO events (id, user_id, title, date, end_date, category, priority, focus, done, notion_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      binds: [rowId, USER_ID, created.title, created.date, created.end_date,
+    const results = await atomicWrite(db, [{
+      sql: "INSERT INTO events (user_id, title, date, end_date, category, priority, focus, done, notion_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      binds: [uidOf(db), created.title, created.date, created.end_date,
         created.category, created.priority, created.focus, created.done, created.notion_url],
-    }, idempotencyDesc(idemKey, "events", rowId)],
-    [rowChangeDesc(actor, "events", null, created)]);
+    }], [
+      rowChangeDesc(actor, "events", null, created, null, false, true),
+      idempotencyDesc(idemKey, "events", null, { fromHistoryLastId: true, userId: uidOf(db) }),
+    ]);
+    const rowId = Number(results[0]?.meta?.last_row_id);
     return json({ ok: true, id: rowId });
   }
   if (segs.length === 2) {
@@ -3037,7 +3159,7 @@ async function handleEvents(request, db, url, segs, actor) {
       const before = await fetchRowById(db, "events", id);
       const results = await atomicWrite(db, [{
         sql: "DELETE FROM events WHERE user_id = ? AND id = ?",
-        binds: [USER_ID, id],
+        binds: [uidOf(db), id],
       }], [before ? rowChangeDesc(actor, "events", before, null, null, true) : null]);
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
     }
@@ -3082,7 +3204,7 @@ async function handleEvents(request, db, url, segs, actor) {
         let endDate = "end_date" in b ? (b.end_date || null) : undefined;
         if (startDate === null || endDate === undefined) {
           const cur = await db.prepare("SELECT date, end_date FROM events WHERE user_id = ? AND id = ?")
-            .bind(USER_ID, id).first();
+            .bind(uidOf(db), id).first();
           if (cur) {
             if (startDate === null) startDate = cur.date;
             if (endDate === undefined) endDate = cur.end_date;
@@ -3097,7 +3219,7 @@ async function handleEvents(request, db, url, segs, actor) {
       const conflict = versionConflict(before, b);
       if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
       sets.push("version = version + 1");
-      binds.push(USER_ID, id);
+      binds.push(uidOf(db), id);
       if (versionGuardSql(b)) binds.push(Number(b.expected_version));
       const after = { ...before, ...vals, version: (before.version ?? 1) + 1 };
       const results = await atomicWrite(db, [{
@@ -3129,7 +3251,7 @@ async function handleEvents(request, db, url, segs, actor) {
       if (bad) return json({ error: bad }, 400);
       const binds = [
         String(b.title).trim(), b.date, b.end_date || null, b.category || null,
-        b.priority || null, b.focus || null, b.done ? 1 : 0, USER_ID, id,
+        b.priority || null, b.focus || null, b.done ? 1 : 0, uidOf(db), id,
       ];
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
       const after = { ...before, title: String(b.title).trim(), date: b.date,
@@ -3165,7 +3287,10 @@ const SHORTCUT_TOKEN_DDL = `CREATE TABLE IF NOT EXISTS shortcut_tokens (
 
 const shortcutTokenReadyByDb = new WeakSet();
 function ensureShortcutTokens(db) {
-  return ensureOnce(shortcutTokenReadyByDb, db, () => db.prepare(SHORTCUT_TOKEN_DDL).run());
+  return ensureOnce(shortcutTokenReadyByDb, db, async () => {
+    await db.prepare(SHORTCUT_TOKEN_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_shortcut_tokens_hash ON shortcut_tokens(token_hash)").run();
+  });
 }
 
 async function sha256Hex(text) {
@@ -3884,36 +4009,40 @@ function parsePhotoExpenseOcr(text) {
   return { format: "toss", items, skipped, diag: tossDiag() };
 }
 
-// 단축어 토큰 검증. 실패하면 응답 객체, 성공하면 null.
+// 단축어 토큰 검증. token_hash로 역조회해 해당 토큰 소유자의 user_id를 반환한다.
 async function verifyShortcutToken(request, db) {
   const retryAfter = await authRateRetryAfter(db, "shortcut", request);
-  if (retryAfter) return tooManyAttempts(retryAfter);
+  if (retryAfter) return { denied: tooManyAttempts(retryAfter), userId: null };
   await ensureShortcutTokens(db);
   const header = request.headers.get("authorization") || "";
   const presented = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-  const row = await db.prepare(
-    "SELECT token_hash FROM shortcut_tokens WHERE user_id = ?").bind(USER_ID).first();
-  const ok = !!row && !!presented &&
-    timingSafeEq(await sha256Hex(presented), row.token_hash);
+  const hash = presented ? await sha256Hex(presented) : "";
+  const row = hash
+    ? await db.prepare("SELECT user_id, token_hash FROM shortcut_tokens WHERE token_hash = ?").bind(hash).first()
+    : null;
+  const ok = !!row && !!hash && timingSafeEq(hash, row.token_hash);
   if (!ok) {
     // 사유 코드만 남긴다 (토큰 값·헤더 원문은 기록 금지). detail은
     // api_errors 메시지에 붙어 관리 페이지에서 구분할 수 있다.
+    const anyToken = (!header || !header.startsWith("Bearer ") || !presented || /\s/.test(presented))
+      ? true
+      : !!(await db.prepare("SELECT 1 AS ok FROM shortcut_tokens LIMIT 1").first());
     const reason = !header ? "no_header"
       : !header.startsWith("Bearer ") ? "bad_scheme"
       : !presented ? "empty_token"
       : /\s/.test(presented) ? "token_has_space"
-      : !row ? "no_token_issued"
+      : !anyToken ? "no_token_issued"
       : "token_mismatch";
     await recordAuthFailure(db, "shortcut", request);
-    return json({ error: "unauthorized", detail: `shortcut_auth:${reason}` }, 401);
+    return { denied: json({ error: "unauthorized", detail: `shortcut_auth:${reason}` }, 401), userId: null };
   }
   await clearAuthFailures(db, "shortcut", request);
-  return null;
+  return { denied: null, userId: Number(row.user_id) || DEFAULT_USER_ID };
 }
 
 async function touchShortcutToken(db) {
   await db.prepare("UPDATE shortcut_tokens SET last_used_at = ? WHERE user_id = ?")
-    .bind(new Date().toISOString(), USER_ID).run().catch(() => {});
+    .bind(new Date().toISOString(), uidOf(db)).run().catch(() => {});
 }
 
 
@@ -3990,7 +4119,7 @@ function ensureExpenseSource(db) {
         db.prepare(
           `SELECT key FROM settings WHERE user_id = ?
              AND key IN ('name_lock_backfilled', 'name_alias_backfilled', 'field_locks_backfilled')`
-        ).bind(USER_ID).all().catch(() => ({ results: [] })),
+        ).bind(uidOf(db)).all().catch(() => ({ results: [] })),
       ]);
       const colNames = new Set((infoRes.results || []).map((c) => c.name));
       for (const [col, def] of EXPENSE_EXTRA_COLS) {
@@ -4023,10 +4152,10 @@ function ensureExpenseSource(db) {
                                   AND json_extract(h2.before_json, '$.name') IS NOT NULL
                                   AND json_extract(h2.before_json, '$.name') <> json_extract(h2.after_json, '$.name'))
               )`
-          ).bind(USER_ID).run();
+          ).bind(uidOf(db)).run();
           await db.prepare(
             "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_lock_backfilled', '1')"
-          ).bind(USER_ID).run();
+          ).bind(uidOf(db)).run();
         }
       } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
       // 별칭 소급 (1회): 잠금 소급과 같은 기준으로, 현재 이름이 마지막
@@ -4038,7 +4167,7 @@ function ensureExpenseSource(db) {
             `SELECT entity_id, before_json, after_json FROM history
               WHERE user_id = ? AND entity = 'expenses' AND actor = '사용자'
                 AND action = '수정' ORDER BY id`
-          ).bind(USER_ID).all()).results;
+          ).bind(uidOf(db)).all()).results;
           const byRow = new Map();
           for (const h of hist) {
             let before, after;
@@ -4061,12 +4190,12 @@ function ensureExpenseSource(db) {
             if (aliases !== row.name_aliases) {
               await db.prepare(
                 "UPDATE expenses SET name_aliases = ? WHERE user_id = ? AND id = ?"
-              ).bind(aliases, USER_ID, id).run();
+              ).bind(aliases, uidOf(db), id).run();
             }
           }
           await db.prepare(
             "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_alias_backfilled', '1')"
-          ).bind(USER_ID).run();
+          ).bind(uidOf(db)).run();
         }
       } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
       // 필드 잠금 소급 (1회): 변경 기록에서 사용자가 바꾼 필드 중 현재
@@ -4079,7 +4208,7 @@ function ensureExpenseSource(db) {
             `SELECT entity_id, before_json, after_json FROM history
               WHERE user_id = ? AND entity = 'expenses' AND actor = '사용자'
                 AND action = '수정' ORDER BY id`
-          ).bind(USER_ID).all()).results;
+          ).bind(uidOf(db)).all()).results;
           const byRow = new Map(); // id -> field -> 마지막 수동 수정 결과값
           for (const h of hist) {
             let before, after;
@@ -4096,7 +4225,7 @@ function ensureExpenseSource(db) {
           }
           const nameLockedRows = (await db.prepare(
             "SELECT id FROM expenses WHERE user_id = ? AND COALESCE(name_locked, 0) = 1"
-          ).bind(USER_ID).all()).results;
+          ).bind(uidOf(db)).all()).results;
           for (const r of nameLockedRows) {
             if (!byRow.has(r.id)) byRow.set(r.id, {});
           }
@@ -4111,12 +4240,12 @@ function ensureExpenseSource(db) {
             if (locked !== row.locked_fields) {
               await db.prepare(
                 "UPDATE expenses SET locked_fields = ? WHERE user_id = ? AND id = ?"
-              ).bind(locked, USER_ID, id).run();
+              ).bind(locked, uidOf(db), id).run();
             }
           }
           await db.prepare(
             "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'field_locks_backfilled', '1')"
-          ).bind(USER_ID).run();
+          ).bind(uidOf(db)).run();
         }
       } catch { /* 소급 실패는 본 기능에 영향 주지 않음 */ }
   });
@@ -4177,12 +4306,13 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
   for (const item of items) {
     // 금액/결제일시를 수동 수정한 행은 날짜+금액이 어긋나도 이름이 맞으면
     // 같은 건으로 본다 (새 행 중복 생성 방지, 잠긴 필드는 아래서 안 건드림).
+    const itemDay = item.paid_at.slice(0, 10);
     const rows = (await db.prepare(
       `SELECT * FROM expenses WHERE user_id = ?
-         AND substr(paid_at, 1, 10) BETWEEN date(?, '-7 day') AND date(?, '+7 day')
-         AND (amount = ? OR substr(paid_at, 1, 10) = ?) ORDER BY id`
-    ).bind(USER_ID, item.paid_at.slice(0, 10), item.paid_at.slice(0, 10),
-      item.amount, item.paid_at.slice(0, 10)).all()).results;
+         AND paid_at >= ? AND paid_at < ?
+         AND (amount = ? OR (paid_at >= ? AND paid_at < ?)) ORDER BY id`
+    ).bind(uidOf(db), addDaysIsoStr(itemDay, -7), addDaysIsoStr(itemDay, 8),
+      item.amount, itemDay, addDaysIsoStr(itemDay, 1)).all()).results;
     candidates.push(rows.filter((r) => {
       const sameDate = r.paid_at.slice(0, 10) === item.paid_at.slice(0, 10);
       const sameAmount = Number(r.amount) === Number(item.amount);
@@ -4271,27 +4401,27 @@ async function handlePhotoExpenses(db, items, format, skipped = 0, diag = null) 
         const after = { ...match, ...vals, version: (match.version ?? 1) + 1 };
         await atomicWrite(db, [{
           sql: `UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`,
-          binds: [...binds, USER_ID, match.id],
+          binds: [...binds, uidOf(db), match.id],
         }], [rowChangeDesc("단축어", "expenses", match, after, null, true)]);
       }
       continue;
     }
-    const rowId = await nextRowId(db, "expenses");
-    const row = { id: rowId, user_id: USER_ID, name: item.name, paid_at: item.paid_at,
+    const row = { id: null, user_id: uidOf(db), name: item.name, paid_at: item.paid_at,
       amount: item.amount, actual: item.taxi ? 0 : item.amount,
       card_discount: 0, prime: Number(item.prime) || 0,
       category: item.category, method: item.method,
       io: "지출", month: item.paid_at.slice(0, 7), notion_url: null,
       source: "사진입력", name_locked: 0, name_aliases: null, locked_fields: null,
       version: 1 };
-    await atomicWrite(db, [{
-      sql: `INSERT INTO expenses (id, user_id, name, paid_at, amount, actual, card_discount, prime,
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
         category, method, io, month, notion_url, source)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, '지출', ?, NULL, '사진입력')`,
-      binds: [rowId, USER_ID, item.name, item.paid_at, item.amount,
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, '지출', ?, NULL, '사진입력')`,
+      binds: [uidOf(db), item.name, item.paid_at, item.amount,
         item.taxi ? 0 : item.amount, Number(item.prime) || 0,
         item.category, item.method, item.paid_at.slice(0, 7)],
-    }], [rowChangeDesc("단축어", "expenses", null, row)]);
+    }], [rowChangeDesc("단축어", "expenses", null, row, null, false, true)]);
+    const rowId = Number(results[0]?.meta?.last_row_id);
     consumed.add(rowId); // 같은 배치의 다음 동일 건이 방금 만든 행과 매칭되지 않게
     created++;
   }
@@ -4320,8 +4450,9 @@ async function parseShortcutText(request) {
 }
 
 async function handleShortcutExpense(request, env, db) {
-  const denied = await verifyShortcutToken(request, db);
-  if (denied) return denied;
+  const auth = await verifyShortcutToken(request, db);
+  if (auth.denied) return auth.denied;
+  db = withUserDb(db, auth.userId);
   await ensureExpenseSource(db);
 
   const text = await parseShortcutText(request);
@@ -4377,9 +4508,10 @@ async function handleShortcutExpense(request, env, db) {
   // 중복 방지: 같은 금액 + 분 단위 일시 + 이름 일치. 문자 이름은 최대
   // 6글자 절단본이라 기존 전체 이름·수동 수정 전 별칭과 앞 6글자가
   // 맞으면 같은 건으로 본다 (전방 일치도 그대로 인정).
+  const paidMin = item.paid_at.slice(0, 16);
   const dupRows = (await db.prepare(
-    "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 16) = ?"
-  ).bind(USER_ID, item.paid_at.slice(0, 16)).all()).results;
+    "SELECT * FROM expenses WHERE user_id = ? AND paid_at >= ? AND paid_at < ?"
+  ).bind(uidOf(db), paidMin, nextMinuteIso(paidMin)).all()).results;
   const isDup = dupRows.some((r) => {
     const rn = r.name || "";
     return (expenseRowNameMatches6(r, item.name) ||
@@ -4389,21 +4521,21 @@ async function handleShortcutExpense(request, env, db) {
   if (isDup) return json({ ok: true, duplicate: true });
 
   await ensureVersionColumns(db);
-  const rowId = await nextRowId(db, "expenses");
-  const created = { id: rowId, user_id: USER_ID, name: item.name, paid_at: item.paid_at,
+  const created = { id: null, user_id: uidOf(db), name: item.name, paid_at: item.paid_at,
     amount: item.amount, actual: item.taxi ? 0 : item.amount,
     card_discount: 0, prime: 0, category: item.category, method: item.method,
     io: "지출", month: item.paid_at.slice(0, 7), notion_url: null,
     source: "자동입력", name_locked: 0, name_aliases: null, locked_fields: null,
     version: 1 };
-  await atomicWrite(db, [{
-    sql: `INSERT INTO expenses (id, user_id, name, paid_at, amount, actual, card_discount, prime,
+  const results = await atomicWrite(db, [{
+    sql: `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
       category, method, io, month, notion_url, source)
-     VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '자동입력')`,
-    binds: [rowId, USER_ID, item.name, item.paid_at, item.amount,
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '지출', ?, NULL, '자동입력')`,
+    binds: [uidOf(db), item.name, item.paid_at, item.amount,
       item.taxi ? 0 : item.amount, item.category, item.method,
       item.paid_at.slice(0, 7)],
-  }], [rowChangeDesc("단축어", "expenses", null, created)]);
+  }], [rowChangeDesc("단축어", "expenses", null, created, null, false, true)]);
+  const rowId = Number(results[0]?.meta?.last_row_id);
   await touchShortcutToken(db);
   return json({
     ok: true, id: rowId,
@@ -4719,8 +4851,9 @@ function parseBenefitOcr(text) {
 }
 
 async function handleShortcutBenefit(request, env, db) {
-  const denied = await verifyShortcutToken(request, db);
-  if (denied) return denied;
+  const auth = await verifyShortcutToken(request, db);
+  if (auth.denied) return auth.denied;
+  db = withUserDb(db, auth.userId);
   await touchShortcutToken(db);
   await ensureExpenseSource(db); // 이름 별칭 컬럼·소급 보장 후 매칭
   await ensureBenefitLedger(db);
@@ -4784,7 +4917,7 @@ async function applyBenefitItems(db, items) {
     if (sum == null) {
       const sumRow = await db.prepare(
         "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
-      ).bind(USER_ID, row.id, kind).first();
+      ).bind(uidOf(db), row.id, kind).first();
       sum = Number(sumRow?.s) || 0;
     }
     const field = kind === "discount" ? "card_discount" : "prime";
@@ -4802,7 +4935,7 @@ async function applyBenefitItems(db, items) {
     await atomicWrite(db, [...pendingDescs, {
       sql: `UPDATE expenses SET ${field} = ?, version = version + 1,
               updated_at = datetime('now') WHERE user_id = ? AND id = ?`,
-      binds: [next, USER_ID, row.id],
+      binds: [next, uidOf(db), row.id],
     }], [rowChangeDesc("단축어", "expenses", row, after, null, true)]);
     return true;
   };
@@ -4829,14 +4962,14 @@ async function applyBenefitItems(db, items) {
       `SELECT line_hash, component FROM shortcut_benefit_lines
         WHERE user_id = ? AND expense_id = ? AND kind = ? AND amount = ?
         ORDER BY created_at, line_hash`
-    ).bind(USER_ID, row.id, kind, amount).all()).results;
+    ).bind(uidOf(db), row.id, kind, amount).all()).results;
     const kept = [];
     const descs = [];
     for (const line of lines) {
       if (kept.some((k) => componentEquivalent(k.component, line.component))) {
         descs.push({
           sql: "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?",
-          binds: [USER_ID, line.line_hash],
+          binds: [uidOf(db), line.line_hash],
         });
       } else kept.push(line);
     }
@@ -4850,7 +4983,7 @@ async function applyBenefitItems(db, items) {
     seen.add(hash);
     const dup = await db.prepare(
       "SELECT expense_id, kind FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
-    ).bind(USER_ID, hash).first();
+    ).bind(uidOf(db), hash).first();
     // 해시가 같으면 그 원장 라인의 행을 그대로 쓴다. 행이 지워졌으면
     // 고아 원장 라인을 지우고 새로 매칭한다.
     let hashRow = null;
@@ -4859,7 +4992,7 @@ async function applyBenefitItems(db, items) {
       if (!hashRow) {
         await db.prepare(
           "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
-        ).bind(USER_ID, hash).run();
+        ).bind(uidOf(db), hash).run();
       }
     }
     // 매칭: 날짜(일) + 가맹점 일치 (현재 이름·수동 수정 전 별칭 모두). 정확 일치 > 핵심 이름 일치
@@ -4893,15 +5026,15 @@ async function applyBenefitItems(db, items) {
       return top[0].r;
     };
     const rows = (await db.prepare(
-      "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 10) = ? ORDER BY id"
-    ).bind(USER_ID, item.date).all()).results;
+      "SELECT * FROM expenses WHERE user_id = ? AND paid_at >= ? AND paid_at < ? ORDER BY id"
+    ).bind(uidOf(db), item.date, addDaysIsoStr(item.date, 1)).all()).results;
     let row = hashRow || pickFrom(rows, false);
     if (!row) {
       const near = (await db.prepare(
         `SELECT * FROM expenses WHERE user_id = ?
-          AND substr(paid_at, 1, 10) BETWEEN date(?, '-1 day') AND date(?, '+1 day')
+          AND paid_at >= ? AND paid_at < ?
           ORDER BY id`
-      ).bind(USER_ID, item.date, item.date).all()).results;
+      ).bind(uidOf(db), addDaysIsoStr(item.date, -1), addDaysIsoStr(item.date, 2)).all()).results;
       row = pickFrom(near, true);
       if (row) dateFallback++;
     }
@@ -4917,7 +5050,7 @@ async function applyBenefitItems(db, items) {
       await cleanupDuplicates(row, item.kind, item.amount);
     const sumRow = await db.prepare(
       "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
-    ).bind(USER_ID, row.id, item.kind).first();
+    ).bind(uidOf(db), row.id, item.kind).first();
     // 정리(삭제) 적용 후 원장 합계
     const ledgerSum = (Number(sumRow?.s) || 0) - removed * item.amount;
     const existing = kept
@@ -4928,7 +5061,7 @@ async function applyBenefitItems(db, items) {
       if (!normComponent(existing.component) && normComponent(item.component)) {
         pending.push({
           sql: "UPDATE shortcut_benefit_lines SET component = ? WHERE user_id = ? AND line_hash = ?",
-          binds: [item.component, USER_ID, existing.line_hash],
+          binds: [item.component, uidOf(db), existing.line_hash],
         });
       }
       // 중복이어도 재조정: 수동 0 복원, 이중 기록 정리 시 강제 재계산.
@@ -4941,7 +5074,7 @@ async function applyBenefitItems(db, items) {
       sql: `INSERT INTO shortcut_benefit_lines
          (user_id, line_hash, expense_id, kind, amount, component, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      binds: [USER_ID, hash, row.id, item.kind, item.amount,
+      binds: [uidOf(db), hash, row.id, item.kind, item.amount,
         item.component || null, new Date().toISOString()],
     }], ledgerSum + item.amount);
     applied++;
@@ -4964,7 +5097,7 @@ async function handleAdminShortcutToken(request, env, db) {
   if (request.method === "GET") {
     const row = await db.prepare(
       "SELECT created_at, last_used_at FROM shortcut_tokens WHERE user_id = ?")
-      .bind(USER_ID).first();
+      .bind(uidOf(db)).first();
     return json({
       exists: !!row,
       created_at: row?.created_at || null,
@@ -4973,14 +5106,14 @@ async function handleAdminShortcutToken(request, env, db) {
   }
   if (request.method === "POST") {
     const existed = await db.prepare(
-      "SELECT user_id FROM shortcut_tokens WHERE user_id = ?").bind(USER_ID).first();
+      "SELECT user_id FROM shortcut_tokens WHERE user_id = ?").bind(uidOf(db)).first();
     const token = "kdj_sc_" + b64u(crypto.getRandomValues(new Uint8Array(32)));
     await db.prepare(
       `INSERT INTO shortcut_tokens (user_id, token_hash, created_at, last_used_at)
        VALUES (?, ?, ?, NULL)
        ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash,
          created_at = excluded.created_at, last_used_at = NULL`
-    ).bind(USER_ID, await sha256Hex(token), new Date().toISOString()).run();
+    ).bind(uidOf(db), await sha256Hex(token), new Date().toISOString()).run();
     // 기록에는 토큰·해시를 남기지 않는다
     await recordHistory(db, {
       actor: "사용자", entity: "shortcut-token", entityId: null,
@@ -4993,7 +5126,7 @@ async function handleAdminShortcutToken(request, env, db) {
   }
   if (request.method === "DELETE") {
     const res = await db.prepare("DELETE FROM shortcut_tokens WHERE user_id = ?")
-      .bind(USER_ID).run();
+      .bind(uidOf(db)).run();
     if (res.meta?.changes) {
       await recordHistory(db, {
         actor: "사용자", entity: "shortcut-token", entityId: null,
@@ -5017,7 +5150,7 @@ async function handleExpenses(request, db, url, segs, actor) {
       const id = parsePositiveInt(idParam);
       if (!id) return json({ error: "bad id" }, 400);
       const row = await db.prepare("SELECT * FROM expenses WHERE user_id = ? AND id = ?")
-        .bind(USER_ID, id).first();
+        .bind(uidOf(db), id).first();
       return json({ expenses: row ? [row] : [], total: row ? 1 : 0 });
     }
     // 월별 조회 (홈·지출 화면): 해당 월 행만 내려주고, include_summary면
@@ -5034,21 +5167,21 @@ async function handleExpenses(request, db, url, segs, actor) {
           `SELECT substr(paid_at, 1, 7) AS m,
                   SUM(COALESCE(actual, amount, 0) - COALESCE(card_discount, 0) - COALESCE(prime, 0)) AS net
            FROM expenses WHERE user_id = ? AND paid_at IS NOT NULL
-           GROUP BY m ORDER BY m`).bind(USER_ID).all().then((r) => r.results);
+           GROUP BY m ORDER BY m`).bind(uidOf(db)).all().then((r) => r.results);
         if (months.length && !months.some((x) => x.m === month)) {
           month = months[months.length - 1].m;
         }
       }
       const rows = await db.prepare(
-        "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 7) = ? ORDER BY paid_at, id")
-        .bind(USER_ID, month).all().then((r) => r.results);
+        "SELECT * FROM expenses WHERE user_id = ? AND paid_at >= ? AND paid_at < ? ORDER BY paid_at, id")
+        .bind(uidOf(db), month, nextMonthIso(month)).all().then((r) => r.results);
       return json({ expenses: rows, month, ...(months ? { months } : {}) });
     }
     const pg = pageParams(url, 5000, 5000);
     const [rows, countRes] = await Promise.all([
       db.prepare("SELECT * FROM expenses WHERE user_id = ? ORDER BY paid_at, id LIMIT ? OFFSET ?")
-        .bind(USER_ID, pg.limit, pg.offset).all().then((r) => r.results),
-      db.prepare("SELECT COUNT(*) AS c FROM expenses WHERE user_id = ?").bind(USER_ID).first(),
+        .bind(uidOf(db), pg.limit, pg.offset).all().then((r) => r.results),
+      db.prepare("SELECT COUNT(*) AS c FROM expenses WHERE user_id = ?").bind(uidOf(db)).first(),
     ]);
     return json({ expenses: rows, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page });
   }
@@ -5059,23 +5192,25 @@ async function handleExpenses(request, db, url, segs, actor) {
     const idemKey = idempotencyKeyOf(request, b);
     const dup = await findIdempotent(db, idemKey);
     if (dup) return json({ ok: true, id: Number(dup.entity_id), duplicate: true });
-    const rowId = await nextRowId(db, "expenses");
-    const created = { id: rowId, user_id: USER_ID, name: b.name.trim(),
+    const created = { id: null, user_id: uidOf(db), name: b.name.trim(),
       paid_at: b.paid_at || null, amount: numOrNull(b.amount), actual: numOrNull(b.actual),
       card_discount: numOrNull(b.card_discount), prime: numOrNull(b.prime),
       category: b.category || null, method: b.method || null, io: b.io || "지출",
       month: b.paid_at ? b.paid_at.slice(0, 7) : null, notion_url: null,
       source: "수동입력", name_locked: 0, name_aliases: null, locked_fields: null,
       memo: normalizeExpenseMemo(b.memo), version: 1 };
-    await atomicWrite(db, [{
-      sql: `INSERT INTO expenses (id, user_id, name, paid_at, amount, actual, card_discount, prime,
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
         category, method, io, month, notion_url, source, memo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '수동입력', ?)`,
-      binds: [rowId, USER_ID, created.name, created.paid_at, created.amount,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '수동입력', ?)`,
+      binds: [uidOf(db), created.name, created.paid_at, created.amount,
         created.actual, created.card_discount, created.prime, created.category,
         created.method, created.io, created.month, created.memo],
-    }, idempotencyDesc(idemKey, "expenses", rowId)],
-    [rowChangeDesc(actor, "expenses", null, created)]);
+    }], [
+      rowChangeDesc(actor, "expenses", null, created, null, false, true),
+      idempotencyDesc(idemKey, "expenses", null, { fromHistoryLastId: true, userId: uidOf(db) }),
+    ]);
+    const rowId = Number(results[0]?.meta?.last_row_id);
     return json({ ok: true, id: rowId });
   }
   if (segs.length === 2) {
@@ -5085,7 +5220,7 @@ async function handleExpenses(request, db, url, segs, actor) {
       const before = await fetchRowById(db, "expenses", id);
       const results = await atomicWrite(db, [{
         sql: "DELETE FROM expenses WHERE user_id = ? AND id = ?",
-        binds: [USER_ID, id],
+        binds: [uidOf(db), id],
       }], [before ? rowChangeDesc(actor, "expenses", before, null, null, true) : null]);
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
     }
@@ -5163,7 +5298,7 @@ async function handleExpenses(request, db, url, segs, actor) {
       const conflict = versionConflict(before, b);
       if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
       sets.push("version = version + 1", "updated_at = datetime('now')");
-      binds.push(USER_ID, id);
+      binds.push(uidOf(db), id);
       if (versionGuardSql(b)) binds.push(Number(b.expected_version));
       const after = { ...before, ...vals, version: (before.version ?? 1) + 1 };
       const results = await atomicWrite(db, [{
@@ -5208,7 +5343,7 @@ async function handleExpenses(request, db, url, segs, actor) {
         putVals.memo,
         ...(lockName ? [withNameAlias(before, before.name, b.name.trim())] : []),
         ...(changedFields.length ? [withLockedFields(before, changedFields)] : []),
-        USER_ID, id,
+        uidOf(db), id,
         ...(versionGuardSql(raw) ? [Number(raw.expected_version)] : []),
       ];
       const after = { ...before, ...putVals,
@@ -5257,7 +5392,7 @@ async function readNoteColumnsSetting(db) {
   try {
     const row = await db.prepare(
       "SELECT value FROM settings WHERE user_id = ? AND key = 'note_columns'")
-      .bind(USER_ID).first();
+      .bind(uidOf(db)).first();
     const v = row?.value ? JSON.parse(row.value) : {};
     return v && typeof v === "object" && !Array.isArray(v) ? v : {};
   } catch { return {}; }
@@ -5282,13 +5417,13 @@ function noteColumnExpr(col) {
 async function writeNoteColumnsSetting(db, actor, all) {
   const before = await db.prepare(
     "SELECT key, value FROM settings WHERE user_id = ? AND key = 'note_columns'")
-    .bind(USER_ID).first();
+    .bind(uidOf(db)).first();
   await atomicWrite(db, [{
     sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'note_columns', ?)
           ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-    binds: [USER_ID, JSON.stringify(all)],
+    binds: [uidOf(db), JSON.stringify(all)],
   }], [rowChangeDesc(actor, "settings", before,
-    { key: "note_columns", value: JSON.stringify(all) }, null, true)]);
+    { key: "note_columns", value: JSON.stringify(all) }, null, true, false, uidOf(db))]);
 }
 const parseColumnValue = (v) => {
   if (v == null) return null;
@@ -5361,7 +5496,7 @@ async function handleNotes(request, db, url, segs, actor) {
     const after = { ...before, meta: JSON.stringify(meta), version: (before.version ?? 1) + 1 };
     await atomicWrite(db, [{
       sql: "UPDATE notes SET meta = ?, version = version + 1 WHERE user_id = ? AND id = ?",
-      binds: [after.meta, USER_ID, id],
+      binds: [after.meta, uidOf(db), id],
     }], [rowChangeDesc(actor, "notes", before, after, null, true)]);
     return json({ ok: true, id, column_id: col.id, value, version: after.version });
   }
@@ -5373,7 +5508,7 @@ async function handleNotes(request, db, url, segs, actor) {
                       length(COALESCE(body, '')) AS body_len
                       ${nq ? ", " + snippetSql("body") + " AS snippet" : ""}
                FROM notes WHERE user_id = ? AND kind = ?`;
-    const binds = nq ? [nq, nq, USER_ID, kind] : [USER_ID, kind];
+    const binds = nq ? [nq, nq, uidOf(db), kind] : [uidOf(db), kind];
     if (nq) {
       sql += ` AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
                     OR meta LIKE ? ESCAPE '\\' OR date LIKE ? ESCAPE '\\')`;
@@ -5416,8 +5551,8 @@ async function handleNotes(request, db, url, segs, actor) {
     // 공통 연월·날짜 유무 필터 (날짜형 노트가 쌓이는 전 종류)
     const month = (url.searchParams.get("month") || "").trim();
     if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
-      sql += " AND substr(date, 1, 7) = ?";
-      binds.push(month);
+      sql += " AND date >= ? AND date < ?";
+      binds.push(month, nextMonthIso(month));
     }
     const dateState = (url.searchParams.get("date_state") || "").trim();
     if (dateState === "has") sql += " AND date IS NOT NULL AND date <> ''";
@@ -5497,50 +5632,43 @@ async function handleNotes(request, db, url, segs, actor) {
     binds.push(pg.limit, pg.offset);
     const facetExcl = " AND pinned_at IS NULL";
     const facetQueries = {
-      months: db.prepare(
-        `SELECT substr(date, 1, 7) AS month, COUNT(*) AS c FROM notes
-         WHERE user_id = ? AND kind = ? AND date IS NOT NULL AND date <> ''${facetExcl}
+      date_summary: db.prepare(
+        `SELECT CASE WHEN date IS NOT NULL AND date <> '' THEN substr(date, 1, 7) ELSE '' END AS month,
+                COUNT(*) AS c
+         FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
          GROUP BY month ORDER BY month DESC`)
-        .bind(USER_ID, kind).all().then((r) => r.results),
-      total_all: db.prepare(
-        `SELECT COUNT(*) AS c FROM notes WHERE user_id = ? AND kind = ?${facetExcl}`)
-        .bind(USER_ID, kind).first().then((r) => r?.c ?? 0),
-      date_states: db.prepare(
-        `SELECT SUM(CASE WHEN date IS NOT NULL AND date <> '' THEN 1 ELSE 0 END) AS has_date,
-                SUM(CASE WHEN date IS NULL OR date = '' THEN 1 ELSE 0 END) AS no_date
-         FROM notes WHERE user_id = ? AND kind = ?${facetExcl}`)
-        .bind(USER_ID, kind).first(),
+        .bind(uidOf(db), kind).all().then((r) => r.results),
     };
     facetQueries.pinned_notes = db.prepare(
       `SELECT id, kind, title, date, meta, notion_url, pinned_at, created_at, updated_at, version,
               length(COALESCE(body, '')) AS body_len
        FROM notes WHERE user_id = ? AND kind = ? AND pinned_at IS NOT NULL
        ORDER BY pinned_at DESC, id DESC`)
-      .bind(USER_ID, kind).all().then((r) => r.results);
+      .bind(uidOf(db), kind).all().then((r) => r.results);
     if (kind === "project")
       facetQueries.groups = db.prepare(
         `SELECT COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.root') END, '기타') AS root, COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = 'project'${facetExcl} GROUP BY root`)
-        .bind(USER_ID).all().then((r) => r.results);
+        .bind(uidOf(db)).all().then((r) => r.results);
     if (kind === "sermon") {
       facetQueries.tags = db.prepare(
         `SELECT CASE WHEN json_valid(meta) THEN json_extract(meta, '$.category') END AS tag, COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY tag ORDER BY c DESC, tag`)
-        .bind(USER_ID).all().then((r) => r.results);
+        .bind(uidOf(db)).all().then((r) => r.results);
       facetQueries.preachers = db.prepare(
         `SELECT COALESCE(NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.preacher') END, ''), '__none__') AS preacher,
                 COUNT(*) AS c FROM notes
          WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY preacher ORDER BY c DESC, preacher`)
-        .bind(USER_ID).all().then((r) => r.results);
+        .bind(uidOf(db)).all().then((r) => r.results);
       facetQueries.passages = db.prepare(
         `SELECT je.value AS passage, COUNT(*) AS c
          FROM notes, json_each(CASE WHEN json_valid(meta) AND json_type(meta, '$.passage') = 'array'
               THEN json_extract(meta, '$.passage') ELSE '[]' END) je
          WHERE user_id = ? AND kind = 'sermon'${facetExcl}
          GROUP BY je.value ORDER BY c DESC, passage`)
-        .bind(USER_ID).all().then((r) => r.results);
+        .bind(uidOf(db)).all().then((r) => r.results);
     }
     if (kind === "mail")
       facetQueries.mail_states = db.prepare(
@@ -5550,14 +5678,14 @@ async function handleNotes(request, db, url, segs, actor) {
            SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."읽음 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS read,
            SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."삭제 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS deleted
          FROM notes WHERE user_id = ? AND kind = 'mail'${facetExcl}`)
-        .bind(USER_ID).first();
+        .bind(uidOf(db)).first();
     if (kind === "worklog")
       facetQueries.tags = db.prepare(
         `SELECT je.value AS tag, COUNT(*) AS c
          FROM notes, json_each(${WORKLOG_TAGS_SQL}) je
          WHERE notes.user_id = ? AND kind = 'worklog' AND notes.pinned_at IS NULL
          GROUP BY je.value ORDER BY c DESC, tag`)
-        .bind(USER_ID).all().then((r) => r.results);
+        .bind(uidOf(db)).all().then((r) => r.results);
     // 필터 방식 컬럼의 값별 건수 (고정 문서 제외)
     const filterCols = noteColumns.filter((c) => c.mode === "filter");
     if (filterCols.length) {
@@ -5566,7 +5694,7 @@ async function handleNotes(request, db, url, segs, actor) {
         const rows = (await db.prepare(
           `SELECT COALESCE(NULLIF(CAST(${expr} AS TEXT), ''), '__none__') AS value, COUNT(*) AS c
            FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
-           GROUP BY value ORDER BY c DESC, value`).bind(USER_ID, kind).all()).results;
+           GROUP BY value ORDER BY c DESC, value`).bind(uidOf(db), kind).all()).results;
         return [col.id, rows];
       })).then((entries) => Object.fromEntries(entries));
     }
@@ -5577,9 +5705,17 @@ async function handleNotes(request, db, url, segs, actor) {
       ...facetKeys.map((k) => facetQueries[k]),
     ]);
     const facets = Object.fromEntries(facetKeys.map((k, i) => [k, facetVals[i]]));
+    const dateSummary = facets.date_summary || [];
+    const facetMonths = dateSummary.filter((r) => r.month !== "");
+    const noDateCount = dateSummary.find((r) => r.month === "")?.c ?? 0;
+    const hasDateCount = facetMonths.reduce((sum, r) => sum + r.c, 0);
+    const totalAllCount = hasDateCount + noDateCount;
+    const dateStates = totalAllCount > 0
+      ? { has_date: hasDateCount, no_date: noDateCount }
+      : { has_date: null, no_date: null };
     return json({
       notes: rows, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page,
-      months: facets.months, total_all: facets.total_all, date_states: facets.date_states,
+      months: facetMonths, total_all: totalAllCount, date_states: dateStates,
       ...(facets.groups ? { groups: facets.groups } : {}),
       ...(facets.tags ? { tags: facets.tags } : {}),
       ...(facets.preachers ? { preachers: facets.preachers } : {}),
@@ -5596,7 +5732,7 @@ async function handleNotes(request, db, url, segs, actor) {
     const id = parsePositiveInt(segs[1]);
     if (!id) return json({ error: "bad id" }, 400);
     const row = await db.prepare("SELECT * FROM notes WHERE user_id = ? AND id = ?")
-      .bind(USER_ID, id).first();
+      .bind(uidOf(db), id).first();
     return row ? json(row) : json({ error: "not found" }, 404);
   }
   if (request.method === "POST" && segs.length === 1) {
@@ -5609,19 +5745,22 @@ async function handleNotes(request, db, url, segs, actor) {
     const idemKey = idempotencyKeyOf(request, b);
     const dup = await findIdempotent(db, idemKey);
     if (dup) return json({ ok: true, id: Number(dup.entity_id), version: 1, duplicate: true });
-    const rowId = await nextRowId(db, "notes");
     const metaVal = b.meta == null ? null
       : typeof b.meta === "string" ? b.meta : JSON.stringify(b.meta);
-    const created = { id: rowId, user_id: USER_ID, kind: b.kind, title: b.title.trim(),
+    const created = { id: null, user_id: uidOf(db), kind: b.kind, title: b.title.trim(),
       date: b.date || null, meta: metaVal, body: b.body ?? "", notion_url: null,
       pinned_at: b.pinned ? new Date().toISOString() : null, version: 1 };
-    await atomicWrite(db, [{
-      sql: `INSERT INTO notes (id, user_id, kind, title, date, meta, body, notion_url, pinned_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-      binds: [rowId, USER_ID, created.kind, created.title, created.date, metaVal, created.body,
+    await ensureFileRefs(db);
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO notes (user_id, kind, title, date, meta, body, notion_url, pinned_at)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+      binds: [uidOf(db), created.kind, created.title, created.date, metaVal, created.body,
         created.pinned_at],
-    }, idempotencyDesc(idemKey, "notes", rowId)],
-    [rowChangeDesc(actor, "notes", null, created)]);
+    }, ...fileRefSyncDescs(uidOf(db), "notes", null, created.body, { useLastInsertId: true, deleteOld: false })], [
+      rowChangeDesc(actor, "notes", null, created, null, false, true),
+      idempotencyDesc(idemKey, "notes", null, { fromHistoryLastId: true, userId: uidOf(db) }),
+    ]);
+    const rowId = Number(results[0]?.meta?.last_row_id);
     return json({ ok: true, id: rowId, version: 1, pinned_at: created.pinned_at });
   }
   if (segs.length === 2) {
@@ -5630,10 +5769,14 @@ async function handleNotes(request, db, url, segs, actor) {
     if (request.method === "DELETE") {
       const before = await fetchRowById(db, "notes", id);
       if (before?.kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
+      await ensureFileRefs(db);
       const results = await atomicWrite(db, [{
         sql: "DELETE FROM notes WHERE user_id = ? AND id = ?",
-        binds: [USER_ID, id],
-      }], [before ? rowChangeDesc(actor, "notes", before, null, null, true) : null]);
+        binds: [uidOf(db), id],
+      }], [
+        before ? rowChangeDesc(actor, "notes", before, null, null, true) : null,
+        { sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ? AND entity_id = ?", binds: [uidOf(db), "notes", id] },
+      ]);
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
     }
     if (request.method === "PATCH") {
@@ -5652,7 +5795,7 @@ async function handleNotes(request, db, url, segs, actor) {
         return json({ ok: true, pinned: !!pinnedAt, pinned_at: pinnedAt,
           version: before.version ?? 1, item: before });
       const after = { ...before, pinned_at: pinnedAt };
-      const binds = [pinnedAt, USER_ID, id];
+      const binds = [pinnedAt, uidOf(db), id];
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
       const results = await atomicWrite(db, [{
         sql: `UPDATE notes SET pinned_at = ? WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
@@ -5684,7 +5827,7 @@ async function handleNotes(request, db, url, segs, actor) {
       if (bad) return json({ error: bad }, 400);
       const metaVal = b.meta == null ? null
         : typeof b.meta === "string" ? b.meta : JSON.stringify(b.meta);
-      const binds = [String(b.title).trim(), b.date || null, metaVal, b.body ?? null, USER_ID, id];
+      const binds = [String(b.title).trim(), b.date || null, metaVal, b.body ?? null, uidOf(db), id];
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
       const after = { ...before, title: String(b.title).trim(), date: b.date || null,
         meta: metaVal, body: b.body ?? null, version: (before.version ?? 1) + 1 };
@@ -5696,6 +5839,10 @@ async function handleNotes(request, db, url, segs, actor) {
       }], [rowChangeDesc(actor, "notes", before, after, null, true)]);
       if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+      }
+      if ((before.body ?? null) !== (after.body ?? null)) {
+        await ensureFileRefs(db);
+        await execBatch(db, fileRefSyncDescs(uidOf(db), "notes", id, after.body));
       }
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
     }
@@ -5712,44 +5859,58 @@ async function handleGlobalSearch(request, db, url) {
   // 전역 검색 종류 필터: 노트 kind 또는 expense (그 외 값은 전체)
   const rawKind = (url.searchParams.get("kind") || "").trim();
   const searchKind = NOTE_KINDS.has(rawKind) || rawKind === "expense" ? rawKind : "";
-  // name_aliases 컬럼이 이미 존재한다고 가정하고 바로 검색한다 (누락 시 아래 폴백)
-  const [rows, countRes, kindCounts] = await Promise.all([
-    db.prepare(
-      `SELECT * FROM (
-         SELECT id, kind, title, date, meta,
-                ${snippetSql("body")} AS snippet,
-                'note' AS type, NULL AS amount, NULL AS paid_at,
-                NULL AS category, NULL AS method, NULL AS name_aliases,
-                (title LIKE ? ESCAPE '\\') AS title_match
-         FROM notes WHERE user_id = ?
-           AND (? = '' OR kind = ?)
-           AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-                OR meta LIKE ? ESCAPE '\\')
-         UNION ALL
-         SELECT id, 'expense' AS kind, name AS title,
+  // name_aliases 컬럼이 이미 존재한다고 가정하고 바로 검색한다 (누락 시 아래 폴백).
+  // countRes 별도 쿼리를 제거하고 kindCounts에서 total을 산출, searchKind 지정 시 불필요한 UNION 분기를 생략한다.
+  const rowsStmt = searchKind === "expense"
+    ? db.prepare(
+        `SELECT id, 'expense' AS kind, name AS title,
                 substr(paid_at, 1, 10) AS date, NULL AS meta,
                 NULL AS snippet, 'expense' AS type, amount, paid_at,
                 category, method, name_aliases,
                 (name LIKE ? ESCAPE '\\') AS title_match
          FROM expenses WHERE user_id = ?
-           AND (? = '' OR ? = 'expense')
            AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')
-       )
-       ORDER BY title_match DESC, date DESC, id DESC
-       LIMIT ? OFFSET ?`
-    ).bind(sq, sq, pat, USER_ID, searchKind, searchKind, pat, pat, pat,
-      pat, USER_ID, searchKind, searchKind, pat, pat, pg.limit, pg.offset).all().then((r) => r.results),
-    db.prepare(
-      `SELECT
-         (SELECT COUNT(*) FROM notes WHERE user_id = ?
-            AND (? = '' OR kind = ?)
-            AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-                 OR meta LIKE ? ESCAPE '\\'))
-         + (SELECT COUNT(*) FROM expenses WHERE user_id = ?
-              AND (? = '' OR ? = 'expense')
-              AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')) AS c`
-    ).bind(USER_ID, searchKind, searchKind, pat, pat, pat,
-      USER_ID, searchKind, searchKind, pat, pat).first(),
+         ORDER BY title_match DESC, date DESC, id DESC
+         LIMIT ? OFFSET ?`
+      ).bind(pat, uidOf(db), pat, pat, pg.limit, pg.offset)
+    : searchKind
+      ? db.prepare(
+          `SELECT id, kind, title, date, meta,
+                  ${snippetSql("body")} AS snippet,
+                  'note' AS type, NULL AS amount, NULL AS paid_at,
+                  NULL AS category, NULL AS method, NULL AS name_aliases,
+                  (title LIKE ? ESCAPE '\\') AS title_match
+           FROM notes WHERE user_id = ? AND kind = ?
+             AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
+                  OR meta LIKE ? ESCAPE '\\')
+           ORDER BY title_match DESC, date DESC, id DESC
+           LIMIT ? OFFSET ?`
+        ).bind(sq, sq, pat, uidOf(db), searchKind, pat, pat, pat, pg.limit, pg.offset)
+      : db.prepare(
+          `SELECT * FROM (
+             SELECT id, kind, title, date, meta,
+                    ${snippetSql("body")} AS snippet,
+                    'note' AS type, NULL AS amount, NULL AS paid_at,
+                    NULL AS category, NULL AS method, NULL AS name_aliases,
+                    (title LIKE ? ESCAPE '\\') AS title_match
+             FROM notes WHERE user_id = ?
+               AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
+                    OR meta LIKE ? ESCAPE '\\')
+             UNION ALL
+             SELECT id, 'expense' AS kind, name AS title,
+                    substr(paid_at, 1, 10) AS date, NULL AS meta,
+                    NULL AS snippet, 'expense' AS type, amount, paid_at,
+                    category, method, name_aliases,
+                    (name LIKE ? ESCAPE '\\') AS title_match
+             FROM expenses WHERE user_id = ?
+               AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')
+           )
+           ORDER BY title_match DESC, date DESC, id DESC
+           LIMIT ? OFFSET ?`
+        ).bind(sq, sq, pat, uidOf(db), pat, pat, pat,
+          pat, uidOf(db), pat, pat, pg.limit, pg.offset);
+  const [rows, kindCounts] = await Promise.all([
+    rowsStmt.all().then((r) => r.results),
     // 종류 칩 건수: 현재 종류 필터와 무관하게 검색어 전체 기준
     db.prepare(
       `SELECT kind, COUNT(*) AS c FROM (
@@ -5760,8 +5921,11 @@ async function handleGlobalSearch(request, db, url) {
          SELECT 'expense' AS kind FROM expenses WHERE user_id = ?
            AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')
        ) GROUP BY kind ORDER BY c DESC, kind`
-    ).bind(USER_ID, pat, pat, pat, USER_ID, pat, pat).all().then((r) => r.results),
+    ).bind(uidOf(db), pat, pat, pat, uidOf(db), pat, pat).all().then((r) => r.results),
   ]);
+  const total = searchKind
+    ? (kindCounts.find((k) => k.kind === searchKind)?.c ?? 0)
+    : kindCounts.reduce((sum, k) => sum + k.c, 0);
   const results = rows.map((r) => {
     const { name_aliases, title_match, ...rest } = r;
     if (r.type !== "expense") return rest;
@@ -5778,7 +5942,7 @@ async function handleGlobalSearch(request, db, url) {
     ].filter(Boolean);
     return { ...rest, snippet: parts.join(" · ") };
   });
-  return json({ results, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page,
+  return json({ results, total, page: pg.page, per_page: pg.per_page,
     kind: searchKind, kind_counts: kindCounts });
 }
 
@@ -5844,25 +6008,26 @@ function ensureAssets(db) {
   return ensureOnce(assetsReadyByDb, db, async () => {
       await db.prepare(ASSETS_DDL).run();
       await db.prepare(ASSET_SNAPSHOTS_DDL).run();
+      await db.prepare("CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id)").run();
       const seeded = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'assets_seeded'")
-        .bind(USER_ID).first();
+        .bind(uidOf(db)).first();
       if (!seeded) {
         const today = kstToday();
         for (const a of ASSET_SEEDS) {
           await db.prepare(
             `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(USER_ID, a.name, a.kind, a.balance, a.monthly, today, a.maturity, a.memo, a.sort).run();
+          ).bind(uidOf(db), a.name, a.kind, a.balance, a.monthly, today, a.maturity, a.memo, a.sort).run();
         }
         await db.prepare(
           "INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, 'assets_seeded', '1')")
-          .bind(USER_ID).run();
+          .bind(uidOf(db)).run();
       }
       // 레지스트리에 자산 항목 등록 (없을 때만, 옛 이름 자산관리도 승계)
       await ensureRegistry(db);
       const reg = await db.prepare(
-        "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('자산', '자산관리')").bind(USER_ID).first();
+        "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('자산', '자산관리')").bind(uidOf(db)).first();
       if (reg && (reg.menu !== "자산" || /^자산관리/.test(String(reg.name || "")))) {
         await db.prepare("UPDATE registry SET menu = '자산', name = '자산' WHERE id = ?")
           .bind(reg.id).run();
@@ -5873,7 +6038,7 @@ function ensureAssets(db) {
           `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, schedule, status, created_at, updated_at, applied_at)
            VALUES (?, '자산', '자산', 'assets·asset_snapshots + holdings 총평가 연동 + settings 가정값',
                    '수동 수정 + 주식 자동 연동', NULL, NULL, 'applied', ?, ?, ?)`
-        ).bind(USER_ID, now, now, now).run();
+        ).bind(uidOf(db), now, now, now).run();
       }
   });
 }
@@ -5938,7 +6103,7 @@ function validateAsset(b) {
 async function assetSettings(db) {
   const rows = (await db.prepare(
     "SELECT key, value FROM settings WHERE user_id = ? AND key LIKE 'asset_%'")
-    .bind(USER_ID).all()).results;
+    .bind(uidOf(db)).all()).results;
   const stored = {};
   for (const r of rows) {
     if (r.key.startsWith("asset_ref_")) continue; // 제거된 옛 키
@@ -5956,20 +6121,20 @@ async function assetSettings(db) {
 async function assetPayload(db) {
   const today = kstToday();
   const [assetRows, holdingsRes, latest, snapshotsRes, reportRows, settings] = await Promise.all([
-    db.prepare("SELECT * FROM assets WHERE user_id = ? ORDER BY sort, id").bind(USER_ID).all()
+    db.prepare("SELECT * FROM assets WHERE user_id = ? ORDER BY sort, id").bind(uidOf(db)).all()
       .then((r) => r.results),
     db.prepare("SELECT * FROM holdings WHERE user_id = ? AND qty > 0 ORDER BY eval_krw DESC")
-      .bind(USER_ID).all().then((r) => r.results),
+      .bind(uidOf(db)).all().then((r) => r.results),
     db.prepare(
       "SELECT date, total_eval_krw FROM reports WHERE user_id = ? AND kind = '총수익률' ORDER BY date DESC LIMIT 1")
-      .bind(USER_ID).first(),
+      .bind(uidOf(db)).first(),
     db.prepare(
       "SELECT date, total_krw, cash_krw, stock_krw FROM asset_snapshots WHERE user_id = ? ORDER BY date")
-      .bind(USER_ID).all().then((r) => r.results),
+      .bind(uidOf(db)).all().then((r) => r.results),
     db.prepare(
       `SELECT date, total_eval_krw FROM reports
        WHERE user_id = ? AND kind = '총수익률' AND total_eval_krw IS NOT NULL ORDER BY date`)
-      .bind(USER_ID).all().then((r) => r.results),
+      .bind(uidOf(db)).all().then((r) => r.results),
     assetSettings(db),
   ]);
 
@@ -6049,7 +6214,7 @@ async function recordAssetSnapshot(db) {
        total_krw = excluded.total_krw, cash_krw = excluded.cash_krw,
        stock_krw = excluded.stock_krw, detail_json = excluded.detail_json`
   ).bind(
-    USER_ID, p.today, p.totals.net_worth, p.totals.cash, p.stock.total_eval_krw,
+    uidOf(db), p.today, p.totals.net_worth, p.totals.cash, p.stock.total_eval_krw,
     JSON.stringify({ by_kind: p.totals.by_kind })
   ).run();
   return p;
@@ -6088,18 +6253,21 @@ async function handleAssets(request, db, segs, actor) {
       const item = await fetchRowById(db, "assets", Number(dup.entity_id));
       return json({ ok: true, id: Number(dup.entity_id), item, duplicate: true });
     }
-    const rowId = await nextRowId(db, "assets");
-    const created = { id: rowId, user_id: USER_ID, name: String(b.name).trim(), kind: b.kind,
+    const created = { id: null, user_id: uidOf(db), name: String(b.name).trim(), kind: b.kind,
       balance: numOrNull(b.balance) ?? 0, monthly: numOrNull(b.monthly) ?? 0,
       base_date: b.base_date || kstToday(), maturity: b.maturity || null,
       memo: b.memo || null, sort: numOrNull(b.sort) ?? 99, version: 1 };
-    await atomicWrite(db, [{
-      sql: `INSERT INTO assets (id, user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      binds: [rowId, USER_ID, created.name, created.kind, created.balance,
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      binds: [uidOf(db), created.name, created.kind, created.balance,
         created.monthly, created.base_date, created.maturity, created.memo, created.sort],
-    }, idempotencyDesc(idemKey, "assets", rowId)],
-    [rowChangeDesc(actor, "assets", null, created)]);
+    }], [
+      rowChangeDesc(actor, "assets", null, created, null, false, true),
+      idempotencyDesc(idemKey, "assets", null, { fromHistoryLastId: true, userId: uidOf(db) }),
+    ]);
+    const rowId = Number(results[0]?.meta?.last_row_id);
+    created.id = rowId;
     await recordAssetSnapshot(db);
     return json({ ok: true, id: rowId, item: created });
   }
@@ -6110,7 +6278,7 @@ async function handleAssets(request, db, segs, actor) {
       const before = await fetchRowById(db, "assets", id);
       if (!before) return json({ error: "not found" }, 404);
       await atomicWrite(db, [{
-        sql: "DELETE FROM assets WHERE user_id = ? AND id = ?", binds: [USER_ID, id],
+        sql: "DELETE FROM assets WHERE user_id = ? AND id = ?", binds: [uidOf(db), id],
       }], [rowChangeDesc(actor, "assets", before, null, null, true)]);
       await recordAssetSnapshot(db);
       return json({ ok: true });
@@ -6130,7 +6298,7 @@ async function handleAssets(request, db, segs, actor) {
       const binds = [
         String(b.name).trim(), b.kind, numOrNull(b.balance) ?? 0, numOrNull(b.monthly) ?? 0,
         b.base_date || before.base_date || kstToday(), b.maturity || null,
-        b.memo || null, numOrNull(b.sort) ?? before.sort ?? 99, USER_ID, id,
+        b.memo || null, numOrNull(b.sort) ?? before.sort ?? 99, uidOf(db), id,
       ];
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
       const after = { ...before, name: String(b.name).trim(), kind: b.kind,
@@ -6209,7 +6377,7 @@ async function handleSettings(request, db, segs, actor) {
   }
   if (request.method === "GET" && segs.length === 1) {
     const rows = (await db.prepare("SELECT key, value FROM settings WHERE user_id = ?")
-      .bind(USER_ID).all()).results;
+      .bind(uidOf(db)).all()).results;
     const settings = {};
     for (const r of rows) {
       if (PROTECTED_SETTING_KEYS.has(r.key)) continue;
@@ -6233,14 +6401,14 @@ async function handleSettings(request, db, segs, actor) {
     const historyDescs = [];
     for (const [k, v] of entries) {
       const before = await db.prepare(
-        "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(USER_ID, k).first();
+        "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(uidOf(db), k).first();
       writeDescs.push({
         sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
          ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-        binds: [USER_ID, k, JSON.stringify(v)],
+        binds: [uidOf(db), k, JSON.stringify(v)],
       });
       historyDescs.push(rowChangeDesc(actor, "settings", before,
-        { key: k, value: JSON.stringify(v) }, k === "layout" ? "배치" : null));
+        { key: k, value: JSON.stringify(v) }, k === "layout" ? "배치" : null, false, false, uidOf(db)));
     }
     await atomicWrite(db, writeDescs, historyDescs);
     return json({ ok: true, keys: entries.map(([k]) => k) });
@@ -6253,13 +6421,13 @@ async function handleSettings(request, db, segs, actor) {
     const bad = validateSetting(key, b.value);
     if (bad) return json({ error: bad.error }, bad.status);
     const before = await db.prepare(
-      "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(USER_ID, key).first();
+      "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(uidOf(db), key).first();
     await atomicWrite(db, [{
       sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
        ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-      binds: [USER_ID, key, JSON.stringify(b.value)],
+      binds: [uidOf(db), key, JSON.stringify(b.value)],
     }], [rowChangeDesc(actor, "settings", before,
-      { key, value: JSON.stringify(b.value) }, key === "layout" ? "배치" : null)]);
+      { key, value: JSON.stringify(b.value) }, key === "layout" ? "배치" : null, false, false, uidOf(db))]);
     return json({ ok: true });
   }
   if (request.method === "DELETE" && segs.length === 2) {
@@ -6267,12 +6435,12 @@ async function handleSettings(request, db, segs, actor) {
     if (!SETTING_KEY_RE.test(key)) return json({ error: "설정 키 형식이 올바르지 않습니다." }, 400);
     if (!SETTING_VALIDATORS[key]) return json({ error: `허용되지 않은 설정 키입니다: ${key}` }, 400);
     const before = await db.prepare(
-      "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(USER_ID, key).first();
+      "SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(uidOf(db), key).first();
     const results = await atomicWrite(db, [{
       sql: "DELETE FROM settings WHERE user_id = ? AND key = ?",
-      binds: [USER_ID, key],
+      binds: [uidOf(db), key],
     }], [before ? rowChangeDesc(actor, "settings", before, null,
-        key === "layout" ? "배치 초기화" : null, true) : null]);
+        key === "layout" ? "배치 초기화" : null, true, false, uidOf(db)) : null]);
     return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
   return null;
@@ -6396,7 +6564,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     if (request.method === "GET") {
       const row = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
-      ).bind(USER_ID).first();
+      ).bind(uidOf(db)).first();
       let plan = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {},
         cycleDays: 6, dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"],
         name: "푸시풀하체", activeRoutineId: "routine-1",
@@ -6665,7 +6833,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       }
       const before = await db.prepare(
         "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
-      ).bind(USER_ID).first();
+      ).bind(uidOf(db)).first();
       let prevPlan = {};
       if (before?.value) {
         try { prevPlan = JSON.parse(before.value) || {}; } catch { prevPlan = {}; }
@@ -6732,16 +6900,16 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       const writeDesc = before
         ? {
             sql: "UPDATE settings SET value = ? WHERE user_id = ? AND key = 'workout_plan' AND value IS ?",
-            binds: [nextValue, USER_ID, before.value],
+            binds: [nextValue, uidOf(db), before.value],
           }
         : {
             sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
                   ON CONFLICT(user_id, key) DO NOTHING`,
-            binds: [USER_ID, nextValue],
+            binds: [uidOf(db), nextValue],
           };
       const results = await atomicWrite(db, [writeDesc],
         skipHistory ? [] : [rowChangeDesc(actor, "settings", before,
-          { key: "workout_plan", value: nextValue }, null, true)]);
+          { key: "workout_plan", value: nextValue }, null, true, false, uidOf(db))]);
       if (!(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
       }
@@ -6759,7 +6927,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       `SELECT id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, updated_at
        FROM workout_logs WHERE user_id = ? AND date BETWEEN ? AND ? AND reps > 0
        ORDER BY date, exercise, set_no`
-    ).bind(USER_ID, from, to).all()).results;
+    ).bind(uidOf(db), from, to).all()).results;
     return json({ workouts: rows });
   }
   if (request.method === "PUT" && segs.length === 1) {
@@ -6792,10 +6960,10 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     const findWorkoutBefore = () => exerciseId
       ? db.prepare(
         "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise_id = ? AND set_no = ?"
-      ).bind(USER_ID, date, exerciseId, setNo).first()
+      ).bind(uidOf(db), date, exerciseId, setNo).first()
       : db.prepare(
         "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
-      ).bind(USER_ID, date, exercise, setNo).first();
+      ).bind(uidOf(db), date, exercise, setNo).first();
     // 기록 연결은 종목 고정 ID 기준 (구버전 클라이언트는 종목명 폴백)
     let before = await findWorkoutBefore();
     // 횟수가 0이거나 비어 있으면 기록하지 않는다. 기존 기록이 있으면 지운다.
@@ -6803,14 +6971,14 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       if (before) {
         await atomicWrite(db, [{
           sql: "DELETE FROM workout_logs WHERE id = ? AND user_id = ?",
-          binds: [before.id, USER_ID],
+          binds: [before.id, uidOf(db)],
         }], [rowChangeDesc(actor, "workout_logs", before, null)]);
       }
       return json({ ok: true, deleted: !!before, item: null });
     }
     const now = new Date().toISOString();
     if (before) {
-      const after = { ...before, user_id: USER_ID, date, exercise,
+      const after = { ...before, user_id: uidOf(db), date, exercise,
         exercise_id: exerciseId ?? before?.exercise_id ?? null,
         set_no: setNo, weight, reps, to_failure: toFailure, done,
         created_at: before.created_at || now, updated_at: now };
@@ -6819,31 +6987,31 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
               SET exercise = ?, exercise_id = ?, weight = ?, reps = ?,
                   to_failure = ?, done = ?, updated_at = ?
               WHERE id = ? AND user_id = ?`,
-        binds: [exercise, after.exercise_id, weight, reps, toFailure, done, now, before.id, USER_ID],
+        binds: [exercise, after.exercise_id, weight, reps, toFailure, done, now, before.id, uidOf(db)],
       }], [rowChangeDesc(actor, "workout_logs", before, after)]);
       return json({ ok: true, item: after });
     }
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const rowId = await nextRowId(db, "workout_logs");
-      const after = { id: rowId, user_id: USER_ID, date, exercise,
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const after = { id: null, user_id: uidOf(db), date, exercise,
         exercise_id: exerciseId ?? null,
         set_no: setNo, weight, reps, to_failure: toFailure, done,
         created_at: now, updated_at: now };
       try {
-        await atomicWrite(db, [{
+        const results = await atomicWrite(db, [{
           sql: `INSERT INTO workout_logs
-             (id, user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          binds: [rowId, USER_ID, date, exercise, after.exercise_id, setNo, weight, reps,
+             (user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          binds: [uidOf(db), date, exercise, after.exercise_id, setNo, weight, reps,
             toFailure, done, now, now],
-        }], [rowChangeDesc(actor, "workout_logs", null, after)]);
+        }], [rowChangeDesc(actor, "workout_logs", null, after, null, false, true)]);
+        after.id = Number(results[0]?.meta?.last_row_id);
         return json({ ok: true, item: after });
       } catch (e) {
         const msg = String(e?.message || e);
         if (!/UNIQUE constraint failed/i.test(msg)) throw e;
         before = await findWorkoutBefore();
         if (before) {
-          const updated = { ...before, user_id: USER_ID, date, exercise,
+          const updated = { ...before, user_id: uidOf(db), date, exercise,
             exercise_id: exerciseId ?? before.exercise_id ?? null,
             set_no: setNo, weight, reps, to_failure: toFailure, done,
             created_at: before.created_at || now, updated_at: now };
@@ -6852,7 +7020,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
                   SET exercise = ?, exercise_id = ?, weight = ?, reps = ?,
                       to_failure = ?, done = ?, updated_at = ?
                   WHERE id = ? AND user_id = ?`,
-            binds: [exercise, updated.exercise_id, weight, reps, toFailure, done, now, before.id, USER_ID],
+            binds: [exercise, updated.exercise_id, weight, reps, toFailure, done, now, before.id, uidOf(db)],
           }], [rowChangeDesc(actor, "workout_logs", before, updated)]);
           return json({ ok: true, item: updated });
         }
@@ -6890,6 +7058,7 @@ const registryReadyByDb = new WeakSet();
 function ensureRegistry(db) {
   return ensureOnce(registryReadyByDb, db, async () => {
     await db.prepare(REGISTRY_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_registry_user_menu ON registry(user_id, menu, id)").run();
     // md 스킬 등록 행 시드 (없을 때만; 삭제해도 다음 콜드 스타트에 복원됨)
     await db.prepare(
       `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, skill_path, schedule, cron_id, status, created_at, updated_at, applied_at)
@@ -6897,7 +7066,7 @@ function ensureRegistry(db) {
               '스킬 자동', 'md', '~/workspace/custom-skills/local-admin-doc-md/SKILL.md', '월 08:24', 'skill-md',
               'applied', datetime('now'), datetime('now'), datetime('now')
        WHERE NOT EXISTS (SELECT 1 FROM registry WHERE user_id = ? AND skill = 'md')`
-    ).bind(USER_ID, USER_ID).run();
+    ).bind(uidOf(db), uidOf(db)).run();
   });
 }
 
@@ -6934,7 +7103,7 @@ async function handleRegistry(request, env, db, segs, actor) {
 
   if (request.method === "GET" && segs.length === 1) {
     const rows = (await db.prepare(
-      "SELECT * FROM registry WHERE user_id = ? ORDER BY menu, id").bind(USER_ID).all()).results;
+      "SELECT * FROM registry WHERE user_id = ? ORDER BY menu, id").bind(uidOf(db)).all()).results;
     return json({ registry: rows });
   }
   // 적용 완료 표시는 동기화 에이전트(API 토큰)도 가능
@@ -6946,7 +7115,7 @@ async function handleRegistry(request, env, db, segs, actor) {
     const after = { ...before, status: "applied", applied_at: now, updated_at: now };
     await atomicWrite(db, [{
       sql: "UPDATE registry SET status = 'applied', applied_at = ?, updated_at = ? WHERE user_id = ? AND id = ?",
-      binds: [now, now, USER_ID, id],
+      binds: [now, now, uidOf(db), id],
     }], [rowChangeDesc(actor, "registry", before, after, "적용 완료", true)]);
     return json({ ok: true, item: after });
   }
@@ -6963,16 +7132,18 @@ async function handleRegistry(request, env, db, segs, actor) {
       return json({ ok: true, item, duplicate: true });
     }
     const cols = REGISTRY_FIELDS.filter((f) => f in fields);
-    const rowId = await nextRowId(db, "registry");
-    const after = { id: rowId, user_id: USER_ID, ...Object.fromEntries(
+    const after = { id: null, user_id: uidOf(db), ...Object.fromEntries(
       REGISTRY_FIELDS.map((f) => [f, fields[f] ?? null])),
       status: "pending", created_at: now, updated_at: now, applied_at: null };
-    await atomicWrite(db, [{
-      sql: `INSERT INTO registry (id, user_id, ${cols.join(", ")}, status, created_at, updated_at)
-       VALUES (?, ?, ${cols.map(() => "?").join(", ")}, 'pending', ?, ?)`,
-      binds: [rowId, USER_ID, ...cols.map((c) => fields[c]), now, now],
-    }, idempotencyDesc(idemKey, "registry", rowId)],
-    [rowChangeDesc(actor, "registry", null, after)]);
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO registry (user_id, ${cols.join(", ")}, status, created_at, updated_at)
+       VALUES (?, ${cols.map(() => "?").join(", ")}, 'pending', ?, ?)`,
+      binds: [uidOf(db), ...cols.map((c) => fields[c]), now, now],
+    }], [
+      rowChangeDesc(actor, "registry", null, after, null, false, true),
+      idempotencyDesc(idemKey, "registry", null, { fromHistoryLastId: true, userId: uidOf(db) }),
+    ]);
+    after.id = Number(results[0]?.meta?.last_row_id);
     return json({ ok: true, item: after });
   }
   if (request.method === "PUT" && segs.length === 2) {
@@ -6989,7 +7160,7 @@ async function handleRegistry(request, env, db, segs, actor) {
       sql: `UPDATE registry SET ${cols.map((c) => c + " = ?").join(", ")},
          status = 'pending', applied_at = NULL, updated_at = ?
        WHERE user_id = ? AND id = ?`,
-      binds: [...cols.map((c) => fields[c]), now, USER_ID, id],
+      binds: [...cols.map((c) => fields[c]), now, uidOf(db), id],
     }], [rowChangeDesc(actor, "registry", before, after, null, true)]);
     return json({ ok: true, item: after });
   }
@@ -6999,17 +7170,81 @@ async function handleRegistry(request, env, db, segs, actor) {
     const before = await fetchRowById(db, "registry", id);
     if (!before) return json({ error: "not found" }, 404);
     await atomicWrite(db, [{
-      sql: "DELETE FROM registry WHERE user_id = ? AND id = ?", binds: [USER_ID, id],
+      sql: "DELETE FROM registry WHERE user_id = ? AND id = ?", binds: [uidOf(db), id],
     }], [rowChangeDesc(actor, "registry", before, null, null, true)]);
     return json({ ok: true });
   }
   return null;
 }
 
+// ---- Files & file_refs (R2 듀얼 모드 + 참조 테이블) ----
+const FILE_REFS_DDL = `CREATE TABLE IF NOT EXISTS file_refs (
+  user_id INTEGER NOT NULL,
+  file_id INTEGER NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id INTEGER NOT NULL,
+  PRIMARY KEY (user_id, file_id, entity, entity_id)
+) WITHOUT ROWID`;
+const fileRefsReadyByDb = new WeakSet();
+function ensureFileRefs(db) {
+  return ensureOnce(fileRefsReadyByDb, db, async () => {
+    await db.prepare(FILE_REFS_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_file_refs_entity ON file_refs(user_id, entity, entity_id)").run();
+  });
+}
+
+const filesSchemaReadyByDb = new WeakSet();
+function ensureFilesSchema(db) {
+  return ensureOnce(filesSchemaReadyByDb, db, async () => {
+    const cols = new Set((await db.prepare("PRAGMA table_info(files)").all()).results.map((c) => c.name));
+    if (!cols.has("r2_key")) {
+      try { await db.prepare("ALTER TABLE files ADD COLUMN r2_key TEXT").run(); }
+      catch { /* 이미 있음 */ }
+    }
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_files_user_created ON files(user_id, created_at DESC)").run();
+  });
+}
+
+function extractFileIds(body) {
+  if (!body) return [];
+  const seen = new Set();
+  for (const m of String(body).matchAll(/\/api\/files\/(\d+)/g)) {
+    const fid = Number(m[1]);
+    if (Number.isSafeInteger(fid) && fid > 0) seen.add(fid);
+  }
+  return [...seen];
+}
+
+function fileRefSyncDescs(userId, entity, entityId, body, { useLastInsertId = false, deleteOld = true } = {}) {
+  const fids = extractFileIds(body);
+  const descs = [];
+  if (deleteOld && !useLastInsertId && entityId != null) {
+    descs.push({
+      sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ? AND entity_id = ?",
+      binds: [userId, entity, Number(entityId)],
+    });
+  }
+  for (const fid of fids) {
+    if (useLastInsertId) {
+      descs.push({
+        sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) VALUES (?, ?, ?, last_insert_rowid())",
+        binds: [userId, fid, entity],
+      });
+    } else if (entityId != null) {
+      descs.push({
+        sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) VALUES (?, ?, ?, ?)",
+        binds: [userId, fid, entity, Number(entityId)],
+      });
+    }
+  }
+  return descs;
+}
+
 // ---- Files (노션 이관 파일 서빙 · 편집기 미디어 업로드) ----
 // 업로드는 세션 전용 (files는 토큰 허용 목록에 없음). 원본 그대로 저장하되
 // HEIC/TIFF는 클라이언트가 변환한 WebP 표시본만 받는다 (원본 미보관).
-async function handleFileUpload(request, db, actor) {
+async function handleFileUpload(request, db, actor, env) {
+  await ensureFilesSchema(db);
   const body = await parseJsonBody(request, 30 * 1024 * 1024);
   const check = (f) => {
     if (!f || typeof f !== "object") throw new HttpError(400, "파일 정보가 필요합니다.");
@@ -7038,27 +7273,48 @@ async function handleFileUpload(request, db, actor) {
   const idemKey = idempotencyKeyOf(request, body);
   const dup = await findIdempotent(db, idemKey);
   if (dup) return json({ ok: true, id: Number(dup.entity_id), duplicate: true });
-  // 구 클라이언트가 보내는 original(HEIC 원본)은 저장하지 않고 버린다
-  const id = await nextRowId(db, "files");
-  // 변경 기록에는 데이터(base64)를 남기지 않고 메타만 기록
-  await atomicWrite(db, [{
-    sql: "INSERT INTO files (id, user_id, name, mime, size, data) VALUES (?, ?, ?, ?, ?, ?)",
-    binds: [id, USER_ID, main.name, main.mime, main.size, main.data],
-  }, idempotencyDesc(idemKey, "files", id)],
-  [rowChangeDesc(actor, "files", null,
-    { id, name: main.name, mime: main.mime, size: main.size })]);
-  return json({ ok: true, id });
+  // R2 바인딩(FILES_BUCKET)이 있으면 오브젝트를 R2에 저장하고 D1에는 메타+r2_key만 기록한다.
+  // 미바인딩 시 기존 D1 base64(data) 저장으로 자동 폴백한다.
+  const bucket = env?.FILES_BUCKET || null;
+  let r2Key = null;
+  if (bucket) {
+    r2Key = `u${uidOf(db)}/${Date.now()}-${crypto.randomUUID()}`;
+    await bucket.put(r2Key, b64ToBytes(main.data), {
+      httpMetadata: { contentType: main.mime },
+    });
+  }
+  try {
+    // 변경 기록에는 데이터(base64)를 남기지 않고 메타만 기록
+    const results = await atomicWrite(db, [{
+      sql: "INSERT INTO files (user_id, name, mime, size, data, r2_key) VALUES (?, ?, ?, ?, ?, ?)",
+      binds: [uidOf(db), main.name, main.mime, main.size, r2Key ? null : main.data, r2Key],
+    }], [
+      rowChangeDesc(actor, "files", null,
+        { id: null, user_id: uidOf(db), name: main.name, mime: main.mime, size: main.size }, null, false, true),
+      idempotencyDesc(idemKey, "files", null, { fromHistoryLastId: true, userId: uidOf(db) }),
+    ]);
+    const id = Number(results[0]?.meta?.last_row_id);
+    return json({ ok: true, id, ...(r2Key ? { storage: "r2" } : {}) });
+  } catch (e) {
+    if (bucket && r2Key) {
+      try { await bucket.delete(r2Key); } catch { /* 보상 삭제 실패 무시 */ }
+    }
+    throw e;
+  }
 }
 
-async function handleFiles(request, db, segs, actor) {
+async function handleFiles(request, db, segs, actor, env) {
   if (request.method === "POST" && segs.length === 1) {
-    return handleFileUpload(request, db, actor);
+    return handleFileUpload(request, db, actor, env);
   }
   if (request.method !== "GET" || segs.length !== 2) return null;
   const id = parsePositiveInt(segs[1]);
   if (!id) return json({ error: "bad id" }, 400);
-  const row = await db.prepare("SELECT name, mime, data FROM files WHERE user_id = ? AND id = ?")
-    .bind(USER_ID, id).first();
+  const row = await readWithSchemaFallback(
+    () => db.prepare("SELECT name, mime, size, data, r2_key FROM files WHERE user_id = ? AND id = ?")
+      .bind(uidOf(db), id).first(),
+    () => ensureFilesSchema(db)
+  );
   if (!row) return json({ error: "not found" }, 404);
   const mime = (row.mime || "application/octet-stream").split(";")[0].trim().toLowerCase();
   const safeInline = SAFE_INLINE_MIMES.has(mime);
@@ -7068,16 +7324,53 @@ async function handleFiles(request, db, segs, actor) {
     "content-type": safeInline ? mime : "application/octet-stream",
     "content-disposition": `${safeInline ? "inline" : "attachment"}; filename*=UTF-8''${filename}`,
     "cache-control": "private, max-age=86400",
+    "accept-ranges": "bytes",
   };
   // SVG는 img 표시만 허용하고 직접 열어도 스크립트가 못 돌게 샌드박스
   if (!safeInline || mime === "image/svg+xml") {
     headers["content-security-policy"] = "sandbox";
   }
-  const bytes = b64ToBytes(row.data || "");
-  headers["accept-ranges"] = "bytes";
-  // 동영상 탐색(seek)용 Range 응답
   const range = request.headers.get("range") || "";
   const m = range.match(/^bytes=(\d*)-(\d*)$/);
+  // R2 저장본 우선 서빙 (Range 포함)
+  if (row.r2_key && env?.FILES_BUCKET) {
+    const bucket = env.FILES_BUCKET;
+    if (m && (m[1] || m[2])) {
+      let totalSize = Number(row.size);
+      if (!Number.isFinite(totalSize) || totalSize <= 0) {
+        const head = typeof bucket.head === "function" ? await bucket.head(row.r2_key) : null;
+        totalSize = Number(head?.size || 0);
+      }
+      let start = m[1] ? Number(m[1]) : Math.max(totalSize - Number(m[2]), 0);
+      let end = m[1] && m[2] ? Math.min(Number(m[2]), totalSize - 1) : totalSize - 1;
+      if (!totalSize || start > end || start >= totalSize) {
+        return new Response(null, {
+          status: 416,
+          headers: { ...headers, "content-range": `bytes */${totalSize}` },
+        });
+      }
+      const len = end - start + 1;
+      const obj = await bucket.get(row.r2_key, { range: { offset: start, length: len } });
+      if (!obj) return json({ error: "not found" }, 404);
+      return new Response(obj.body, {
+        status: 206,
+        headers: {
+          ...headers,
+          "content-range": `bytes ${start}-${end}/${totalSize}`,
+          "content-length": String(len),
+        },
+      });
+    }
+    const obj = await bucket.get(row.r2_key);
+    if (obj) {
+      const sz = obj.size ?? row.size;
+      if (Number.isFinite(Number(sz))) headers["content-length"] = String(sz);
+      return new Response(obj.body, { headers });
+    }
+    if (!row.data) return json({ error: "not found" }, 404);
+  }
+  const bytes = b64ToBytes(row.data || "");
+  // 동영상 탐색(seek)용 Range 응답
   if (m && (m[1] || m[2])) {
     let start = m[1] ? Number(m[1]) : Math.max(bytes.length - Number(m[2]), 0);
     let end = m[1] && m[2] ? Math.min(Number(m[2]), bytes.length - 1) : bytes.length - 1;
@@ -7122,14 +7415,24 @@ const BACKUP_EXCLUDED_TABLES = {
   news_items: "7일 보관 뉴스 정리본(재수집 가능)",
 };
 
+const SHARED_BACKUP_TABLES = new Set(["exercise_muscle_targets", "exercise_target_aliases"]);
+
 async function handleBackup(db) {
+  const uid = uidOf(db);
   await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db),
-    ensureVersionColumns(db), ensureNotePins(db), ensureBenefitLedger(db), ensureExpenseSource(db)]);
+    ensureVersionColumns(db), ensureNotePins(db), ensureBenefitLedger(db), ensureExpenseSource(db),
+    ensureFilesSchema(db)]);
   const tables = {};
   const failedTables = [];
   for (const t of BACKUP_TABLES) {
     try {
-      tables[t] = (await db.prepare(`SELECT * FROM ${t}`).all()).results;
+      if (t === "users") {
+        tables[t] = (await db.prepare("SELECT * FROM users WHERE id = ?").bind(uid).all()).results;
+      } else if (SHARED_BACKUP_TABLES.has(t)) {
+        tables[t] = (await db.prepare(`SELECT * FROM ${t}`).all()).results;
+      } else {
+        tables[t] = (await db.prepare(`SELECT * FROM ${t} WHERE user_id = ?`).bind(uid).all()).results;
+      }
     } catch { tables[t] = []; failedTables.push(t); }
   }
   // 불완전 백업이 성공으로 보이면 안 된다 — 실패 테이블을 본문에 명시
@@ -7140,6 +7443,7 @@ async function handleBackup(db) {
   const body = JSON.stringify({
     exported_at: new Date().toISOString(),
     app: "kdj-lighthouse",
+    user_id: uid,
     schema_version: 2,
     complete: failedTables.length === 0,
     ...(failedTables.length ? { failed_tables: failedTables } : {}),
@@ -7186,7 +7490,8 @@ async function handleBackupImport(request, db) {
   }
   await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db),
     ensureWorkouts(db), ensureVersionColumns(db), ensureNotePins(db), ensureBenefitLedger(db),
-    ensureExpenseSource(db), ensureIdempotency(db)]);
+    ensureExpenseSource(db), ensureIdempotency(db), ensureFilesSchema(db), ensureFileRefs(db)]);
+  const uid = uidOf(db);
   const plans = [];
   for (const t of BACKUP_TABLES) {
     if (t === "users") continue; // 사용자 행은 교체하지 않는다 (세션·FK 유지)
@@ -7203,7 +7508,7 @@ async function handleBackupImport(request, db) {
       if (!row || typeof row !== "object" || Array.isArray(row)) {
         return json({ error: `백업 행 형식이 올바르지 않습니다: ${t}` }, 400);
       }
-      if (hasUserId && "user_id" in row && Number(row.user_id) !== USER_ID) {
+      if (hasUserId && "user_id" in row && Number(row.user_id) !== uid) {
         return json({ error: `백업 user_id가 일치하지 않습니다: ${t}` }, 400);
       }
       if (t === "notes" && typeof row.meta === "string" && row.meta !== "") {
@@ -7212,37 +7517,57 @@ async function handleBackupImport(request, db) {
         }
       }
     }
-    plans.push({ t, cols, rows });
+    plans.push({ t, cols, rows, hasUserId });
   }
   const descs = [];
   const counts = {};
-  // FK 자식 테이블부터 삭제(예: shortcut_benefit_lines → expenses)
+  // FK 자식 테이블부터 삭제(예: shortcut_benefit_lines → expenses). 사용자 테이블은 user_id로 격리한다.
   for (let i = plans.length - 1; i >= 0; i--) {
-    const { t } = plans[i];
-    // 세션 버전은 삭제·복원하지 않는다 (복원 시 옛 세션 부활 및 현재 세션 만료 방지)
-    descs.push({
-      sql: t === "settings" ? "DELETE FROM settings WHERE key != 'session_version'" : `DELETE FROM ${t}`,
-      binds: [],
-    });
+    const { t, hasUserId } = plans[i];
+    if (t === "settings") {
+      // 세션 버전은 삭제·복원하지 않는다 (복원 시 옛 세션 부활 및 현재 세션 만료 방지)
+      descs.push({
+        sql: "DELETE FROM settings WHERE user_id = ? AND key != 'session_version'",
+        binds: [uid],
+      });
+    } else if (hasUserId) {
+      descs.push({ sql: `DELETE FROM ${t} WHERE user_id = ?`, binds: [uid] });
+    } else if (uid === DEFAULT_USER_ID) {
+      descs.push({ sql: `DELETE FROM ${t}`, binds: [] });
+    }
   }
-  for (const { t, cols, rows } of plans) {
+  for (const { t, cols, rows, hasUserId } of plans) {
+    const isSharedNonOwner = !hasUserId && uid !== DEFAULT_USER_ID;
     for (const row of rows) {
       // 세션 버전은 복원하지 않는다 (옛 세션 부활 방지)
       if (t === "settings" && row.key === "session_version") continue;
       const useCols = cols.filter((c) => c in row);
       if (!useCols.length) continue;
+      if (hasUserId && !useCols.includes("user_id")) useCols.push("user_id");
       const binds = useCols.map((c) => {
+        if (c === "user_id" && hasUserId && !(c in row)) return uid;
         const v = row[c];
         return v === undefined || typeof v === "object" && v !== null ? null : v;
       });
       descs.push({
-        sql: `INSERT INTO ${t} (${useCols.join(", ")}) VALUES (${useCols.map(() => "?").join(", ")})`,
+        sql: `${isSharedNonOwner ? "INSERT OR IGNORE" : "INSERT"} INTO ${t} (${useCols.join(", ")}) VALUES (${useCols.map(() => "?").join(", ")})`,
         binds,
       });
       counts[t] = (counts[t] || 0) + 1;
     }
   }
+  // 노트/리포트가 복원되면 file_refs를 함께 동기화한다
+  const restoredEntities = plans.filter((p) => p.t === "notes" || p.t === "reports");
+  for (const { t, rows } of restoredEntities) {
+    descs.push({ sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ?", binds: [uid, t] });
+    for (const row of rows) {
+      if (row.id != null && row.body) {
+        descs.push(...fileRefSyncDescs(uid, t, Number(row.id), row.body, { deleteOld: false }));
+      }
+    }
+  }
   descs.push(historyInsertDesc({
+    userId: uid,
     actor: "사용자", entity: "backup", entityId: null,
     menu: "관리", title: "백업 가져오기", action: "복원",
     summary: `백업 가져오기 복원 (${Object.entries(counts)
@@ -7254,14 +7579,16 @@ async function handleBackupImport(request, db) {
 }
 
 async function handleLogoutAll(env, db) {
-  const cur = await currentSessionVersion(env);
+  const uid = uidOf(db);
+  const cur = await currentSessionVersion(env, uid);
   const next = cur + 1;
   await db.prepare(
     `INSERT INTO settings (user_id, key, value) VALUES (?, 'session_version', ?)
      ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
-  ).bind(USER_ID, JSON.stringify(next)).run();
-  sessionVerCache = { ver: next, at: Date.now() };
+  ).bind(uid, JSON.stringify(next)).run();
+  sessionVerCache.set(uid, { ver: next, at: Date.now() });
   await recordHistory(db, {
+    userId: uid,
     actor: "사용자", entity: "settings", entityId: null,
     menu: "인증", title: "세션", action: "수정",
     summary: "전 기기 로그아웃 (세션 버전 " + cur + " → " + next + ")",
@@ -7297,9 +7624,37 @@ async function dbSizeAfter(db) {
   } catch { return null; }
 }
 
-async function handleAdminStorage(db) {
+async function backfillFileRefsIfNeeded(db) {
+  const flag = await db.prepare(
+    "SELECT value FROM settings WHERE user_id = ? AND key = 'file_refs_backfilled'"
+  ).bind(uidOf(db)).first();
+  if (flag?.value === "1") return;
+  const [noteBodies, reportBodies] = await Promise.all([
+    db.prepare("SELECT id, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'")
+      .bind(uidOf(db)).all().then((r) => r.results),
+    db.prepare("SELECT id, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'")
+      .bind(uidOf(db)).all().then((r) => r.results),
+  ]);
+  const descs = [];
+  for (const n of noteBodies || []) {
+    descs.push(...fileRefSyncDescs(uidOf(db), "notes", n.id, n.body, { deleteOld: false }));
+  }
+  for (const r of reportBodies || []) {
+    descs.push(...fileRefSyncDescs(uidOf(db), "reports", r.id, r.body, { deleteOld: false }));
+  }
+  descs.push({
+    sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'file_refs_backfilled', '1')
+          ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`,
+    binds: [uidOf(db)],
+  });
+  await execBatch(db, descs);
+}
+
+async function handleAdminStorage(db, env) {
   await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db),
-    ensureShortcutTokens(db), ensureBenefitLedger(db), ensureIdempotency(db), ensureAuthAttempts(db)]);
+    ensureShortcutTokens(db), ensureBenefitLedger(db), ensureIdempotency(db), ensureAuthAttempts(db),
+    ensureFilesSchema(db), ensureFileRefs(db)]);
+  await backfillFileRefsIfNeeded(db);
   const cutoff = historyCutoffIso();
   const one = async (sql, ...binds) => {
     try { return await db.prepare(sql).bind(...binds).first(); }
@@ -7310,7 +7665,7 @@ async function handleAdminStorage(db) {
     catch { return null; }
   };
 
-  const [dbSize, tableCountsRow, histStat, fileRows, largest, noteBodies, reportBodies] =
+  const [dbSize, tableCountsRow, histStat, fileRows, largest, refRows] =
     await Promise.all([
       dbSizeAfter(db),
       fetchTableCounts(db),
@@ -7320,15 +7675,22 @@ async function handleAdminStorage(db) {
                   COALESCE(SUM(CASE WHEN created_at < ? THEN ${HISTORY_BYTES_EXPR} ELSE 0 END), 0) AS prunable_bytes,
                   MIN(CASE WHEN created_at < ? THEN created_at END) AS prunable_oldest,
                   MAX(CASE WHEN created_at < ? THEN created_at END) AS prunable_newest
-           FROM history WHERE user_id = ?`, cutoff, cutoff, cutoff, cutoff, USER_ID),
-      all("SELECT id, length(COALESCE(data, '')) AS stored_bytes FROM files WHERE user_id = ?",
-        USER_ID),
-      all(`SELECT id, name, mime, size, created_at,
+           FROM history WHERE user_id = ?`, cutoff, cutoff, cutoff, cutoff, uidOf(db)),
+      all("SELECT id, size, r2_key, length(COALESCE(data, '')) AS stored_bytes FROM files WHERE user_id = ?",
+        uidOf(db)),
+      all(`SELECT id, name, mime, size, r2_key, created_at,
                   length(COALESCE(data, '')) AS stored_bytes
            FROM files WHERE user_id = ?
-           ORDER BY length(COALESCE(data, '')) DESC, id DESC LIMIT 30`, USER_ID),
-      all("SELECT id, kind, title, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'", USER_ID),
-      all("SELECT id, date, kind, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'", USER_ID),
+           ORDER BY COALESCE(NULLIF(length(COALESCE(data, '')), 0), size, 0) DESC, id DESC LIMIT 30`, uidOf(db)),
+      all(`SELECT fr.file_id, 'note' AS type, n.id, n.kind, n.title
+           FROM file_refs fr
+           JOIN notes n ON n.user_id = fr.user_id AND n.id = fr.entity_id
+           WHERE fr.user_id = ? AND fr.entity = 'notes'
+           UNION ALL
+           SELECT fr.file_id, 'report' AS type, r.id, r.kind, (r.date || ' ' || r.kind) AS title
+           FROM file_refs fr
+           JOIN reports r ON r.user_id = fr.user_id AND r.id = fr.entity_id
+           WHERE fr.user_id = ? AND fr.entity = 'reports'`, uidOf(db), uidOf(db)),
     ]);
 
   // 테이블별 용량: dbstat(페이지 실측) 우선, 불가하면 텍스트 바이트 합산 추정
@@ -7361,27 +7723,17 @@ async function handleAdminStorage(db) {
   const usedBytes = dbSize ?? estBytes;
   const usedPct = (usedBytes / D1_STORAGE_LIMIT_BYTES) * 100;
 
-  // 파일 참조: 노트·리포트 본문의 /api/files/<id> 링크 수집 (고아 판정)
+  // 파일 참조: file_refs 참조 테이블 조인 결과 사용 (본문 스캔 제거)
   const refsByFile = new Map();
-  const collectRefs = (body, ref) => {
-    if (!body) return;
-    const seen = new Set();
-    for (const m of String(body).matchAll(/\/api\/files\/(\d+)/g)) {
-      const fid = Number(m[1]);
-      if (seen.has(fid)) continue;
-      seen.add(fid);
-      if (!refsByFile.has(fid)) refsByFile.set(fid, []);
-      refsByFile.get(fid).push(ref);
-    }
-  };
-  for (const n of noteBodies || []) {
-    collectRefs(n.body, { type: "note", id: n.id, kind: n.kind, title: n.title });
-  }
-  for (const r of reportBodies || []) {
-    collectRefs(r.body, { type: "report", id: r.id, kind: r.kind, title: `${r.date} ${r.kind}` });
+  for (const row of refRows || []) {
+    if (!refsByFile.has(row.file_id)) refsByFile.set(row.file_id, []);
+    refsByFile.get(row.file_id).push({
+      type: row.type, id: row.id, kind: row.kind, title: row.title,
+    });
   }
   const allFiles = fileRows || [];
   const orphanFiles = allFiles.filter((f) => !refsByFile.has(f.id));
+  const r2Count = allFiles.filter((f) => !!f.r2_key).length;
 
   return {
     limit_bytes: D1_STORAGE_LIMIT_BYTES,
@@ -7405,13 +7757,18 @@ async function handleAdminStorage(db) {
       prunable_newest: histStat?.prunable_newest ?? null,
     },
     files: {
+      storage_backend: env?.FILES_BUCKET ? "r2" : "d1",
+      r2_bound: !!env?.FILES_BUCKET,
+      r2_count: r2Count,
+      d1_count: allFiles.length - r2Count,
       total: allFiles.length,
       total_stored_bytes: allFiles.reduce((s, f) => s + (f.stored_bytes || 0), 0),
       orphan_count: orphanFiles.length,
       orphan_stored_bytes: orphanFiles.reduce((s, f) => s + (f.stored_bytes || 0), 0),
       largest: (largest || []).map((f) => ({
         id: f.id, name: f.name, mime: f.mime, size: f.size,
-        stored_bytes: f.stored_bytes, created_at: f.created_at,
+        stored_bytes: f.stored_bytes, storage: f.r2_key ? "r2" : "d1",
+        created_at: f.created_at,
         refs: refsByFile.get(f.id) || [],
         orphan: !refsByFile.has(f.id),
       })),
@@ -7419,23 +7776,60 @@ async function handleAdminStorage(db) {
   };
 }
 
-async function handleAdminFileDelete(db, id) {
+async function handleAdminFileDelete(db, id, env) {
+  await Promise.all([ensureFilesSchema(db), ensureFileRefs(db)]);
   const before = await db.prepare(
-    `SELECT id, name, mime, size, source_ref, created_at,
+    `SELECT id, name, mime, size, r2_key, source_ref, created_at,
             length(COALESCE(data, '')) AS stored_bytes
      FROM files WHERE user_id = ? AND id = ?`
-  ).bind(USER_ID, id).first();
+  ).bind(uidOf(db), id).first();
   if (!before) return json({ error: "not found" }, 404);
   // 삭제 기록에는 메타데이터만 남긴다 (데이터 보관 시 용량이 줄지 않음, 복원 불가)
   await atomicWrite(db, [{
-    sql: "DELETE FROM files WHERE user_id = ? AND id = ?", binds: [USER_ID, id],
-  }], [historyInsertDesc({
-    actor: "사용자", entity: "files", entityId: id,
-    menu: "관리", title: before.name, action: "삭제",
-    summary: `파일 삭제: ${before.name} (DB 점유 ${before.stored_bytes}바이트, 복원 불가)`,
-    before, after: null, guardChanges: true,
-  })]);
+    sql: "DELETE FROM files WHERE user_id = ? AND id = ?", binds: [uidOf(db), id],
+  }], [
+    historyInsertDesc({
+      userId: uidOf(db),
+      actor: "사용자", entity: "files", entityId: id,
+      menu: "관리", title: before.name, action: "삭제",
+      summary: `파일 삭제: ${before.name} (DB 점유 ${before.stored_bytes}바이트, 복원 불가)`,
+      before, after: null, guardChanges: true,
+    }),
+    { sql: "DELETE FROM file_refs WHERE user_id = ? AND file_id = ?", binds: [uidOf(db), id] },
+  ]);
+  if (before.r2_key && env?.FILES_BUCKET) {
+    try { await env.FILES_BUCKET.delete(before.r2_key); } catch { /* R2 삭제 실패 무시 */ }
+  }
   return json({ ok: true, deleted: before });
+}
+
+async function handleAdminMigrateR2(request, db, env) {
+  if (!env?.FILES_BUCKET) {
+    return json({ error: "R2 버킷(FILES_BUCKET)이 바인딩되지 않았습니다." }, 400);
+  }
+  await ensureFilesSchema(db);
+  const body = await parseJsonBody(request).catch(() => ({}));
+  const limit = Math.min(Math.max(parsePositiveInt(body?.limit) || 20, 1), 50);
+  const rows = (await db.prepare(
+    `SELECT id, mime, data FROM files
+     WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL
+     ORDER BY id LIMIT ?`
+  ).bind(uidOf(db), limit).all()).results || [];
+  let migrated = 0;
+  for (const r of rows) {
+    const r2Key = `u${uidOf(db)}/f${r.id}-${crypto.randomUUID()}`;
+    await env.FILES_BUCKET.put(r2Key, b64ToBytes(r.data), {
+      httpMetadata: { contentType: (r.mime || "application/octet-stream").split(";")[0].trim() },
+    });
+    await db.prepare(
+      "UPDATE files SET r2_key = ?, data = NULL WHERE user_id = ? AND id = ?"
+    ).bind(r2Key, uidOf(db), r.id).run();
+    migrated++;
+  }
+  const rem = await db.prepare(
+    "SELECT COUNT(*) AS c FROM files WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL"
+  ).bind(uidOf(db)).first();
+  return json({ ok: true, migrated, remaining: rem?.c ?? 0 });
 }
 
 // ---- API Dispatcher ----
@@ -7445,12 +7839,14 @@ async function onRequest(context) {
   const segs = (params.path || []).filter(Boolean);
   const root = segs[0] || "";
   const url = new URL(request.url);
-  const db = env.DB;
+  const sess = context.session !== undefined ? context.session : await sessionPayload(request, env);
+  const reqUid = context.userId ?? sess?.userId ?? DEFAULT_USER_ID;
+  const db = withUserDb(env.DB, reqUid);
   let actor = "사용자";
 
   try {
     // 주체 구분: API 토큰 단독(스킬) vs 로그인 세션(사용자)
-    actor = authorized(request, env) && !(await sessionValid(request, env))
+    actor = authorized(request, env) && !sess
       ? "스킬" : "사용자";
     let res = null;
     if (root === "summary" && request.method === "GET" && segs.length === 1) {
@@ -7519,7 +7915,7 @@ async function onRequest(context) {
     } else if (root === "settings") {
       res = await handleSettings(request, db, segs, actor);
     } else if (root === "files") {
-      res = await handleFiles(request, db, segs, actor);
+      res = await handleFiles(request, db, segs, actor, env);
     } else if (root === "client-error" && request.method === "POST" && segs.length === 1) {
       // 화면 JS 오류 원문 기록 (세션 전용 — API 토큰 화이트리스트에도 없음).
       // 화면에는 공통 안내만 보이고, 원문은 여기서 api_errors로 남긴다.
@@ -7532,16 +7928,20 @@ async function onRequest(context) {
           return json({ error: e.message }, 413);
         }
       }
-      const message = String(body?.message || "").slice(0, 1000);
-      if (message) {
-        const ctxLabel = [body?.context, body?.path].filter(Boolean).join(" ").slice(0, 160);
-        await recordApiErrorThrottled(db, {
-          root: "client-error", method: "POST", actor, status: null,
-          message: ctxLabel ? `[${ctxLabel}] ${message}` : message,
-          stack: String(body?.stack || "").slice(0, 4000),
-        });
+      const message = String(body?.message || "").trim().slice(0, 1000);
+      if (/^ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(message)) {
+        res = json({ ok: true, ignored: true });
+      } else {
+        if (message) {
+          const ctxLabel = [body?.context, body?.path].filter(Boolean).join(" ").slice(0, 160);
+          await recordApiErrorThrottled(db, {
+            root: "client-error", method: "POST", actor, status: null,
+            message: ctxLabel ? `[${ctxLabel}] ${message}` : message,
+            stack: String(body?.stack || "").slice(0, 4000),
+          });
+        }
+        res = json({ ok: true });
       }
-      res = json({ ok: true });
     } else if (root === "ping" && request.method === "GET" && segs.length === 1) {
       res = json({ ok: true, server_time: new Date().toISOString() });
     } else if (root === "admin" && segs[1] === "history") {
@@ -7558,8 +7958,8 @@ async function onRequest(context) {
       res = await handleLogoutAll(env, db);
     } else if (root === "admin" && segs[1] === "stats" && request.method === "GET" && segs.length === 2) {
       // 관리 통계는 로그인 세션 전용 (API 토큰 단독 접근 차단)
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
-      res = json(await adminStats(env, request));
+      if (!sess) return json({ error: "unauthorized" }, 401);
+      res = json(await adminStats(env, request, db));
     } else if (root === "admin" && segs[1] === "weekly-doc" && request.method === "POST" && segs.length === 2) {
       // 주간 관리 문서 생성/갱신은 로그인 세션 또는 md 스킬 API 토큰
       if (!(await sessionValid(request, env)) && !authorized(request, env))
@@ -7571,12 +7971,12 @@ async function onRequest(context) {
       res = await handlePerfSample(request, db);
     } else if (root === "admin" && segs[1] === "storage" && request.method === "GET" && segs.length === 2) {
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
-      res = json(await handleAdminStorage(db));
+      res = json(await handleAdminStorage(db, env));
     } else if (root === "admin" && segs[1] === "passkeys" && segs.length === 2 && request.method === "GET") {
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
       const rows = (await db.prepare(
         "SELECT id, credential_id, transports, counter, created_at FROM passkeys WHERE user_id = ? ORDER BY id"
-      ).bind(USER_ID).all()).results;
+      ).bind(uidOf(db)).all()).results;
       res = json({ passkeys: rows.map((r) => ({
         id: r.id, tail: String(r.credential_id || "").slice(-6),
         transports: r.transports, counter: r.counter, created_at: r.created_at,
@@ -7586,10 +7986,10 @@ async function onRequest(context) {
       const pkId = parsePositiveInt(segs[2]);
       if (!pkId) return json({ error: "bad id" }, 400);
       const cnt = await db.prepare("SELECT COUNT(*) AS c FROM passkeys WHERE user_id = ?")
-        .bind(USER_ID).first();
+        .bind(uidOf(db)).first();
       if ((cnt?.c || 0) <= 1) return json({ error: "마지막 패스키는 삭제할 수 없습니다." }, 400);
       const del = await db.prepare("DELETE FROM passkeys WHERE user_id = ? AND id = ?")
-        .bind(USER_ID, pkId).run();
+        .bind(uidOf(db), pkId).run();
       if (!del.meta?.changes) return json({ error: "not found" }, 404);
       await recordHistory(db, {
         actor: "사용자", entity: "passkeys", entityId: pkId,
@@ -7598,11 +7998,14 @@ async function onRequest(context) {
       res = json({ ok: true });
     } else if (root === "admin" && segs[1] === "shortcut-token" && segs.length === 2) {
       res = await handleAdminShortcutToken(request, env, db);
+    } else if (root === "admin" && segs[1] === "files" && segs[2] === "migrate-r2" && request.method === "POST" && segs.length === 3) {
+      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      res = await handleAdminMigrateR2(request, db, env);
     } else if (root === "admin" && segs[1] === "files" && request.method === "DELETE" && segs.length === 3) {
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
       const fileId = parsePositiveInt(segs[2]);
       if (!fileId) return json({ error: "bad id" }, 400);
-      res = await handleAdminFileDelete(db, fileId);
+      res = await handleAdminFileDelete(db, fileId, env);
     }
     res = res || json({ error: "not found" }, 404);
     // 모든 에러 응답(4xx·5xx)을 원인 메시지와 함께 기록한다.
@@ -7796,10 +8199,10 @@ async function perfHistory(db) {
     db.prepare(
       `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
        WHERE user_id = ? AND day >= ? ORDER BY day, id`
-    ).bind(USER_ID, since).all().then((r) => r.results),
+    ).bind(uidOf(db), since).all().then((r) => r.results),
     db.prepare(
       "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
-    ).bind(USER_ID).first(),
+    ).bind(uidOf(db)).first(),
   ]);
   const byDay = new Map();
   for (const r of rows) {
@@ -7855,16 +8258,16 @@ async function handlePerfSample(request, db) {
        (user_id, day, created_at, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes, viewport_w)
      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
      WHERE (SELECT COUNT(*) FROM perf_samples WHERE user_id = ? AND day = ?) < ?`
-  ).bind(USER_ID, today, new Date().toISOString(),
+  ).bind(uidOf(db), today, new Date().toISOString(),
     sample.ttfb_ms, sample.api_ms, sample.db_ms, sample.stats_ms,
     sample.font_bytes, sample.viewport_w,
-    USER_ID, today, PERF_DAILY_LIMIT).run();
+    uidOf(db), today, PERF_DAILY_LIMIT).run();
   const recorded = (ins.meta?.changes ?? 0) > 0;
   if (recorded) {
     const cutoff = new Date(kstNow().getTime() - PERF_RETENTION_DAYS * 86400000)
       .toISOString().slice(0, 10);
     await db.prepare("DELETE FROM perf_samples WHERE user_id = ? AND day < ?")
-      .bind(USER_ID, cutoff).run().catch(() => {});
+      .bind(uidOf(db), cutoff).run().catch(() => {});
   }
   return json({ ok: true, recorded, history: await perfHistory(db) });
 }
@@ -7893,10 +8296,13 @@ function pathGroup(pathname) {
 // 정적 자산·파비콘은 통계 대상에서 제외한다 (요청당 D1 쓰기 절감).
 // 봇성 404(알 수 없는 경로)도 제외하되, 알려진 경로의 404는 남긴다.
 const STATIC_ASSET_RE = /\.(?:js|css|png|ico|svg|jpe?g|webp|gif|woff2?|webmanifest|map)$/i;
+const TELEMETRY_NOISE_PATHS = new Set(["/api/ping", "/api/client-error", "/api/admin/perf-samples"]);
 function skipTelemetry(pathname, status) {
   if (STATIC_ASSET_RE.test(pathname)) return true;
   if (pathname.startsWith("/fonts/") || pathname.startsWith("/vendor/") ||
       pathname.startsWith("/js/")) return true;
+  // 정상 응답(2xx/3xx)의 핑·클라이언트 오류 수집·성능 샘플 적재는 D1 쓰기 절감을 위해 제외
+  if (status < 400 && TELEMETRY_NOISE_PATHS.has(pathname)) return true;
   if (status === 404) {
     const g = pathGroup(pathname);
     if (g === "other" || g === "/api/other") return true;
@@ -7906,42 +8312,62 @@ function skipTelemetry(pathname, status) {
 
 // 요청 통계 + D1 사용량을 batch 한 번으로 기록한다.
 // 호출자는 ctx.waitUntil로 응답 경로에서 분리하고, 실패는 여기서 격리한다.
+// env.ANALYTICS(Workers Analytics Engine)가 바인딩되면 D1 쓰기 없이 엣지로 전송한다.
 async function recordTelemetry(env, request, status, usage) {
   try {
     const pathname = new URL(request.url).pathname;
     if (skipTelemetry(pathname, status)) return;
-    await Promise.all([ensureReqStats(env), ensureD1Usage(env)]);
     const k = kstNow();
-    const stmts = [
-      env.DB.prepare(
-        `INSERT INTO req_stats (day, hour, path_group, method, status_class, count)
-         VALUES (?, ?, ?, ?, ?, 1)
-         ON CONFLICT(day, hour, path_group, method, status_class)
-         DO UPDATE SET count = count + 1`
-      ).bind(k.toISOString().slice(0, 10), k.getUTCHours(), pathGroup(pathname),
-        KNOWN_METHODS.has(request.method) ? request.method : "OTHER",
-        Math.floor(status / 100) + "xx"),
-    ];
-    if (usage?.queries) {
-      // 이 batch 자체의 쓰기 2건(req_stats·d1_usage)을 사용량에 포함
-      stmts.push(env.DB.prepare(
-        `INSERT INTO d1_usage (day, rows_read, rows_written, queries)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(day) DO UPDATE SET
-           rows_read = rows_read + excluded.rows_read,
-           rows_written = rows_written + excluded.rows_written,
-           queries = queries + excluded.queries`
-      ).bind(new Date().toISOString().slice(0, 10),
-        usage.rows_read + 2, usage.rows_written + 2, usage.queries + 2));
+    const day = k.toISOString().slice(0, 10);
+    const hour = k.getUTCHours();
+    const group = pathGroup(pathname);
+    const method = KNOWN_METHODS.has(request.method) ? request.method : "OTHER";
+    const statusClass = Math.floor(status / 100) + "xx";
+    if (typeof env.ANALYTICS?.writeDataPoint === "function") {
+      env.ANALYTICS.writeDataPoint({
+        blobs: [group, method, statusClass, day],
+        doubles: [1, usage?.rows_read || 0, usage?.rows_written || 0, usage?.queries || 0, hour],
+        indexes: [day],
+      });
+      return;
     }
-    if (typeof env.DB.batch === "function") await env.DB.batch(stmts);
-    else for (const st of stmts) await st.run();
+    const writeBatch = async () => {
+      const stmts = [
+        env.DB.prepare(
+          `INSERT INTO req_stats (day, hour, path_group, method, status_class, count)
+           VALUES (?, ?, ?, ?, ?, 1)
+           ON CONFLICT(day, hour, path_group, method, status_class)
+           DO UPDATE SET count = count + 1`
+        ).bind(day, hour, group, method, statusClass),
+      ];
+      if (usage?.queries) {
+        // 이 batch 자체의 쓰기 2건(req_stats·d1_usage)을 사용량에 포함
+        stmts.push(env.DB.prepare(
+          `INSERT INTO d1_usage (day, rows_read, rows_written, queries)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(day) DO UPDATE SET
+             rows_read = rows_read + excluded.rows_read,
+             rows_written = rows_written + excluded.rows_written,
+             queries = queries + excluded.queries`
+        ).bind(new Date().toISOString().slice(0, 10),
+          usage.rows_read + 2, usage.rows_written + 2, usage.queries + 2));
+      }
+      if (typeof env.DB.batch === "function") await env.DB.batch(stmts);
+      else for (const st of stmts) await st.run();
+    };
+    try {
+      await writeBatch();
+    } catch (e) {
+      if (!/no such table/i.test(String(e?.message || e))) throw e;
+      await Promise.all([ensureReqStats(env), ensureD1Usage(env)]);
+      await writeBatch();
+    }
   } catch { /* 카운팅 실패는 응답에 영향 주지 않음 */ }
 }
 
 const ADMIN_TABLES = [
   "users", "settings", "holdings", "transactions", "reports",
-  "events", "expenses", "notes", "files", "passkeys", "auth_attempts", "req_stats", "d1_usage", "history", "registry",
+  "events", "expenses", "notes", "files", "file_refs", "passkeys", "auth_attempts", "req_stats", "d1_usage", "history", "registry",
   "assets", "asset_snapshots",
   "workout_logs", "exercise_muscle_targets", "exercise_target_aliases",
   "shortcut_tokens", "shortcut_benefit_lines", "api_errors", "news_items", "idempotency_keys", "perf_samples",
@@ -8043,7 +8469,7 @@ async function handleWeeklyDoc(request, env, db, actor) {
   const existing = await db.prepare(
     `SELECT * FROM notes WHERE user_id = ? AND kind = 'admindoc'
        AND json_valid(meta) AND json_extract(meta, '$.week_key') = ?
-     ORDER BY id DESC LIMIT 1`).bind(USER_ID, monday).first();
+     ORDER BY id DESC LIMIT 1`).bind(uidOf(db), monday).first();
   if (existing && !force) return json({ ok: true, created: false, id: existing.id, week_key: monday });
 
   const stats = await adminStats(env, request);
@@ -8051,7 +8477,7 @@ async function handleWeeklyDoc(request, env, db, actor) {
   const since14 = new Date(Date.parse(today) - 13 * 86400000).toISOString().slice(0, 10);
   const samples = (await db.prepare(
     `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
-     WHERE user_id = ? AND day >= ? ORDER BY day, id`).bind(USER_ID, since14).all()).results;
+     WHERE user_id = ? AND day >= ? ORDER BY day, id`).bind(uidOf(db), since14).all()).results;
   const medianWindow = (fromAgo, toAgo, key) => perfMedian(samples.filter((r) => {
     const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 86400000);
     return ago >= fromAgo && ago <= toAgo;
@@ -8066,7 +8492,7 @@ async function handleWeeklyDoc(request, env, db, actor) {
     `SELECT meta FROM notes WHERE user_id = ? AND kind = 'admindoc'
        AND json_valid(meta) AND COALESCE(json_extract(meta, '$.week_key'), '') < ?
      ORDER BY json_extract(meta, '$.week_key') DESC, id DESC LIMIT 1`)
-    .bind(USER_ID, monday).first();
+    .bind(uidOf(db), monday).first();
   let prevValues = perfPrev7;
   try {
     const pm = prevDoc?.meta ? JSON.parse(prevDoc.meta) : null;
@@ -8130,23 +8556,23 @@ async function handleWeeklyDoc(request, env, db, actor) {
       sql: `UPDATE notes SET title = ?, date = ?, meta = ?, body = ?,
               version = version + 1, updated_at = datetime('now')
             WHERE user_id = ? AND id = ?`,
-      binds: [title, monday, after.meta, bodyMd, USER_ID, existing.id],
+      binds: [title, monday, after.meta, bodyMd, uidOf(db), existing.id],
     }], [rowChangeDesc(actor, "notes", existing, after, null, true)]);
     return json({ ok: true, created: false, updated: true, id: existing.id, week_key: monday, condition });
   }
-  const rowId = await nextRowId(db, "notes");
-  const created = { id: rowId, user_id: USER_ID, kind: "admindoc", title, date: monday,
+  const created = { id: null, user_id: uidOf(db), kind: "admindoc", title, date: monday,
     meta: JSON.stringify(meta), body: bodyMd, notion_url: null, pinned_at: null, version: 1 };
-  await atomicWrite(db, [{
-    sql: `INSERT INTO notes (id, user_id, kind, title, date, meta, body, notion_url, pinned_at)
-          VALUES (?, ?, 'admindoc', ?, ?, ?, ?, NULL, NULL)`,
-    binds: [rowId, USER_ID, title, monday, created.meta, bodyMd],
-  }], [rowChangeDesc(actor, "notes", null, created)]);
+  const results = await atomicWrite(db, [{
+    sql: `INSERT INTO notes (user_id, kind, title, date, meta, body, notion_url, pinned_at)
+          VALUES (?, 'admindoc', ?, ?, ?, ?, NULL, NULL)`,
+    binds: [uidOf(db), title, monday, created.meta, bodyMd],
+  }], [rowChangeDesc(actor, "notes", null, created, null, false, true)]);
+  const rowId = Number(results[0]?.meta?.last_row_id);
   return json({ ok: true, created: true, id: rowId, week_key: monday, condition });
 }
 
-async function adminStats(env, request) {
-  const db = env.DB;
+async function adminStats(env, request, userDb = null) {
+  const db = userDb || env.DB;
   const t0 = Date.now();
   let dbOk = true;
   let dbSizeBytes = null; // D1 meta.size_after 실측 (없으면 추정 사용)
@@ -8214,11 +8640,11 @@ async function adminStats(env, request) {
     one("SELECT MIN(day) AS since, COALESCE(SUM(count), 0) AS total FROM req_stats"),
     all(`SELECT kind, COUNT(*) AS c, MAX(updated_at) AS fresh, MAX(date) AS max_date,
                 COALESCE(SUM(length(COALESCE(body, ''))), 0) AS chars
-         FROM notes WHERE user_id = ? GROUP BY kind`, USER_ID),
+         FROM notes WHERE user_id = ? GROUP BY kind`, uidOf(db)),
     one(`SELECT (SELECT COUNT(*) FROM users) AS users,
                 (SELECT COUNT(*) FROM passkeys WHERE user_id = ?) AS passkeys,
                 (SELECT MAX(created_at) FROM passkeys WHERE user_id = ?) AS passkey_fresh`,
-        USER_ID, USER_ID),
+        uidOf(db), uidOf(db)),
     fetchTableCounts(db),
     one("SELECT rows_read, rows_written, queries FROM d1_usage WHERE day = ?", utcToday),
     one("SELECT MIN(day) AS since FROM d1_usage"),
@@ -8234,16 +8660,17 @@ async function adminStats(env, request) {
     one(`SELECT COUNT(*) AS c, MAX(collected_at) AS fresh,
            COALESCE(SUM(CASE WHEN collected_at >= datetime('now', '-26 hours') THEN 1 ELSE 0 END), 0) AS recent
          FROM news_items`),
-    one(`SELECT (SELECT COUNT(*) FROM shortcut_tokens) AS tokens,
-           (SELECT MAX(last_used_at) FROM shortcut_tokens) AS token_fresh,
-           (SELECT MAX(created_at) FROM history WHERE actor = '단축어') AS history_fresh`),
+    one(`SELECT (SELECT COUNT(*) FROM shortcut_tokens WHERE user_id = ?) AS tokens,
+           (SELECT MAX(last_used_at) FROM shortcut_tokens WHERE user_id = ?) AS token_fresh,
+           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '단축어') AS history_fresh`,
+        uidOf(db), uidOf(db), uidOf(db)),
     one(`SELECT
            (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
-           (SELECT MAX(created_at) FROM history WHERE actor = '스킬' AND entity = 'events') AS cs_date`,
-        USER_ID),
-    one("SELECT value FROM settings WHERE user_id = ? AND key = 'pages_usage'", USER_ID),
+           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '스킬' AND entity = 'events') AS cs_date`,
+        uidOf(db), uidOf(db)),
+    one("SELECT value FROM settings WHERE user_id = ? AND key = 'pages_usage'", uidOf(db)),
     perfHistory(db).catch(() => null),
-    ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, USER_ID)),
+    ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, uidOf(db))),
   ]);
 
   // 단일 req_stats(30일) 결과에서 기간·상태·시간별 지표를 JS로 집계
@@ -8526,7 +8953,8 @@ async function handleFetch(request, env, ctx) {
   if (isRead && url.pathname === "/manifest.webmanifest") {
     return withStaticHeaders(await env.ASSETS.fetch(request), url.pathname);
   }
-  const authed = await sessionValid(request, env);
+  const session = await sessionPayload(request, env);
+  const authed = session !== null;
   if (url.pathname.startsWith("/api/")) {
     const path = url.pathname.slice(5).split("/").filter(Boolean);
     const isShortcutPost = request.method === "POST" &&
@@ -8552,7 +8980,7 @@ async function handleFetch(request, env, ctx) {
       const denied = csrfDenied(request, url.origin);
       if (denied) return denied;
     }
-    return onRequest({ request, env, ctx, params: { path } });
+    return onRequest({ request, env, ctx, params: { path }, session, userId: session?.userId ?? DEFAULT_USER_ID });
   }
   if (!authed) {
     const next = url.pathname + url.search;

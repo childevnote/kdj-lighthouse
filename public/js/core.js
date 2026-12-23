@@ -102,10 +102,12 @@ export function friendlyErrorMessage(e, fallback = "요청을 처리하지 못�
   return fallback;
 }
 const reportedErrors = new Map();
+// 브라우저 레이아웃 한 프레임 지연 알림(ResizeObserver loop)은 실제 예외가 아니므로 기록하지 않는다
+const IGNORED_CLIENT_ERROR_RE = /^ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i;
 export function reportClientError(e, context = "") {
   try {
-    const message = String(e?.message ?? e ?? "").slice(0, 1000);
-    if (!message || typeof fetch === "undefined") return;
+    const message = String(e?.message ?? e ?? "").trim().slice(0, 1000);
+    if (!message || IGNORED_CLIENT_ERROR_RE.test(message) || typeof fetch === "undefined") return;
     const key = context + "|" + message.slice(0, 160);
     const now = Date.now();
     if (now - (reportedErrors.get(key) || 0) < 10 * 60 * 1000) return;

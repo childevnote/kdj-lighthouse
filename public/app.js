@@ -393,7 +393,10 @@ loadSettings().then((s) => {
 }).catch(() => {});
 
 // 화면 밖에서 터진 JS 오류도 원문은 기록만 하고 화면에는 노출하지 않는다
-window.addEventListener("error", (e) => reportClientError(e.error || e.message, "window"));
+window.addEventListener("error", (e) => {
+  if (/^ResizeObserver loop /i.test(String(e?.message || ""))) return;
+  reportClientError(e.error || e.message, "window");
+});
 window.addEventListener("unhandledrejection", (e) => reportClientError(e.reason, "promise"));
 
 // 편집기 밖에 파일을 떨어뜨려도 브라우저가 파일을 열지 않게 막는다.
