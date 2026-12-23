@@ -258,8 +258,43 @@ export function loadExpenses() {
     .then((d) => d.expenses)
     .catch((e) => { cache.expenses = null; throw e; }));
 }
+const expenseMonthCache = new Map();
+let expenseSummaryCache = null;
+export function loadExpensesMonth(month, { includeSummary = false } = {}) {
+  const key = /^\d{4}-(0[1-9]|1[0-2])$/.test(month || "") ? month : todayIso().slice(0, 7);
+  if (!includeSummary && expenseMonthCache.has(key)) {
+    return expenseMonthCache.get(key);
+  }
+  if (includeSummary && expenseMonthCache.has(key) && expenseSummaryCache) {
+    return Promise.all([expenseMonthCache.get(key), expenseSummaryCache]).then(([rows, months]) => ({
+      expenses: rows, month: key, months,
+    }));
+  }
+  const qs = `month=${encodeURIComponent(key)}${includeSummary ? "&include_summary=1" : ""}`;
+  const req = api("/api/expenses?" + qs).then((d) => {
+    const resolved = d.month || key;
+    const rowsP = Promise.resolve(d.expenses || []);
+    expenseMonthCache.set(resolved, rowsP);
+    if (resolved !== key && !includeSummary) expenseMonthCache.set(key, rowsP);
+    if (includeSummary && Array.isArray(d.months)) {
+      expenseSummaryCache = Promise.resolve(d.months);
+    }
+    return d;
+  }).catch((e) => {
+    if (!includeSummary) expenseMonthCache.delete(key);
+    throw e;
+  });
+  if (!includeSummary) {
+    const arrP = req.then((d) => d.expenses || []);
+    expenseMonthCache.set(key, arrP);
+    return arrP;
+  }
+  return req;
+}
 export function invalidateExpenses() {
   cache.expenses = null;
+  expenseMonthCache.clear();
+  expenseSummaryCache = null;
 }
 export function loadSettings() {
   return (cache.settings ??= api("/api/settings")

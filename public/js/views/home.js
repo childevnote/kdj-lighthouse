@@ -1,7 +1,7 @@
 // 홈 대시보드 뷰
 import {
   $, $$, esc, won, wonShort, pct, api, showView,
-  loadReports, reportSeries, loadExpenses, loadSettings, DOW, todayIso, expenseNet,
+  loadReports, reportSeries, loadExpensesMonth, loadSettings, DOW, todayIso, expenseNet,
   cardPerfRows, cardPerfTotal, downloadCardPerfMarkdown,
 } from "../core.js";
 import { card, lineChart, mountLineCharts, skeletonRows, weatherIcon, moonPhaseName, openInfoModal } from "../ui.js";
@@ -246,11 +246,11 @@ async function mountBudget(el) {
   const body = $("#home-budget-body", el);
   if (!body) return;
   try {
-    const [all, settings] = await Promise.all([loadExpenses(), loadSettings()]);
+    const curMonth = todayIso().slice(0, 7);
+    const [all, settings] = await Promise.all([loadExpensesMonth(curMonth), loadSettings()]);
     if (!body.isConnected) return;
     const budgetSetting = Number(settings.month_budget);
     const monthBudget = Number.isFinite(budgetSetting) && budgetSetting > 0 ? budgetSetting : null;
-    const curMonth = todayIso().slice(0, 7);
     let totalNet = 0;
     for (const e of all) {
       if (String(e.paid_at || "").slice(0, 7) !== curMonth) continue;

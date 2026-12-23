@@ -268,4 +268,33 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
     && !css.includes("var(--accent, #1e40af)"));
 }
 
+// 12. 월별 지출 조회·요약·단건 조회 & storage SQL 필터링
+{
+  const c2 = makeCookie(2);
+  sqlite.prepare(
+    `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime, category, method, io, month)
+     VALUES (1, '전월', '2026-11-10T10:00', 10000, 10000, 500, 200, '식비', '신용카드', '지출', '2026-11')`
+  ).run();
+  const idCur = Number(sqlite.prepare(
+    `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime, category, method, io, month)
+     VALUES (1, '당월', '2026-12-15T12:00', 8000, 8000, 300, 100, '카페', '토스페이', '지출', '2026-12')`
+  ).run().lastInsertRowid);
+  const rMonth = await call("GET", "/api/expenses?month=2026-12&include_summary=1", { headers: c2 });
+  check("expenses 월별 조회·요약 합계 일치",
+    rMonth.status === 200
+    && rMonth.data?.expenses?.length === 1
+    && rMonth.data.expenses[0].name === "당월"
+    && rMonth.data?.months?.find((x) => x.m === "2026-11")?.net === 9300
+    && rMonth.data?.months?.find((x) => x.m === "2026-12")?.net === 7600,
+    JSON.stringify(rMonth.data));
+  const rFallback = await call("GET", "/api/expenses?month=2027-01&include_summary=1", { headers: c2 });
+  check("expenses 빈 월 요청 시 최신 월 폴백",
+    rFallback.status === 200 && rFallback.data?.month === "2026-12" && rFallback.data?.expenses?.length === 1);
+  const rId = await call("GET", `/api/expenses?id=${idCur}`, { headers: c2 });
+  check("expenses id 단건 조회", rId.status === 200 && rId.data?.expenses?.[0]?.id === idCur);
+  const wSrc = read("public/_worker.js");
+  check("storage 파일 참조 SQL LIKE 필터링",
+    wSrc.includes("body LIKE '%/api/files/%'"));
+}
+
 finish("audit fixes");

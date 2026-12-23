@@ -358,7 +358,7 @@ globalThis.fetch = realFetch;
   check("홈: 출처 태그 앞·시간 오른쪽 통일",
     home.includes("esc(it.source || it.tag)") && home.includes("relTime(it.published_at)")
     && !home.includes("it.source !== it.tag"));
-  check("홈: 남은 돈 카드 산식 재사용", home.includes("loadExpenses()") &&
+  check("홈: 남은 돈 카드 산식 재사용", home.includes("loadExpensesMonth(") &&
     home.includes("settings.month_budget") && home.includes("하루 한도"));
   check("홈: 실적 구간 40/70/100만", home.includes("[400000, 700000, 1000000]") &&
     home.includes("다음 구간"));

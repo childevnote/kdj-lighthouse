@@ -1608,6 +1608,47 @@ function prevSummary(exercise, beforeDate) {
   return `지난 기록 ${lastDate.slice(5).replace("-", "/")} · ${sets}`;
 }
 
+let workoutFullLoaded = false;
+let workoutFullPromise = null;
+function workoutDefaultFrom() {
+  return addDaysIso(todayIso(), -95);
+}
+function needsFullWorkoutLogs() {
+  return workoutFullLoaded || workoutTab() === "history" || volumeMode === "half" || volumeMode === "year";
+}
+function applyServerLogs(rows) {
+  logs = (rows || []).filter(isWorkoutSetRecorded);
+  confirmedSetPayloads.clear();
+  for (const l of logs) {
+    confirmedSetPayloads.set(logKey(l.date, logExerciseId(l), l.set_no), l);
+  }
+  // 저장 중·입력 중인 최신값은 서버 옛값 위에 덮어 유지한다. 탭·메뉴를
+  // 오가는 사이 저장이 끝나지 않았어도 값이 되돌아가지 않는다.
+  for (const payload of pendingSetPayloads.values()) applySetPayloadToLogs(payload);
+  for (const payload of draftSetPayloads.values()) {
+    applySetPayloadToLogs(payload, { committed: false });
+  }
+  historyLogs = logs;
+}
+function ensureFullWorkoutLogs(el, monday, renderSeq) {
+  if (workoutFullLoaded) return Promise.resolve();
+  if (!workoutFullPromise) {
+    const to = addDaysIso(monday, 6) > todayIso() ? addDaysIso(monday, 6) : todayIso();
+    workoutFullPromise = api(`/api/workouts?from=2000-01-01&to=${to}`).then((d) => {
+      workoutFullLoaded = true;
+      return d.workouts || [];
+    }).finally(() => { workoutFullPromise = null; });
+  }
+  return workoutFullPromise.then((rows) => {
+    if (renderSeq !== workoutRenderSeq || !el.isConnected) return;
+    applyServerLogs(rows);
+    const active = document.activeElement;
+    if (!(active && el.contains(active) && /INPUT|TEXTAREA|SELECT/.test(active.tagName))) {
+      draw(el, monday);
+    }
+  }).catch(() => {});
+}
+
 export async function renderWorkout() {
   const renderSeq = ++workoutRenderSeq;
   const el = $("#view-workout");
@@ -1616,8 +1657,10 @@ export async function renderWorkout() {
     clearRoutineEdit();
   }
   const monday = mondayOf(selectedDate);
-  // 볼륨 그래프·연속 운동주·기록 탭은 전체 기록이 필요해 한 번에 받는다
-  const from = "2000-01-01";
+  // 기본은 최근 95일(피로도 30일·3대 예측 90일·한달 볼륨)만 받고,
+  // 기록 탭·6개월/1년 볼륨·장기 연속 운동주일 때만 전체 기록을 불러온다.
+  const wantFull = needsFullWorkoutLogs();
+  const from = wantFull ? "2000-01-01" : workoutDefaultFrom();
   const weekEnd = addDaysIso(monday, 6);
   const to = weekEnd > todayIso() ? weekEnd : todayIso();
   // 계획·기록이 도착하면 먼저 그리고, 타깃 비율은 최초 1회 캐시(도착하는 대로 다시 채움)
@@ -1648,23 +1691,18 @@ export async function renderWorkout() {
     api("/api/workouts/plan"),
   ]);
   if (renderSeq !== workoutRenderSeq) return; // 옛 렌더가 최신 화면을 덮지 않게
-  logs = (data.workouts || []).filter(isWorkoutSetRecorded);
-  confirmedSetPayloads.clear();
-  for (const l of logs) {
-    confirmedSetPayloads.set(logKey(l.date, logExerciseId(l), l.set_no), l);
-  }
-  // 저장 중·입력 중인 최신값은 서버 옛값 위에 덮어 유지한다. 탭·메뉴를
-  // 오가는 사이 저장이 끝나지 않았어도 값이 되돌아가지 않는다.
-  for (const payload of pendingSetPayloads.values()) applySetPayloadToLogs(payload);
-  for (const payload of draftSetPayloads.values()) {
-    applySetPayloadToLogs(payload, { committed: false });
-  }
-  historyLogs = logs;
+  if (wantFull) workoutFullLoaded = true;
+  applyServerLogs(data.workouts || []);
   if (planData?.plan && planSaveSeq === saveSeqBefore && planSavePending === 0) {
     plan = normalizeWorkoutPlan(planData.plan);
   }
   draw(el, monday);
   await targetsDone;
+  // 연속 운동주가 95일 경계에 닿으면 장기 연속 주수를 정확히 세기 위해 전체 기록을 보강한다.
+  if (!workoutFullLoaded && renderSeq === workoutRenderSeq) {
+    const streak = workoutStreakWeeks(logs, todayIso(), plan.bodyWeightKg);
+    if (streak.current >= 12) ensureFullWorkoutLogs(el, monday, renderSeq);
+  }
 }
 
 function setBodyWeightStatus(el, text) {
@@ -2327,9 +2365,38 @@ function workoutCalcSummaryHtml() {
     </div>
   </div>`;
 }
+let historyByDateCache = new Map();
+function historyDayBodyHtml(exs, hasBw) {
+  return exs.map(({ name, sets }) => {
+    const sorted = [...sets].sort((a, b) => a.set_no - b.set_no);
+    const doneEx = sorted.filter((l) => l.done);
+    const exVol = doneEx.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
+    const isBwEx = bodyweightLoadFactor(name) != null;
+    const volText = isBwEx && !hasBw
+      ? "볼륨 - (체중 미입력)"
+      : `볼륨 ${Math.round(exVol).toLocaleString("ko-KR")}kg`;
+    return `<div class="workout-history-item">
+      <div class="workout-history-item-head">
+        <span class="workout-history-item-name">${esc(name)}</span>
+        <span class="workout-history-vol">${esc(volText)}</span>
+      </div>
+      <div class="workout-history-set-list">
+        ${sorted.map((l) => `<span class="workout-history-set-chip${l.done ? " done" : ""}${l.to_failure ? " failure" : ""}">
+          <span class="workout-history-set-no">${l.set_no}세트</span>
+          <span class="workout-history-set-val">${esc(workoutSetLoadLabel(l))} × ${l.reps ?? "-"}회</span>
+          ${l.to_failure ? `<span class="workout-history-badge failure">실패</span>` : ""}
+          <span class="workout-history-badge${l.done ? " done" : ""}">${l.done ? "✓" : "미완료"}</span>
+        </span>`).join("")}
+      </div>
+    </div>`;
+  }).join("");
+}
 function historyTabHtml() {
   const rows = [...(historyLogs || [])].filter((l) => l.date <= todayIso() && isWorkoutSetRecorded(l));
-  if (!rows.length) return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>` + workoutCalcSummaryHtml();
+  if (!rows.length) {
+    historyByDateCache = new Map();
+    return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>` + workoutCalcSummaryHtml();
+  }
   const bw = Number(plan?.bodyWeightKg);
   const hasBw = Number.isFinite(bw) && bw > 0;
   const byDate = new Map();
@@ -2340,6 +2407,7 @@ function historyTabHtml() {
     if (!byEx.has(key)) byEx.set(key, { name: l.exercise, sets: [] });
     byEx.get(key).sets.push(l);
   }
+  historyByDateCache = byDate;
   const dates = [...byDate.keys()].sort().reverse();
   const openCount = dates.filter((d) => historyOpenDates.has(d)).length;
   const toolbar = `<div class="workout-history-toolbar">
@@ -2371,31 +2439,7 @@ function historyTabHtml() {
       </div>
       <button type="button" class="btn workout-history-toggle" data-workout-history-toggle="${esc(date)}"
         aria-expanded="${open}" aria-controls="${bodyId}">${open ? "접기" : "펼치기"}</button></div>
-      <div class="workout-history-body" id="${bodyId}" ${open ? "" : "hidden"}>
-        ${exs.map(({ name, sets }) => {
-          const sorted = [...sets].sort((a, b) => a.set_no - b.set_no);
-          const doneEx = sorted.filter((l) => l.done);
-          const exVol = doneEx.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
-          const isBwEx = bodyweightLoadFactor(name) != null;
-          const volText = isBwEx && !hasBw
-            ? "볼륨 - (체중 미입력)"
-            : `볼륨 ${Math.round(exVol).toLocaleString("ko-KR")}kg`;
-          return `<div class="workout-history-item">
-            <div class="workout-history-item-head">
-              <span class="workout-history-item-name">${esc(name)}</span>
-              <span class="workout-history-vol">${esc(volText)}</span>
-            </div>
-            <div class="workout-history-set-list">
-              ${sorted.map((l) => `<span class="workout-history-set-chip${l.done ? " done" : ""}${l.to_failure ? " failure" : ""}">
-                <span class="workout-history-set-no">${l.set_no}세트</span>
-                <span class="workout-history-set-val">${esc(workoutSetLoadLabel(l))} × ${l.reps ?? "-"}회</span>
-                ${l.to_failure ? `<span class="workout-history-badge failure">실패</span>` : ""}
-                <span class="workout-history-badge${l.done ? " done" : ""}">${l.done ? "✓" : "미완료"}</span>
-              </span>`).join("")}
-            </div>
-          </div>`;
-        }).join("")}
-      </div>
+      <div class="workout-history-body" id="${bodyId}" ${open ? 'data-rendered="1"' : "hidden"}>${open ? historyDayBodyHtml(exs, hasBw) : ""}</div>
     </div>`;
   }).join("") + workoutCalcSummaryHtml();
 }
@@ -2765,6 +2809,9 @@ function bind(el, monday) {
       if (b.dataset.workoutVolumeMode === volumeMode) return;
       volumeMode = b.dataset.workoutVolumeMode;
       draw(el, monday);
+      if ((volumeMode === "half" || volumeMode === "year") && !workoutFullLoaded) {
+        ensureFullWorkoutLogs(el, monday, workoutRenderSeq);
+      }
     }));
   el.querySelectorAll("[data-workout-tab]").forEach((b) =>
     b.addEventListener("click", async () => {
@@ -3178,8 +3225,10 @@ function bind(el, monday) {
       box.hidden = !fatigueListOpen;
     });
   });
-  // 기록 탭 날짜 카드 펼치기/접기: 다시 그리지 않고 본문만 열고 닫아 스크롤 위치를 유지한다.
+  // 기록 탭 날짜 카드 펼치기/접기: 처음 펼칠 때만 본문 DOM을 생성하고 이후에는 숨김 토글로 유지한다.
   const syncHistoryToggles = () => {
+    const bw = Number(plan?.bodyWeightKg);
+    const hasBw = Number.isFinite(bw) && bw > 0;
     const cards = [...el.querySelectorAll("[data-workout-history-day]")];
     let openCount = 0;
     for (const card of cards) {
@@ -3187,7 +3236,14 @@ function bind(el, monday) {
       const open = historyOpenDates.has(date);
       if (open) openCount += 1;
       const body = card.querySelector(".workout-history-body");
-      if (body) body.hidden = !open;
+      if (body) {
+        if (open && body.dataset.rendered !== "1") {
+          const exMap = historyByDateCache.get(date);
+          if (exMap) body.innerHTML = historyDayBodyHtml([...exMap.values()], hasBw);
+          body.dataset.rendered = "1";
+        }
+        body.hidden = !open;
+      }
       const btn = card.querySelector("[data-workout-history-toggle]");
       if (btn) {
         btn.setAttribute("aria-expanded", String(open));

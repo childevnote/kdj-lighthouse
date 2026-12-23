@@ -5025,6 +5025,40 @@ async function handleExpenses(request, db, url, segs, actor) {
   await ensureVersionColumns(db);
   await ensureExpenseSource(db);
   if (request.method === "GET" && segs.length === 1) {
+    const idParam = url.searchParams.get("id");
+    if (idParam != null && idParam !== "") {
+      const id = parsePositiveInt(idParam);
+      if (!id) return json({ error: "bad id" }, 400);
+      const row = await fetchRowById(db, "expenses", id);
+      return json({ expenses: row ? [row] : [], total: row ? 1 : 0 });
+    }
+    const monthParam = (url.searchParams.get("month") || "").trim();
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(monthParam)) {
+      const wantSummary = url.searchParams.get("include_summary") === "1";
+      const summaryRows = wantSummary
+        ? (await db.prepare(
+            `SELECT substr(paid_at, 1, 7) AS m,
+                    COUNT(*) AS c,
+                    COALESCE(SUM(COALESCE(actual, amount, 0) - COALESCE(card_discount, 0) - COALESCE(prime, 0)), 0) AS net
+             FROM expenses
+             WHERE user_id = ? AND paid_at IS NOT NULL AND length(paid_at) >= 7
+             GROUP BY m ORDER BY m`
+          ).bind(USER_ID).all()).results
+        : null;
+      let resolvedMonth = monthParam;
+      if (wantSummary && summaryRows.length && !summaryRows.some((x) => x.m === monthParam)) {
+        resolvedMonth = summaryRows[summaryRows.length - 1].m;
+      }
+      const rows = (await db.prepare(
+        "SELECT * FROM expenses WHERE user_id = ? AND substr(paid_at, 1, 7) = ? ORDER BY paid_at, id"
+      ).bind(USER_ID, resolvedMonth).all()).results;
+      return json({
+        expenses: rows,
+        total: rows.length,
+        month: resolvedMonth,
+        ...(wantSummary ? { months: summaryRows } : {}),
+      });
+    }
     const pg = pageParams(url, 5000, 5000);
     const [rows, countRes] = await Promise.all([
       db.prepare("SELECT * FROM expenses WHERE user_id = ? ORDER BY paid_at, id LIMIT ? OFFSET ?")
@@ -7151,7 +7185,7 @@ async function handleAdminStorage(db) {
     catch { return null; }
   };
 
-  const [dbSize, tableCountsRow, histStat, fileRows, largest, noteBodies, reportBodies] =
+  const [dbSize, tableCountsRow, histStat, fileRows, largest] =
     await Promise.all([
       dbSizeAfter(db),
       fetchTableCounts(db),
@@ -7168,9 +7202,13 @@ async function handleAdminStorage(db) {
                   length(COALESCE(data, '')) AS stored_bytes
            FROM files WHERE user_id = ?
            ORDER BY length(COALESCE(data, '')) DESC, id DESC LIMIT 30`, USER_ID),
-      all("SELECT id, kind, title, body FROM notes WHERE user_id = ?", USER_ID),
-      all("SELECT id, date, kind, body FROM reports WHERE user_id = ?", USER_ID),
     ]);
+  const [noteBodies, reportBodies] = (fileRows && fileRows.length)
+    ? await Promise.all([
+        all("SELECT id, kind, title, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'", USER_ID),
+        all("SELECT id, date, kind, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'", USER_ID),
+      ])
+    : [[], []];
 
   // 테이블별 용량: dbstat(페이지 실측) 우선, 불가하면 텍스트 바이트 합산 추정
   let tables = null;

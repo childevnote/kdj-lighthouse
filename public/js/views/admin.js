@@ -438,6 +438,20 @@ const adminTabFromUrl = () => {
   return ADMIN_TABS.some((x) => x.id === t) ? t : "status";
 };
 
+let loadedAdminTabs = new Set();
+function ensureAdminTabData(id) {
+  if (loadedAdminTabs.has(id)) return;
+  loadedAdminTabs.add(id);
+  if (id === "data") loadStorage();
+  else if (id === "security") { loadPasskeys(); loadShortcut(); }
+  else if (id === "history") loadHistory(false);
+  else if (id === "skill") loadRegistry();
+}
+function refreshHistoryIfLoaded() {
+  if (loadedAdminTabs.has("history")) loadHistory(false);
+  else loadedAdminTabs.delete("history");
+}
+
 function bindAdminTabs(el) {
   const wrap = $(".admin-tabs-wrap", el);
   if (!wrap) return;
@@ -466,6 +480,7 @@ function bindAdminTabs(el) {
       // 같은 화면 가드에 걸려 옛 ?tab=가 URL에 남아, 새로고침하면
       // 화면과 다른 탭(예: 데이터)이 다시 열렸다.
       navigateTo(`/admin?tab=${id}`);
+      ensureAdminTabData(id);
       window.scrollTo({ top: 0 });
       fade();
     }));
@@ -642,7 +657,6 @@ function bindHistory() {
   bindSearchInput(q, (v) => { histState.q = v; loadHistory(); });
   from.addEventListener("change", () => { histState.from = from.value; loadHistory(); });
   to.addEventListener("change", () => { histState.to = to.value; loadHistory(); });
-  loadHistory(false);
 }
 
 
@@ -748,12 +762,12 @@ function openRegistryEditor(item) {
       if (isNew) await apiWrite("/api/registry", "POST", body);
       else await apiWrite(`/api/registry/${item.id}`, "PUT", body);
       loadRegistry();
-      loadHistory(false);
+      refreshHistoryIfLoaded();
     },
     onDelete: isNew ? null : async () => {
       await apiWrite(`/api/registry/${item.id}`, "DELETE");
       loadRegistry();
-      loadHistory(false);
+      refreshHistoryIfLoaded();
     },
     deleteLabel: item ? `${item.menu} · ${item.name}` : null,
   });
@@ -761,7 +775,6 @@ function openRegistryEditor(item) {
 
 function bindRegistry() {
   $("#reg-add")?.addEventListener("click", () => openRegistryEditor(null));
-  loadRegistry();
 }
 
 // ---------- 백업 · 세션 보안 ----------
@@ -805,7 +818,7 @@ async function loadPasskeys() {
       try {
         await apiWrite(`/api/admin/passkeys/${btn.dataset.passkeyDel}`, "DELETE");
         await loadPasskeys();
-        loadHistory(false);
+        refreshHistoryIfLoaded();
       } catch (err) {
         showAlert(friendlyErrorMessage(err));
       }
@@ -814,7 +827,6 @@ async function loadPasskeys() {
 }
 
 function bindSecurity() {
-  loadPasskeys();
   $("#backup-download")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
@@ -943,7 +955,7 @@ async function loadShortcut() {
           }
         });
       }
-      loadHistory(false);
+      refreshHistoryIfLoaded();
     } catch (err) {
       showAlert(friendlyErrorMessage(err));
     } finally {
@@ -957,16 +969,14 @@ async function loadShortcut() {
     try {
       await apiWrite("/api/admin/shortcut-token", "DELETE");
       await loadShortcut();
-      loadHistory(false);
+      refreshHistoryIfLoaded();
     } catch (err) {
       showAlert(friendlyErrorMessage(err));
     }
   });
 }
 
-function bindShortcut() {
-  loadShortcut();
-}
+function bindShortcut() {}
 
 // ---------- DB 용량 관리 ----------
 const NOTE_KIND_ROUTE = {
@@ -1087,7 +1097,7 @@ function confirmPruneHistory() {
       const r = await apiWrite("/api/admin/history/prune", "POST", {});
       showAlert(`${num(r.deleted, 0)}건을 정리했습니다.`);
       await loadStorage();
-      loadHistory(false);
+      refreshHistoryIfLoaded();
     },
   });
 }
@@ -1107,14 +1117,12 @@ function confirmDeleteFile(file) {
     onSave: async () => {
       await apiWrite(`/api/admin/files/${file.id}`, "DELETE");
       await loadStorage();
-      loadHistory(false);
+      refreshHistoryIfLoaded();
     },
   });
 }
 
-function bindStorage() {
-  loadStorage();
-}
+function bindStorage() {}
 
 export async function renderAdmin() {
   const el = $("#view-admin");
@@ -1579,10 +1587,12 @@ export async function renderAdmin() {
     ]);
     return computeInfraStatuses(d2, ping2, Math.round(performance.now() - t1), fontRes.length > 0);
   });
+  loadedAdminTabs = new Set();
   bindTips(el);
   bindStorage();
   bindRegistry();
   bindHistory();
   bindSecurity();
   bindShortcut();
+  ensureAdminTabData(tab);
 }

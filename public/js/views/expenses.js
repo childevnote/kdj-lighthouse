@@ -1,7 +1,7 @@
 // 지출 대시보드 · 지출 추가/수정 모달
 import {
-  $, $$, apiWrite, esc, won, wonShort, iso, todayIso,
-  NOTION_TAG_FG, loadExpenses, invalidateExpenses, loadSettings, invalidateSettings,
+  $, $$, api, apiWrite, esc, won, wonShort, iso, todayIso,
+  NOTION_TAG_FG, loadExpenses, loadExpensesMonth, invalidateExpenses, loadSettings, invalidateSettings,
   updateSettingsCache,
   includesCI, bindSearchInput, PAGE_SIZE, pagerHtml, bindPager,
   pageFromUrl, setPageUrl, clampPage, pageSlice, listCountHtml,
@@ -134,38 +134,38 @@ export async function renderExpenses() {
   } else {
     el.innerHTML = viewShellHtml("expenses");
   }
-  const [all, settings] = await Promise.all([loadExpenses(), loadSettings()])
-    .catch((err) => {
-      if (scrollAnchor) el.style.minHeight = "";
-      throw err;
-    });
+  const curMonth = todayIso().slice(0, 7);
+  if (pendingExpenseId != null) {
+    const found = await api(`/api/expenses?id=${encodeURIComponent(pendingExpenseId)}`).catch(() => null);
+    const hit = found?.expenses?.[0];
+    if (hit) {
+      expenseMonth = expMonthOf(hit) || expenseMonth || curMonth;
+      expenseQuery = "";
+      expenseDate = "";
+    }
+  }
+  const [monthData, settings] = await Promise.all([
+    loadExpensesMonth(expenseMonth || curMonth, { includeSummary: true }),
+    loadSettings(),
+  ]).catch((err) => {
+    if (scrollAnchor) el.style.minHeight = "";
+    throw err;
+  });
+  const rows = [...(monthData.expenses || [])]
+    .sort((a, b) => (String(a.paid_at) < String(b.paid_at) ? -1 : 1));
   // 월 예산 정본은 D1 settings.month_budget (지출 화면에서 수정, 변경 기록에 남음)
   const budgetSetting = Number(settings.month_budget);
   const monthBudget = Number.isFinite(budgetSetting) && budgetSetting > 0 ? budgetSetting : null;
 
-  // 단일 O(N) 패스로 월별 순지출 집계 및 월 목록 산출
+  // 월별 순지출 집계와 월 목록은 서버 SQL 요약 결과를 사용한다.
   const monthlyTotals = new Map();
-  for (const e of all) {
-    const m = expMonthOf(e);
-    if (!m) continue;
-    monthlyTotals.set(m, (monthlyTotals.get(m) || 0) + expenseNet(e));
+  for (const s of (monthData.months || [])) {
+    if (s?.m) monthlyTotals.set(s.m, Number(s.net) || 0);
   }
   const months = [...monthlyTotals.keys()].sort();
+  expenseMonth = monthData.month || (months.includes(curMonth) ? curMonth : (months[months.length - 1] || curMonth));
   const pendingItem = pendingExpenseId != null
-    ? all.find((e) => e.id === pendingExpenseId) : null;
-  if (pendingItem) {
-    expenseMonth = expMonthOf(pendingItem) || expenseMonth;
-    expenseQuery = "";
-    expenseDate = "";
-  }
-  if (!expenseMonth || !months.includes(expenseMonth)) {
-    const cur = todayIso().slice(0, 7);
-    expenseMonth = months.includes(cur) ? cur : (months[months.length - 1] || cur);
-  }
-
-  const rows = all
-    .filter((e) => expMonthOf(e) === expenseMonth)
-    .sort((a, b) => (String(a.paid_at) < String(b.paid_at) ? -1 : 1));
+    ? rows.find((e) => e.id === pendingExpenseId) : null;
   if (pendingItem) {
     const idxAsc = rows.findIndex((e) => e.id === pendingItem.id);
     if (idxAsc >= 0) {
@@ -379,14 +379,20 @@ export async function renderExpenses() {
     node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
   });
 
-  const byId = new Map(all.map((x) => [x.id, x]));
+  let searchAllRows = null;
+  const byId = new Map(rows.map((x) => [x.id, x]));
+  if (expenseQuery.trim()) {
+    searchAllRows = await loadExpenses().catch(() => null);
+    for (const item of (searchAllRows || [])) byId.set(item.id, item);
+  }
   if (expensePage == null) expensePage = pageFromUrl();
   const paintExpTable = (scrollTop = false) => {
     const q = expenseQuery.trim();
     const date = expenseDate;
     let list, lastHead, title;
     if (q) {
-      list = all
+      const sourceRows = searchAllRows || rows;
+      list = sourceRows
         .filter((e) => (!date || String(e.paid_at || "").slice(0, 10) === date)
           && [e.name, e.name_aliases, e.category, e.method, e.io, e.paid_at, e.source, e.memo].some((v) => includesCI(v, q)))
         .sort((a, b) => (String(b.paid_at) < String(a.paid_at) ? -1 : 1));
@@ -540,9 +546,15 @@ export async function renderExpenses() {
     el.style.minHeight = "";
     restoreExpenseScrollAnchor(scrollAnchor, el);
   }
-  bindSearchInput($("#exp-q", el), (q) => {
+  bindSearchInput($("#exp-q", el), async (q) => {
     expenseScrollAnchor = null;
-    expenseQuery = q; expensePage = 1; setPageUrl(1); paintExpTable();
+    expenseQuery = q; expensePage = 1; setPageUrl(1);
+    if (q.trim() && !searchAllRows) {
+      searchAllRows = await loadExpenses().catch(() => null);
+      for (const item of (searchAllRows || [])) byId.set(item.id, item);
+      if (expenseQuery !== q) return;
+    }
+    paintExpTable();
   });
   $("#exp-date", el).addEventListener("change", async (e) => {
     const date = e.target.value || "";
@@ -641,9 +653,10 @@ function openExpenseEditor(e, anchorRow = null) {
         memo: $("#ex-memo").value.trim() || null,
       };
       if (!body.name) throw new Error("이름을 입력해주세요.");
-      const all = await loadExpenses();
+      const targetMonth = body.paid_at ? body.paid_at.slice(0, 7) : expenseMonth;
+      const all = await loadExpensesMonth(targetMonth);
       if (body.paid_at) {
-        expenseMonth = body.paid_at.slice(0, 7);
+        expenseMonth = targetMonth;
         if (expenseDate) expenseDate = body.paid_at.slice(0, 10);
       }
       expenseScrollAnchor = isNew ? null : scrollAnchor;
@@ -680,7 +693,7 @@ function openExpenseEditor(e, anchorRow = null) {
       }
     },
     onDelete: isNew ? null : async () => {
-      const all = await loadExpenses();
+      const all = await loadExpensesMonth(expMonthOf(e) || expenseMonth);
       const idx = all.findIndex((x) => x.id === e.id);
       const removed = idx >= 0 ? all.splice(idx, 1)[0] : e;
       expenseScrollAnchor = scrollAnchor;
