@@ -688,7 +688,9 @@ export function skeletonHtml(view, opts = {}) {
         <div class="stack">${skeletonStats(4, "grid-4", { actionIndex: 3 })}</div>
         <div class="grid grid-2 stack">${skelDonutCard()}${skelDonutCard()}</div>
         <div class="grid grid-2 stack">${skelChartCard(200)}${skelChartCard()}</div>
-        ${skelSection()}${skelFilters(skelSearch())}${skelTableCard(9)}`;
+        ${skelSection()}${skelFilters(skelSearch())}
+        <div class="exp-list-controls-skel" aria-hidden="true">${skelBtn(120).repeat(4)}</div>
+        ${skelTableCard(9)}`;
     case "admin": {
       // 탭별 실제 배치: 현황(구성도→3:1→grid-4→성능→grid-2) /
       // 데이터(용량→grid-2) / 보안(보안→단축어→grid-2 에러) /

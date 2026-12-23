@@ -555,6 +555,21 @@ th:first-child, td:first-child { text-align: left; }
 td .cell-sub { color: var(--muted-foreground); font-size: 12.5px; }
 tr.clickable { cursor: pointer; }
 .exp-expand { display: none; } /* 모바일 지출 카드에서만 표시 */
+/* 지출 목록 컬럼 필터·정렬: 유형·종류·기록 출처는 헤더 선택 필터,
+   결제일시·금액·할인·적립·실지출은 헤더 클릭 정렬 순환 (UI_RULES) */
+.expense-table th.exp-filter-th { text-align: left; }
+.expense-table th:first-child.exp-sort-th { text-align: left; }
+.expense-table th .csel-btn {
+  height: 32px; padding: 0 8px; font-size: 12px; font-weight: 700;
+  color: var(--muted-foreground); border-color: transparent; background: transparent;
+}
+.expense-table th .csel-btn:hover { background: var(--accent); color: var(--foreground); }
+.expense-table th .csel:has(> select.active) .csel-btn {
+  color: var(--foreground); border-color: var(--foreground); background: var(--accent);
+}
+.exp-sort-btn { font-size: 12px; }
+.exp-sort-btn.active { text-decoration: underline; text-underline-offset: 3px; }
+.exp-list-controls, .exp-list-controls-skel { display: none; }
 /* 전역 검색에서 넘어온 행 강조 (배경만, 레이아웃 속성 애니메이션 금지) */
 tr.row-flash { background: var(--accent); box-shadow: inset 3px 0 0 var(--foreground); }
 
@@ -1354,6 +1369,14 @@ h5.md-h, h6.md-h { font-size: 15px; }
     width: fit-content; max-width: 100%; justify-self: start;
   }
   .expense-table tbody td.empty { grid-column: 1 / -1; }
+  /* 모바일은 표 머리가 숨겨지므로 같은 필터·정렬을 선택 컨트롤로 제공한다. */
+  .exp-list-controls, .exp-list-controls-skel {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-2); margin-bottom: var(--sp-3);
+  }
+  .exp-list-controls .csel { width: 100%; min-width: 0; }
+  .exp-list-controls .csel-btn { height: 42px; min-height: 42px; font-size: 16px; }
+  .exp-list-controls-skel .skel-input { width: auto !important; height: 42px; }
   .cal-cell { min-height: 74px; padding: 4px 4px; }
   .cal-dow { padding: 6px 4px; font-size: 11.5px; }
   .cal-day { width: 22px; height: 22px; font-size: 12.5px; }

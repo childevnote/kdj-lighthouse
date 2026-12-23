@@ -44,6 +44,25 @@ let expensePage = null; // null이면 URL에서 읽음
 let pendingExpenseId = null; // 전역 검색에서 넘어온 지출 건 (해당 월·페이지로 이동해 강조)
 let expenseScrollAnchor = null; // 수정 중 행의 화면 위치 (낙관적 렌더·서버 재조회 렌더에서 복원)
 const expandedExpenseIds = new Set(); // 모바일에서 할인·적립·누적을 펼친 행
+// 목록 컬럼 필터·정렬 상태 (UI_RULES: 유형·종류·기록 출처는 선택 필터,
+// 결제일시·금액·할인·적립·실지출은 오름차순 → 내림차순 → 정렬 해제 순환)
+const EXPENSE_FILTER_COLUMNS = [
+  { key: "category", label: "유형", values: EXPENSE_CATEGORIES },
+  { key: "method", label: "종류", values: EXPENSE_METHODS },
+  { key: "source", label: "기록 출처", values: EXPENSE_SOURCES },
+];
+const EXPENSE_SORT_COLUMNS = [
+  { key: "paid_at", label: "결제일시" },
+  { key: "amount", label: "금액" },
+  { key: "card_discount", label: "할인" },
+  { key: "prime", label: "적립" },
+  { key: "net", label: "실지출" },
+];
+const expenseFilters = { category: "", method: "", source: "" };
+let expenseSort = { key: null, dir: "asc" };
+const expenseFilterValue = (e, key) => e[key] || "__none__";
+const expenseSortValue = (e, key) => key === "paid_at" ? String(e.paid_at || "")
+  : key === "net" ? expenseNet(e) : Number(e[key] || 0);
 
 // 모달 스크롤 잠금 중에는 window.scrollY가 아니라 body top에 원래 위치가 들어 있다.
 function effectiveScrollY() {
@@ -335,6 +354,62 @@ export async function renderExpenses() {
       $("#exp-count", el).textContent = "행 클릭해서 수정";
     }
     $("#exp-table-title", el).textContent = title;
+    const baseList = list;
+    // 컬럼 선택 필터: 세 필터 모두 만족하는 행만 (AND)
+    list = baseList.filter((e) => EXPENSE_FILTER_COLUMNS.every(({ key }) =>
+      !expenseFilters[key] || expenseFilterValue(e, key) === expenseFilters[key]));
+    if (expenseSort.key) {
+      const dir = expenseSort.dir === "asc" ? 1 : -1;
+      list = list.slice().sort((a, b) => {
+        const av = expenseSortValue(a, expenseSort.key);
+        const bv = expenseSortValue(b, expenseSort.key);
+        const primary = (av < bv ? -1 : av > bv ? 1 : 0) * dir;
+        if (primary) return primary;
+        // 동률이면 기본 결제일시 최신순으로 고정해 순서가 흔들리지 않게 한다.
+        return String(b.paid_at || "").localeCompare(String(a.paid_at || ""))
+          || Number(b.id || 0) - Number(a.id || 0);
+      });
+    }
+    const filterOptionsHtml = ({ key, label, values }) => {
+      const counts = new Map();
+      for (const e of baseList) {
+        const v = expenseFilterValue(e, key);
+        counts.set(v, (counts.get(v) || 0) + 1);
+      }
+      if (expenseFilters[key] && !counts.has(expenseFilters[key])) {
+        counts.set(expenseFilters[key], 0);
+      }
+      const order = [...Object.keys(values), "__none__"];
+      const vals = [...counts.keys()].sort((a, b) =>
+        (order.indexOf(a) < 0 ? 99 : order.indexOf(a))
+        - (order.indexOf(b) < 0 ? 99 : order.indexOf(b))
+        || a.localeCompare(b, "ko"));
+      const opt = (v, text) =>
+        `<option value="${esc(v)}" ${expenseFilters[key] === v ? "selected" : ""}>${esc(text)}</option>`;
+      return opt("", `${label} 전체`) + vals.map((v) => opt(v,
+        `${label}·${v === "__none__" ? "(없음)" : v} (${counts.get(v)})`)).join("");
+    };
+    const filterHeadHtml = (col) => `<th class="exp-filter-th">
+      <select class="exp-head-filter ${expenseFilters[col.key] ? "active" : ""}"
+        data-exp-filter="${col.key}" aria-label="${col.label} 필터">${filterOptionsHtml(col)}</select></th>`;
+    const sortHeadHtml = ({ key, label }) => {
+      const active = expenseSort.key === key;
+      const arrow = active ? (expenseSort.dir === "asc" ? " ↑" : " ↓") : "";
+      const next = !active ? "오름차순" : expenseSort.dir === "asc" ? "내림차순" : "정렬 해제";
+      return `<th class="exp-sort-th" ${active ? `aria-sort="${expenseSort.dir === "asc" ? "ascending" : "descending"}"` : ""}>
+        <button type="button" class="note-sort-btn exp-sort-btn ${active ? "active" : ""}"
+          data-exp-sort="${key}" title="${label} 기준 ${next}">${label}${arrow}</button></th>`;
+    };
+    const sortSelectValue = expenseSort.key ? `${expenseSort.key}:${expenseSort.dir}` : "";
+    const mobileControlsHtml = `<div class="exp-list-controls" aria-label="지출 목록 필터와 정렬">
+      ${EXPENSE_FILTER_COLUMNS.map((col) => `<select data-exp-filter="${col.key}"
+        aria-label="${col.label} 필터">${filterOptionsHtml(col)}</select>`).join("")}
+      <select data-exp-sort-select aria-label="정렬">
+        <option value="" ${!sortSelectValue ? "selected" : ""}>정렬·기본 결제일시순</option>
+        ${EXPENSE_SORT_COLUMNS.flatMap(({ key, label }) => ["asc", "desc"].map((dir) =>
+          `<option value="${key}:${dir}" ${sortSelectValue === `${key}:${dir}` ? "selected" : ""}>정렬·${label} ${dir === "asc" ? "오름차순" : "내림차순"}</option>`)).join("")}
+      </select>
+    </div>`;
     const anchor = expenseScrollAnchor;
     if (anchor?.followRow && anchor.id != null) {
       const idx = list.findIndex((e) => e.id === anchor.id);
@@ -347,13 +422,36 @@ export async function renderExpenses() {
     expensePage = clampPage(expensePage, list.length);
     const shown = pageSlice(list, expensePage);
     const tableBox = $("#exp-table", el);
+    const hasActiveFilter = EXPENSE_FILTER_COLUMNS.some(({ key }) => expenseFilters[key]);
     tableBox.innerHTML = `${listCountHtml(list.length, {
         label: q ? "검색 결과" : `${+expenseMonth.slice(5, 7)}월`,
-      })}<div class="table-wrap resp-table expense-table"><table>
-      <thead><tr><th>결제일시</th><th>이름</th><th>유형</th><th>종류</th><th>기록 출처</th><th>금액</th><th>할인</th><th>적립</th><th>실지출</th><th>${lastHead}</th></tr></thead>
+      })}${mobileControlsHtml}<div class="table-wrap resp-table expense-table"><table>
+      <thead><tr>${sortHeadHtml(EXPENSE_SORT_COLUMNS[0])}<th>이름</th>${EXPENSE_FILTER_COLUMNS.map(filterHeadHtml).join("")}${EXPENSE_SORT_COLUMNS.slice(1).map(sortHeadHtml).join("")}<th>${lastHead}</th></tr></thead>
       <tbody>${shown.map((e) => expRowHtml(e, q ? esc(expMonthOf(e)) : won(e._cumNet))).join("")
-        || '<tr><td colspan="10" class="empty">내역이 없습니다</td></tr>'}</tbody>
+        || `<tr><td colspan="10" class="empty">${hasActiveFilter ? "조건에 맞는 내역이 없습니다" : "내역이 없습니다"}</td></tr>`}</tbody>
     </table></div>${pagerHtml(expensePage, list.length)}`;
+    $$("[data-exp-filter]", tableBox).forEach((sel) =>
+      sel.addEventListener("change", () => {
+        expenseScrollAnchor = null;
+        expenseFilters[sel.dataset.expFilter] = sel.value;
+        expensePage = 1; setPageUrl(1); paintExpTable();
+      }));
+    $$("[data-exp-sort]", tableBox).forEach((btn) =>
+      btn.addEventListener("click", () => {
+        expenseScrollAnchor = null;
+        const key = btn.dataset.expSort;
+        // 노트 목록과 같은 순환: 기본 → 오름차순(↑) → 내림차순(↓) → 기본(결제일시순)
+        if (expenseSort.key !== key) expenseSort = { key, dir: "asc" };
+        else if (expenseSort.dir === "asc") expenseSort = { key, dir: "desc" };
+        else expenseSort = { key: null, dir: "asc" };
+        expensePage = 1; setPageUrl(1); paintExpTable();
+      }));
+    $("[data-exp-sort-select]", tableBox)?.addEventListener("change", (e) => {
+      expenseScrollAnchor = null;
+      const [key, dir] = e.target.value.split(":");
+      expenseSort = key ? { key, dir } : { key: null, dir: "asc" };
+      expensePage = 1; setPageUrl(1); paintExpTable();
+    });
     bindPager(tableBox, (p) => {
       expenseScrollAnchor = null;
       expensePage = clampPage(p, list.length);
