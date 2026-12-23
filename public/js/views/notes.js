@@ -159,7 +159,7 @@ function columnValue(col, n) {
   }
   return m.custom_columns?.[col.id] ?? null;
 }
-function columnCellHtml(col, n) {
+function columnCellHtml(col, n, readOnly = false) {
   const v = columnValue(col, n);
   if (col.system) {
     if (v == null || v === "") return `<div class="note-col-custom muted">—</div>`;
@@ -171,6 +171,8 @@ function columnCellHtml(col, n) {
     const tag = v === "정상" ? "tag-green" : v === "주의" ? "tag-orange" : v === "이상" ? "tag-red" : "tag-gray";
     return `<div class="note-col-custom"><span class="badge ${tag}">${esc(v)}</span></div>`;
   }
+  if (readOnly)
+    return `<div class="note-col-custom">${v == null || v === "" ? "—" : esc(v)}</div>`;
   return `<div class="note-col-custom"><input type="text" class="note-custom-input"
     data-custom-value data-note-id="${n.id}" data-column-id="${esc(col.id)}"
     value="${esc(v ?? "")}" placeholder="—" maxlength="100"
@@ -256,7 +258,9 @@ const pinIconHtml = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none"
 const notePinButtonHtml = (n) => `<button type="button" class="note-pin-btn" data-pin-note="${n.id}"
     aria-label="${esc(n.title)} 고정" title="고정">${pinIconHtml}</button>`;
 
-const noteCheckHtml = (n, seq, st) => `
+const noteCheckHtml = (n, seq, st, kind = "") => kind === "admindoc"
+  ? `<span class="note-check note-check--readonly"><span class="note-seq">${seq}</span></span>`
+  : `
       <label class="note-check" title="선택">
         <input type="checkbox" data-note-check="${n.id}" ${st.selected.has(n.id) ? "checked" : ""}>
         <span class="note-seq">${seq}</span>
@@ -267,14 +271,14 @@ function noteItemHtml(kind, n, seq, st) {
   const badges = noteBadges(kind, n, st);
   return `
     <div class="note-item ${kind === "project" ? "note-item--project " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}"${noteGridStyle(kind, st)}>
-      ${noteCheckHtml(n, seq, st)}
+      ${noteCheckHtml(n, seq, st, kind)}
       <div class="event-main">
         <div class="note-title-row"><div class="event-title">${esc(n.title)}</div>${notePinButtonHtml(n)}</div>
         ${badges ? `<div class="note-badges">${badges}</div>` : ""}
         ${n.snippet ? `<div class="search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}
       </div>
       ${kind === "project" ? `<div class="note-col-kind"><span class="badge tag-gray">${esc(projectGroupOf(n))}</span></div>` : ""}
-      ${(st.columns || []).map((c) => columnCellHtml(c, n)).join("")}
+      ${(st.columns || []).map((c) => columnCellHtml(c, n, kind === "admindoc")).join("")}
       <div class="note-col-date col-note-date">${n.date ? esc(n.date) : "—"}</div>
       <div class="note-col-date col-created">${noteCreated(n)}</div>
       <div class="note-col-date col-updated">${noteUpdated(n)}</div>
@@ -349,6 +353,7 @@ const noteListHeadHtml = (kind, st) => `
 function paintSelBar(kind, el, st, base) {
   const bar = $('[data-role="note-selbar"]', el);
   if (!bar) return;
+  if (kind === "admindoc") { st.selected.clear(); bar.innerHTML = ""; return; }
   const count = st.selected.size;
   if (!count) { bar.innerHTML = ""; return; }
   bar.innerHTML = `<div class="note-selbar">
@@ -409,7 +414,7 @@ function paintNoteList(kind, el, st) {
     const rows = base.map((n) => {
       const pills = worklogTagPills(n);
       return `<tr class="clickable ${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}">
-        <td class="note-table-check">${noteCheckHtml(n, nextSeq(), st)}</td>
+        <td class="note-table-check">${noteCheckHtml(n, nextSeq(), st, kind)}</td>
         <td class="note-table-title"><div class="note-title-row"><span>${esc(n.title)}</span>${notePinButtonHtml(n)}</div>${n.snippet ? `<div class="cell-sub search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}</td>
         <td class="note-table-tags">${pills || "—"}</td>
         ${(st.columns || []).map((c) => `<td class="note-col-custom">${columnCellHtml(c, n)}</td>`).join("")}
@@ -781,6 +786,7 @@ function bindNoteUnload() {
 async function renderNoteDetail(kind, el, st, token) {
   destroyActiveEditor();
   const cfg = NOTE_CONFIG[kind];
+  const readOnly = kind === "admindoc"; // 관리 문서는 보기 전용 (수정·삭제 불가)
   let n = null;
   if (st.selectedId) {
     if (st.currentFresh && st.current?.id === st.selectedId) {
@@ -858,7 +864,7 @@ async function renderNoteDetail(kind, el, st, token) {
     </div>`;
   }
   // 사용자 컬럼 값도 상세에서 편집 가능 (시스템 컬럼은 자동 생성값이라 제외)
-  const customCols = (st.columns || []).filter((c) => !c.system);
+  const customCols = readOnly ? [] : (st.columns || []).filter((c) => !c.system);
   if (customCols.length) {
     metaFields += `<div class="field-row">${customCols.map((c) =>
       `<label class="field"><span>${esc(c.label)}</span>
@@ -869,20 +875,24 @@ async function renderNoteDetail(kind, el, st, token) {
   el.innerHTML = `
     <div class="note-head">
       <button class="btn" data-role="note-back">← 목록</button>
-      <span class="note-save-status" data-role="nt-status" role="status"></span>
+      <span class="note-save-status" data-role="nt-status" role="status">${readOnly ? "보기 전용" : ""}</span>
       <span style="flex:1"></span>
       <button class="btn" data-role="nt-pin" aria-pressed="${n?.pinned_at ? "true" : "false"}"
         ${n ? "" : "hidden"}>${n?.pinned_at ? "고정 해제" : "고정"}</button>
-      <button class="btn" data-role="nt-raw-toggle">원문</button>
-      <button class="btn" data-role="note-del" ${n ? "" : "hidden"}>삭제</button>
+      ${readOnly ? "" : '<button class="btn" data-role="nt-raw-toggle">원문</button>'}
+      ${readOnly ? "" : `<button class="btn" data-role="note-del" ${n ? "" : "hidden"}>삭제</button>`}
     </div>
     <div class="card note-doc">
-      <input data-role="nt-title" type="text" class="note-title-input"
-        placeholder="제목" value="${esc(n?.title || defaultTitle)}">
+      ${readOnly
+        ? `<div class="note-title-input note-title-readonly">${esc(n?.title || defaultTitle)}</div>`
+        : `<input data-role="nt-title" type="text" class="note-title-input"
+        placeholder="제목" value="${esc(n?.title || defaultTitle)}">`}
       ${noteBadges(kind, n || { meta: m }) ? `<div class="note-meta">${noteBadges(kind, n || { meta: m })}</div>` : ""}
       <div class="field-row note-meta-row">
-        <label class="field"><span>날짜</span>
-          <input data-role="nt-date" type="date" value="${esc(n?.date || defaultDate)}"></label>
+        ${readOnly
+          ? `<div class="field"><span>날짜</span><div class="note-date-readonly">${esc(n?.date || defaultDate || "—")}</div></div>`
+          : `<label class="field"><span>날짜</span>
+          <input data-role="nt-date" type="date" value="${esc(n?.date || defaultDate)}"></label>`}
       </div>
       ${metaFields}
       <div data-role="nt-editor"></div>
@@ -916,6 +926,8 @@ async function renderNoteDetail(kind, el, st, token) {
     statusEl.title = isFail ? "눌러서 다시 저장" : "";
   };
   const collect = () => {
+    if (readOnly) return { kind, title: n?.title || "", date: n?.date || null,
+      meta: m, body: n?.body || "" };
     const meta = { ...m };
     if (kind === "qt") meta.passage = $('[data-role="nt-passage"]', el).value.trim() || null;
     if (kind === "mail") {
@@ -957,6 +969,7 @@ async function renderNoteDetail(kind, el, st, token) {
     };
   };
   async function flush(opts = {}) {
+    if (readOnly) return true;
     clearTimeout(timer);
     if (saving) { await saving.catch(() => {}); }
     if (!dirty) return !failed;
@@ -1014,6 +1027,7 @@ async function renderNoteDetail(kind, el, st, token) {
     return ok;
   }
   const scheduleSave = () => {
+    if (readOnly) return;
     dirty = true;
     failed = false;
     setStatus("편집 중…");
@@ -1041,7 +1055,7 @@ async function renderNoteDetail(kind, el, st, token) {
   if (token !== st.renderSeq || !el.isConnected || activeNoteSaver !== saver) return;
   destroyActiveEditor();
   editor = createBlockEditor($('[data-role="nt-editor"]', el), n?.body || "",
-    { toggleScope: n ? "note-" + n.id : null, onChange: scheduleSave,
+    { toggleScope: n ? "note-" + n.id : null, onChange: scheduleSave, readOnly,
       searchNotes: searchNotesForLink, loadSyncBlocks, saveSyncBlock });
   activeEditor = editor;
   scrollToBlockAnchor(el);
@@ -1087,7 +1101,7 @@ async function renderNoteDetail(kind, el, st, token) {
       if (el.isConnected) paintPinBtn();
     }
   });
-  $('[data-role="nt-raw-toggle"]', el).addEventListener("click", (e) => {
+  $('[data-role="nt-raw-toggle"]', el)?.addEventListener("click", (e) => {
     const ta = $('[data-role="nt-body"]', el);
     const edBox = $('[data-role="nt-editor"]', el);
     if (!rawMode) {
@@ -1122,7 +1136,7 @@ async function renderNoteDetail(kind, el, st, token) {
     navigateTo(ROUTES[cfg.view], { replace: true });
     renderNotes(kind);
   });
-  $('[data-role="note-del"]', el).addEventListener("click", async () => {
+  $('[data-role="note-del"]', el)?.addEventListener("click", async () => {
     if (!noteId) return;
     const title = $('[data-role="nt-title"]', el).value.trim() || n?.title || "";
     if (!await showConfirm(`"${title}" 문서를 삭제할까요?`, { okLabel: "삭제", danger: true })) return;
@@ -1218,8 +1232,8 @@ export async function renderNotes(kind) {
         ${kind === "sermon" ? toolbarSkel("설교자", "note-preacher-select") : ""}
         ${["sermon", "qt"].includes(kind) ? toolbarSkel("본문", "note-passage-select") : ""}
       </div>
-      <button class="btn note-col-add-btn" data-role="note-col-add">+ 컬럼</button>
-      <button class="btn btn-primary note-add-btn" data-role="note-add">${cfg.addLabel}</button>
+      ${kind === "admindoc" ? "" : '<button class="btn note-col-add-btn" data-role="note-col-add">+ 컬럼</button>'}
+      ${kind === "admindoc" ? "" : `<button class="btn btn-primary note-add-btn" data-role="note-add">${cfg.addLabel}</button>`}
     </div>
     <div data-role="note-chips">${withChips
       ? `<div class="skel-chips" aria-hidden="true">${Array.from({ length: 6 }, (_, i) =>
@@ -1228,9 +1242,9 @@ export async function renderNotes(kind) {
   $$("[data-kind-switch]", el).forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.kindSwitch !== kind) goToTabView(NOTE_CONFIG[b.dataset.kindSwitch].view);
   }));
-  $('[data-role="note-col-add"]', el).addEventListener("click", () =>
+  $('[data-role="note-col-add"]', el)?.addEventListener("click", () =>
     openAddColumnDialog(kind, el, st));
-  $('[data-role="note-add"]', el).addEventListener("click", () => {
+  $('[data-role="note-add"]', el)?.addEventListener("click", () => {
     st.mode = "edit";
     st.selectedId = null;
     st.current = null;

@@ -5327,6 +5327,7 @@ async function handleNotes(request, db, url, segs, actor) {
       const label = String(b?.label || "").trim();
       const mode = String(b?.mode || "");
       if (!NOTE_KINDS.has(kind)) return json({ error: "문서 종류(kind)가 올바르지 않습니다." }, 400);
+      if (kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
       if (!label || [...label].length > 20) return json({ error: "컬럼명은 1~20자로 입력해 주세요." }, 400);
       if (!NOTE_COLUMN_MODES.has(mode)) return json({ error: "컬럼 방식은 정렬 또는 필터 중 하나여야 합니다." }, 400);
       const all = await readNoteColumnsSetting(db);
@@ -5344,6 +5345,7 @@ async function handleNotes(request, db, url, segs, actor) {
     if (request.method === "DELETE" && segs.length === 4) {
       const kind = segs[2], id = segs[3];
       if (!NOTE_KINDS.has(kind)) return json({ error: "문서 종류(kind)가 올바르지 않습니다." }, 400);
+      if (kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
       const all = await readNoteColumnsSetting(db);
       const list = sanitizeNoteColumns(all[kind]);
       if (!list.some((c) => c.id === id)) return json({ error: "컬럼을 찾을 수 없습니다." }, 404);
@@ -5360,6 +5362,7 @@ async function handleNotes(request, db, url, segs, actor) {
     const b = await parseJsonBody(request);
     const before = await fetchRowById(db, "notes", id);
     if (!before) return json({ error: "not found" }, 404);
+    if (before.kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
     const cols = await noteColumnsFor(db, before.kind);
     const col = cols.find((c) => c.id === b?.column_id && !c.system);
     if (!col) return json({ error: "수정할 수 있는 컬럼이 아닙니다." }, 400);
@@ -5624,6 +5627,7 @@ async function handleNotes(request, db, url, segs, actor) {
   }
   if (request.method === "POST" && segs.length === 1) {
     const b = await parseJsonBody(request);
+    if (b?.kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
     const bad = validateNote(b);
     if (bad) return json({ error: bad }, 400);
     if ("pinned" in b && typeof b.pinned !== "boolean")
@@ -5651,6 +5655,7 @@ async function handleNotes(request, db, url, segs, actor) {
     if (!id) return json({ error: "bad id" }, 400);
     if (request.method === "DELETE") {
       const before = await fetchRowById(db, "notes", id);
+      if (before?.kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
       const results = await atomicWrite(db, [{
         sql: "DELETE FROM notes WHERE user_id = ? AND id = ?",
         binds: [USER_ID, id],
@@ -5689,6 +5694,7 @@ async function handleNotes(request, db, url, segs, actor) {
       const raw = await parseJsonBody(request);
       const before = await fetchRowById(db, "notes", id);
       if (!before) return json({ error: "not found" }, 404);
+      if (before.kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
       const conflict = versionConflict(before, raw);
       if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
       // 생략 필드는 유지한다. meta는 객체면 교체, 문자열이면 그대로, 명시적 null이면 비운다.

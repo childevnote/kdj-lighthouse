@@ -773,7 +773,7 @@ const readText = (relPath) => {
   check("모바일 업무 등록/수정 열 숨김", css.includes(".note-table .col-date-meta { display: none; }"));
 
   // 체크박스 순서·호버·순번 가운데
-  const checkHtml = notes.slice(notes.indexOf("noteCheckHtml"), notes.indexOf("noteCheckHtml") + 400);
+  const checkHtml = notes.slice(notes.indexOf('<label class="note-check"'), notes.indexOf('<label class="note-check"') + 400);
   check("체크박스→순번 순서", checkHtml.indexOf('type="checkbox"') < checkHtml.indexOf("note-seq"));
   check("순번 가운데 정렬", /\.note-seq \{[^}]*text-align: center/.test(css));
   check("체크박스 호버 표시", css.includes(".note-item:hover .note-check input")
@@ -923,7 +923,11 @@ const readText = (relPath) => {
 
   // 구조: 모바일 렌더는 전부 contenteditable=false, PC만 true
   check('editableAttr가 coarse에서 false',
-    editor.includes('const editableAttr = () => (coarsePointer() ? "false" : "true");'));
+    editor.includes('const editableAttr = () => (readOnly || coarsePointer() ? "false" : "true");'));
+  check('모바일 판정 blk-touch 클래스',
+    editor.includes('container.classList.toggle("blk-touch", coarsePointer())'));
+  check('블록 드래그 선택 마우스 전용(터치 스크롤 선택 방지)',
+    editor.includes('if (readOnly || e.pointerType !== "mouse" || e.button !== 0 || coarsePointer()) return;'));
   check('모든 편집 템플릿이 editableAttr 사용',
     (editor.match(/contenteditable="\$\{editableAttr\(\)\}"/g) || []).length >= 9 &&
     !editor.includes('contenteditable="true"'));
@@ -935,7 +939,7 @@ const readText = (relPath) => {
     editor.includes('ed.contentEditable = "false";'));
   // 스크롤·길게 누름·포커스 이탈 시 닫힘
   check('스크롤 이동 시 편집 닫기',
-    editor.includes('Math.hypot(e.clientX - g.x, e.clientY - g.y) > 10') &&
+    editor.includes('Math.hypot(e.clientX - g.x, e.clientY - g.y) > 6') &&
     editor.includes('deactivateEditable(); // 스크롤은 스크롤만'));
   check('길게 누름 시 편집 닫기 (400ms)',
     editor.includes('}, 400);') && editor.includes('performance.now() - g.t > 500'));
@@ -954,26 +958,27 @@ const readText = (relPath) => {
     !/querySelector\("\[contenteditable\]"\)\?\.focus\(\)/.test(editor) &&
     (editor.match(/activateEditable\(/g) || []).length >= 6);
   // CSS 보조: 터치 기기에서만 선택 끔 (PC 마우스 선택 유지)
-  check('coarse 포인터 전용 CSS', css.includes('@media (pointer: coarse)'));
+  check('coarse 포인터 전용 CSS(클래스 기반, MQ4 중첩 not 없음)',
+    css.includes('.block-editor.blk-touch') && !css.includes('(not (pointer: fine))'));
   check('편집기 user-select none',
-    css.includes('.block-editor .blk-editable {') &&
-    css.includes('-webkit-user-select: none;') &&
+    css.includes('.block-editor.blk-touch .blk-editable {') &&
+    css.includes('-webkit-user-select: none !important;') &&
     css.includes('-webkit-touch-callout: none;'));
   check('편집 영역 touch-action pan-y',
-    css.includes('.block-editor .blk-editable { touch-action: pan-y; }'));
+    css.includes('.block-editor.blk-touch .blk-editable { touch-action: pan-x pan-y; }'));
   check('편집기 안 입력칸은 선택 유지',
-    css.includes('.block-editor input, .block-editor textarea'));
+    css.includes('.block-editor.blk-touch input, .block-editor.blk-touch textarea'));
   // 배포 후 옛 JS 잔류 방지: SW 교체 시 새로고침
   check('SW 업데이트 시 새로고침',
     app.includes('navigator.serviceWorker.addEventListener("controllerchange"') &&
     sw.includes('kdj-static-v4'));
 
   check("표 툴바는 편집 중인 표에서만 (coarse CSS)",
-    css.includes('.blk.blk-active:has(.blk-editing) .blk-table-tools'));
+    css.includes('.block-editor.blk-touch .blk.blk-active:has(.blk-editing) .blk-table-tools'));
   check('스크롤 시 활성 블록 해제', editor.includes('setActiveBlk(null); // 표 툴바'));
 
   check("표 툴바는 편집 중인 표에서만 (coarse CSS)",
-    css.includes(".blk.blk-active:has(.blk-editing) .blk-table-tools"));
+    css.includes(".block-editor.blk-touch .blk.blk-active:has(.blk-editing) .blk-table-tools"));
   check("스크롤·pointercancel 시 활성 블록 해제",
     editor.includes("setActiveBlk(null); // 표 툴바"));
 }

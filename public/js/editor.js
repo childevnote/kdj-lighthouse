@@ -327,7 +327,8 @@ function inlineToMd(node) {
 
 // ---------- 편집기 ----------
 export function createBlockEditor(container, initialBody,
-  { onChange, toggleScope, searchNotes, loadSyncBlocks, saveSyncBlock, onTemplateInsert } = {}) {
+  { onChange, toggleScope, searchNotes, loadSyncBlocks, saveSyncBlock, onTemplateInsert,
+    readOnly = false } = {}) {
   const original = String(initialBody || "");
   let blocks = parseBlocks(original);
   if (!blocks.length) blocks = [mkBlock("paragraph", "")];
@@ -338,7 +339,17 @@ export function createBlockEditor(container, initialBody,
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
 
+  // 모바일 판정은 JS 하나로 정하고 클래스(blk-touch)로 CSS에 넘긴다.
+  // `@media (pointer: coarse) and (not (pointer: fine))` 같은 MQ4 중첩
+  // not 문법은 iOS Safari에서 미디어쿼리 전체가 무효가 될 수 있어,
+  // 선택 차단 CSS가 통째로 죽는 경로를 만들지 않는다.
+  // 터치스크린 PC는 pointer:coarse도 참이라 모바일로 오판해 드래그 선택이
+  // 막힌다. 마우스(pointer:fine)가 있으면 PC로 본다.
+  const coarsePointer = () => window.matchMedia?.("(pointer: coarse)").matches
+    && !window.matchMedia?.("(pointer: fine)").matches;
   container.classList.add("block-editor", "md-body");
+  container.classList.toggle("blk-touch", coarsePointer());
+  container.classList.toggle("blk-readonly", readOnly);
   container.innerHTML = "";
 
   // 핸들(+/⠿)은 지금 작성 중인 블록에만 표시한다. :hover/:focus-within은
@@ -346,6 +357,7 @@ export function createBlockEditor(container, initialBody,
   // 포커스/클릭 지점의 가장 안쪽 블록 하나에만 .blk-active를 붙인다.
   let activeBlk = null;
   function setActiveBlk(el) {
+    if (readOnly) el = null; // 보기 전용: 핸들·표 툴바 등 편집 표시 없음
     if (activeBlk === el) return;
     activeBlk?.classList.remove("blk-active");
     activeBlk = el;
@@ -372,11 +384,8 @@ export function createBlockEditor(container, initialBody,
   // 스크롤·길게 누름·포커스 이탈 시 다시 false로 닫는다. 이렇게 하면
   // 선택이 시작될 수 있는 편집 영역 자체가 평소에는 존재하지 않는다.
   // PC(마우스)는 기존처럼 전부 편집 가능 + 드래그 선택 유지.
-  // 터치스크린 PC는 pointer:coarse도 참이라 모바일로 오판해 드래그 선택이
-  // 막힌다. 마우스(pointer:fine)가 있으면 PC로 본다.
-  const coarsePointer = () => window.matchMedia?.("(pointer: coarse)").matches
-    && !window.matchMedia?.("(pointer: fine)").matches;
-  const editableAttr = () => (coarsePointer() ? "false" : "true");
+  // 보기 전용(readOnly)은 기기와 무관하게 전부 false다.
+  const editableAttr = () => (readOnly || coarsePointer() ? "false" : "true");
   // 두꺼운 텍스트 커서: 브라우저 캐럿은 두께를 바꿀 수 없어(caret-color만 가능)
   // PC에서는 네이티브 캐럿을 숨기고 커스텀 막대를 그린다. 모바일은 iOS
   // 기본 캐럿·핸들을 그대로 둔다. 조합(IME) 중에는 조합 표시와 겹치지
@@ -457,7 +466,7 @@ export function createBlockEditor(container, initialBody,
     if (activeEditable === ed) activeEditable = null;
   }
   function activateEditable(ed) {
-    if (!ed) return null;
+    if (!ed || readOnly) return null;
     if (!coarsePointer()) { ed.focus(); return ed; }
     if (activeEditable && activeEditable !== ed) deactivateEditable(activeEditable);
     activeEditable = ed;
@@ -501,7 +510,7 @@ export function createBlockEditor(container, initialBody,
   container.addEventListener("pointermove", (e) => {
     const g = touchGuard;
     if (!g || e.pointerId !== g.id || g.scrolling) return;
-    if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 10) {
+    if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 6) {
       g.scrolling = true;
       if (g.timer) clearTimeout(g.timer);
       window.getSelection()?.removeAllRanges();
@@ -514,6 +523,7 @@ export function createBlockEditor(container, initialBody,
     clearTouchGuard();
     if (!g || e.pointerId !== g.id || g.scrolling) return;
     if (performance.now() - g.t > 500) return; // 길게 누름은 선택도 커서도 없음
+    if (readOnly) return; // 보기 전용: 탭으로 블록 삽입·편집 열기 없음
     // 블록 사이 빈 공간 탭: click 합성에 의존하지 않고 여기서 바로 삽입
     if (!e.target.closest?.(".blk-editable, a, button, input, textarea, select")) {
       insertAtGap(e);
@@ -959,7 +969,7 @@ export function createBlockEditor(container, initialBody,
     restoring = false;
     onChange?.();
   }
-  const notify = () => { dirty = true; pushHistory(); onChange?.(); };
+  const notify = () => { if (readOnly) return; dirty = true; pushHistory(); onChange?.(); };
 
   function getBody() {
     if (!dirty) return original;
@@ -1070,14 +1080,14 @@ export function createBlockEditor(container, initialBody,
       <button type="button" class="blk-add" title="아래에 블록 추가" aria-label="블록 추가">+</button>
       <button type="button" class="blk-handle" title="드래그로 이동 · 클릭해 메뉴" aria-label="블록 메뉴">⠿</button>
       <div class="blk-main">${innerHtml}</div>`;
-    $(".blk-add", el).addEventListener("click", () => {
+    if (!readOnly) $(".blk-add", el).addEventListener("click", () => {
       const nb = mkBlock("paragraph", "/");
       insertBlockAfter(b, nb, true);
       const nbEl = container.querySelector(`.blk[data-blk="${nb.id}"]`);
       const ed = nbEl?.querySelector("[contenteditable]");
       if (ed) { ed.textContent = "/"; openSlash(nbEl, nb, ""); }
     });
-    bindBlockHandle($(".blk-handle", el), el, b);
+    if (!readOnly) bindBlockHandle($(".blk-handle", el), el, b);
     if (editable) bindEditable(el, b);
     return el;
   }
@@ -1189,6 +1199,7 @@ export function createBlockEditor(container, initialBody,
             </div>
             <div class="blk-image-resize" title="드래그로 크기 조절"></div></div>`, { editable: false });
           const updateImg = (patch) => {
+            if (readOnly) return;
             const cur = parseImageBlock(b.raw.trim()) || img;
             b.raw = imageBlockRaw({ ...cur, ...patch });
             markDirty(b); rerenderBlock(b); notify();
@@ -1303,6 +1314,7 @@ export function createBlockEditor(container, initialBody,
         };
         $$("[data-cellbg]", tableEl).forEach((btn) => btn.addEventListener("mousedown", (e) => e.preventDefault()));
         $$("[data-cellbg]", tableEl).forEach((btn) => btn.addEventListener("click", () => {
+          if (readOnly) return;
           syncBlockFromDom(tableEl);
           const curMeta = parseTableMeta(b.raw.split("\n")[0]) || {};
           const at = focusCell || { r: 0, c: 0 };
@@ -1318,6 +1330,7 @@ export function createBlockEditor(container, initialBody,
         }));
         $$("[data-tact]", tableEl).forEach((btn) => btn.addEventListener("mousedown", (e) => e.preventDefault()));
         $$("[data-tact]", tableEl).forEach((btn) => btn.addEventListener("click", () => {
+          if (readOnly) return;
           syncBlockFromDom(tableEl);
           const curLines = b.raw.split("\n");
           const curMeta = parseTableMeta(curLines[0]) || {};
@@ -1747,6 +1760,7 @@ export function createBlockEditor(container, initialBody,
     return (id && findBlock(Number(id))) || blocks[blocks.length - 1] || null;
   };
   container.addEventListener("paste", (e) => {
+    if (readOnly) return;
     const files = [...(e.clipboardData?.files || [])].filter(isMediaFile);
     if (files.length) {
       e.preventDefault();
@@ -1896,14 +1910,14 @@ export function createBlockEditor(container, initialBody,
   }
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
   container.addEventListener("dragenter", (e) => {
-    if (!hasFiles(e)) return;
+    if (readOnly || !hasFiles(e)) return;
     e.preventDefault();
     fileDragDepth++;
     container.classList.add("blk-dragover");
     paintFileDropUi(e);
   });
   container.addEventListener("dragover", (e) => {
-    if (!hasFiles(e)) return;
+    if (readOnly || !hasFiles(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
     container.classList.add("blk-dragover");
@@ -1915,7 +1929,7 @@ export function createBlockEditor(container, initialBody,
     if (fileDragDepth === 0 || !container.contains(e.relatedTarget)) clearFileDropUi();
   });
   container.addEventListener("drop", (e) => {
-    if (!hasFiles(e)) return;
+    if (readOnly || !hasFiles(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const target = fileDropTargetAt(e) || fileDropTarget;
@@ -1938,6 +1952,7 @@ export function createBlockEditor(container, initialBody,
   }
 
   function focusBlock(b, selectText, atEnd = false) {
+    if (readOnly) return;
     const el = container.querySelector(`.blk[data-blk="${b.id}"]`);
     if (!el) return;
     const ed = el.querySelector("[contenteditable]");
@@ -2459,6 +2474,10 @@ export function createBlockEditor(container, initialBody,
 
   // ---------- 편집 바인딩 ----------
   function bindEditable(el, b) {
+    if (readOnly) {
+      $$("input[type=checkbox]", el).forEach((cb) => { cb.disabled = true; });
+      return;
+    }
     $$("[contenteditable]", el).forEach((ed) => {
       ed.addEventListener("input", () => {
         el.dataset.edited = "1";
@@ -2546,9 +2565,11 @@ export function createBlockEditor(container, initialBody,
     }
   });
 
-  // 다중 블록 드래그 선택: 블록 여백/컨테이너에서 드래그 시작
+  // 다중 블록 드래그 선택: 블록 여백/컨테이너에서 드래그 시작.
+  // 마우스 전용이다. 터치를 받으면 모바일 스크롤 시작점이 편집 요소 밖
+  // (표 여백·블록 사이)일 때 선택 사각형·블록 선택이 그려진다.
   container.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (readOnly || e.pointerType !== "mouse" || e.button !== 0 || coarsePointer()) return;
     if (e.target.closest("[contenteditable], button, input, a, summary, textarea, select, iframe, video, audio")) return;
     const startX = e.clientX, startY = e.clientY;
     let rectEl = null, dragging = false;
@@ -2610,6 +2631,7 @@ export function createBlockEditor(container, initialBody,
     insertAtGap(e);
   });
   function insertAtGap(e) {
+    if (readOnly) return;
     if (e.target.closest?.("[contenteditable], button, input, a, summary, textarea, select, iframe, video, audio")) return;
     const blkEl = innermostBlk(e.target);
     const listEl = blkEl ? blkEl.parentElement : container;
@@ -2853,6 +2875,7 @@ export function createBlockEditor(container, initialBody,
   }
 
   function focusBlockAtOffset(b, offset) {
+    if (readOnly) return;
     const el = container.querySelector(`.blk[data-blk="${b.id}"]`);
     const eds = el ? $$("[contenteditable]", el) : [];
     const ed = eds[eds.length - 1];
@@ -3134,6 +3157,7 @@ export function createBlockEditor(container, initialBody,
 
   // ---------- 빈 영역 클릭 → 새 블록 (노션 방식) ----------
   container.addEventListener("click", (e) => {
+    if (readOnly) return;
     // 드래그 선택 후의 click(공통 조상이 타깃)은 삽입·포커스로 선택을 접지 않는다
     if (multiSelectMode) return;
     if (gapDownPos && Math.hypot(e.clientX - gapDownPos[0], e.clientY - gapDownPos[1]) > 6) return;

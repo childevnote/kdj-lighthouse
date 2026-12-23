@@ -980,6 +980,9 @@ html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
 .note-title-input:focus { outline: 0; }
 .note-title-input::placeholder { color: var(--muted-foreground); opacity: .5; }
 .note-meta-row { max-width: 240px; margin-bottom: 10px; }
+.note-title-readonly { overflow-wrap: anywhere; }
+.note-date-readonly { padding: 8px 0; font-size: 14px; }
+.note-check--readonly { cursor: default; }
 
 /* ---------- 블록 편집기 ---------- */
 .block-editor { position: relative; padding-bottom: 48px; cursor: text; }
@@ -2526,26 +2529,44 @@ input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-sele
   background: color-mix(in srgb, var(--down) 34%, transparent);
 }
 /* 모바일 편집기: 기본 읽기 전용(contenteditable=false, editor.js가 탭한
-   블록 하나만 true로 연다). iOS는 contenteditable 안에서 user-select:none을
-   무시하므로 선택 차단은 구조로 하고, CSS는 보조로 둔다. 편집 중인 블록도
-   드래그 선택은 끄고 커서 이동은 탭으로만 한다. PC 마우스 선택은 유지. */
-@media (pointer: coarse) and (not (pointer: fine)) {
-  .block-editor .blk-editable { touch-action: pan-y; }
-  .block-editor,
-  .block-editor * {
-    -webkit-user-select: none !important;
-    user-select: none !important;
-    -webkit-touch-callout: none;
-  }
-  /* 표 툴바는 셀을 편집 중인 표에서만 (스크롤 터치로 뜨지 않게) */
-  .blk .blk-table-tools { display: none; }
-  .blk.blk-active:has(.blk-editing) .blk-table-tools { display: flex; }
-  /* 편집기 안 실제 입력칸(캡션 등)은 선택 유지 */
-  .block-editor input, .block-editor textarea {
-    -webkit-user-select: text !important;
-    user-select: text !important;
-  }
+   블록 하나만 true로 연다). 판정은 editor.js가 blk-touch 클래스로 넘긴다
+   (MQ4 중첩 not 미디어쿼리는 iOS Safari에서 전체가 무효가 될 수 있음).
+   iOS는 contenteditable 안에서 user-select:none을 무시하므로 선택 차단은
+   구조로 하고, CSS는 보조로 둔다. 편집 중인 블록 하나만 iOS 편집에 필요한
+   user-select:text를 허용하고, 나머지 전부는 선택·콜아웃을 끈다.
+   드래그 선택 하이라이트도 끄고 커서 이동은 탭으로만 한다. PC 선택 유지. */
+.block-editor.blk-touch .blk-editable { touch-action: pan-x pan-y; }
+.block-editor.blk-touch,
+.block-editor.blk-touch * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none;
 }
+.block-editor.blk-touch .blk-editing,
+.block-editor.blk-touch .blk-editing * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+.block-editor.blk-touch ::selection { background: transparent; }
+/* 표 툴바는 셀을 편집 중인 표에서만 (스크롤 터치로 뜨지 않게) */
+.block-editor.blk-touch .blk .blk-table-tools { display: none; }
+.block-editor.blk-touch .blk.blk-active:has(.blk-editing) .blk-table-tools { display: flex; }
+/* 편집기 안 실제 입력칸(캡션 등)은 선택 유지 */
+.block-editor.blk-touch input, .block-editor.blk-touch textarea {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+/* 보기 전용 편집기(관리 문서): 편집 어포던스를 전부 숨긴다 */
+.block-editor.blk-readonly { cursor: default; padding-bottom: 0; }
+.block-editor.blk-readonly .blk-add,
+.block-editor.blk-readonly .blk-handle,
+.block-editor.blk-readonly .blk-table-tools,
+.block-editor.blk-readonly .blk-image-tools,
+.block-editor.blk-readonly .blk-image-resize,
+.block-editor.blk-readonly .blk-col-grip,
+.block-editor.blk-readonly .blk-raw-bar,
+.block-editor.blk-readonly .md-template-bar { display: none !important; }
+.block-editor.blk-readonly .blk-cell-focus { outline: 0; }
 .modal-backdrop { overscroll-behavior: contain; }
 /* 오버레이 열림 중 배경 스크롤 잠금 (ui.js initScrollLock이 body에 클래스+고정) */
 body.scroll-locked { overflow: hidden; overscroll-behavior: none; }

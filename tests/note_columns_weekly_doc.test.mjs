@@ -127,7 +127,7 @@ check("문서 본문에 컨디션·인프라·성능 표",
   full.data.body.slice(0, 200));
 // 시스템 컬럼 값은 인라인 수정 불가
 r = await call("PATCH", `/api/notes/${docId}/column`, { column_id: "perf_api", value: "1" });
-check("시스템 컬럼 수정 거부", r.status === 400, String(r.status));
+check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.status === 403, String(r.status));
 
 // 프런트 정적 확인: 문서 탭·컬럼 추가 UI·방식 선택
 const notesJs = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
