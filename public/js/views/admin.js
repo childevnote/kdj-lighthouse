@@ -1542,12 +1542,12 @@ export async function renderAdmin() {
     ${panel("docs", `
     <div class="admin-docs-head">
       <div>
-        <h3 class="card-title">주간 점검 문서</h3>
-        <p class="card-desc">매주 전체 컨디션·인프라 구성도 상태·성능 실측을 하나의 문서로 쌓습니다. 성능 컬럼은 이전 기록 대비 개선치이며, 음수면 악화입니다.</p>
+        <h3 class="card-title">점검 · 성능실측 문서</h3>
+        <p class="card-desc">매주 자동 점검 기록과 수동으로 기록한 시점별 성능실측 스냅샷을 함께 쌓습니다. 성능 컬럼은 직전 기록 대비 개선치이며, 양수면 개선·음수면 악화입니다.</p>
       </div>
-      <button type="button" class="btn" data-role="weekly-doc-refresh">이번 주 문서 갱신</button>
+      <button type="button" class="btn btn-primary" data-role="admin-doc-create">수동 생성</button>
     </div>
-    <section id="view-admindoc" aria-label="주간 점검 문서 목록"></section>
+    <section id="view-admindoc" aria-label="점검 및 성능실측 문서 목록"></section>
     `)}`;
   const paintReqChart = () => {
     const box = $("#req-chart", el);
@@ -1610,18 +1610,33 @@ export async function renderAdmin() {
     return computeInfraStatuses(d2, ping2, Math.round(performance.now() - t1), fontRes.length > 0);
   });
   bindTips(el);
-  $('[data-role="weekly-doc-refresh"]', el)?.addEventListener("click", async (e) => {
+  $('[data-role="admin-doc-create"]', el)?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
+    const prevLabel = btn.textContent;
+    btn.textContent = "측정 중…";
     try {
-      await apiWrite("/api/admin/weekly-doc", "POST", { force: true }, { silent: true });
+      const tPing = performance.now();
+      const pingOk = await api("/api/ping").then(() => true, () => false);
+      const livePingMs = pingOk ? Math.round(performance.now() - tPing) : null;
+      await apiWrite("/api/admin/weekly-doc", "POST", {
+        manual: true,
+        perf: {
+          ttfb_ms: navTtfb,
+          api_ms: livePingMs,
+          font_bytes: fontBytes,
+        },
+      }, { silent: true });
       const { renderAdminDoc, noteState } = await import("./notes.js");
       const st = noteState("admindoc");
       st.mode = "list"; st.selectedId = null; st.list = null; st.results = null;
       await renderAdminDoc();
     } catch (err) {
-      showAlert("주간 문서 갱신에 실패했습니다: " + friendlyErrorMessage(err));
-    } finally { btn.disabled = false; }
+      showAlert("성능실측 문서 생성에 실패했습니다: " + friendlyErrorMessage(err));
+    } finally {
+      btn.textContent = prevLabel;
+      btn.disabled = false;
+    }
   });
   loadAdminTab(tab);
   // 실측 적재는 첫 표시를 막지 않게 렌더 뒤 백그라운드로 보낸다.

@@ -8683,11 +8683,12 @@ function skillStatuses(evidence, k) {
 }
 
 
-// ---- 주간 관리 문서 ----
+// ---- 주간·수동 관리 문서 ----
 // 매주 전체 컨디션·인프라 구성도 상태·성능 실측을 하나의 문서(admindoc)로
-// 쌓는다. 관리 화면을 열 때 이번 주 문서가 없으면 자동 생성하고(멱등),
-// 문서 탭 버튼으로 강제 갱신할 수 있다. 개선치는 이전 기록(직전 주간 문서,
-// 없으면 지난 7일 중앙값) 대비 %이며, 좋아지면 양수·나빠지면 음수다.
+// 쌓는다. 관리 화면 문서 탭을 열 때 이번 주 문서가 없으면 자동 생성하고(멱등),
+// 문서 탭의 「수동 생성」으로 그 시점의 성능 실측 스냅샷을 새 문서로 추가할 수 있다.
+// 개선치는 이전 기록(수동=직전 admindoc, 주간=직전 주간 문서·없으면 지난 7일 중앙값)
+// 대비 %이며, 좋아지면 양수·나빠지면 음수다.
 const WEEKLY_PERF_KEYS = [
   ["ttfb_ms", "TTFB", "ms"], ["api_ms", "API 왕복", "ms"],
   ["db_ms", "DB 응답", "ms"], ["stats_ms", "통계 집계", "ms"],
@@ -8702,16 +8703,23 @@ function weeklyDocMonday() {
 const fmtWeeklyVal = (v, unit) => v == null ? "측정 없음"
   : unit === "bytes" ? `${(v / 1024).toFixed(1)}KB` : `${Math.round(v)}ms`;
 const fmtWeeklyPct = (v) => v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+const pickPerfNum = (v) => {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 && n <= 1e9 ? Math.round(n) : null;
+};
 async function handleWeeklyDoc(request, env, db, actor) {
   const body = await parseJsonBody(request).catch(() => ({}));
-  const force = body?.force === true;
+  const manual = body?.manual === true;
   const monday = weeklyDocMonday();
   await Promise.all([ensureVersionColumns(db), ensureNotePins(db), ensurePerfSamples(db)]);
-  // 주간 문서는 date = monday(YYYY-MM-DD)로 저장되므로 idx_notes_user_kind(user_id, kind, date)를 직접 탄다.
-  const existing = await db.prepare(
-    `SELECT * FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date = ?
-     ORDER BY id DESC LIMIT 1`).bind(uidOf(db), monday).first();
-  if (existing && !force) return json({ ok: true, created: false, id: existing.id, week_key: monday });
+  if (!manual) {
+    // 주간 문서는 date = monday(YYYY-MM-DD)로 저장되므로 idx_notes_user_kind(user_id, kind, date)를 직접 탄다.
+    const existing = await db.prepare(
+      `SELECT * FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date = ?
+       ORDER BY id DESC LIMIT 1`).bind(uidOf(db), monday).first();
+    if (existing) return json({ ok: true, created: false, id: existing.id, week_key: monday });
+  }
 
   const stats = await adminStats(env, request, db);
   const today = kstToday();
@@ -8720,30 +8728,51 @@ async function handleWeeklyDoc(request, env, db, actor) {
     db.prepare(
       `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
        WHERE user_id = ? AND day >= ? ORDER BY day, id`).bind(uidOf(db), since14).all().then((r) => r.results),
-    // 이전 기록: 직전 주간 문서의 실측값이 있으면 그 값, 없으면 지난 7일 중앙값
-    db.prepare(
-      `SELECT meta FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date < ?
-       ORDER BY date DESC, id DESC LIMIT 1`).bind(uidOf(db), monday).first(),
+    // 수동 생성은 직전 문서(같은 날 포함)와, 주간 생성은 이전 주간 문서와 비교
+    manual
+      ? db.prepare(
+          `SELECT id, title, date, meta FROM notes WHERE user_id = ? AND kind = 'admindoc'
+           ORDER BY id DESC LIMIT 1`).bind(uidOf(db)).first()
+      : db.prepare(
+          `SELECT id, title, date, meta FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date < ?
+           ORDER BY date DESC, id DESC LIMIT 1`).bind(uidOf(db), monday).first(),
   ]);
   const medianWindow = (fromAgo, toAgo, key) => perfMedian(samples.filter((r) => {
     const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 86400000);
     return ago >= fromAgo && ago <= toAgo;
   }).map((r) => r[key]));
   const perfValues = {}, perfPrev7 = {};
+  const clientPerf = manual && body?.perf && typeof body.perf === "object" ? body.perf : null;
+  const latestSample = samples.length ? samples[samples.length - 1] : null;
+  const serverPerf = {
+    db_ms: pickPerfNum(stats.perf?.current?.db_ms ?? stats.health?.db_ms),
+    stats_ms: pickPerfNum(stats.perf?.current?.stats_ms),
+  };
   for (const [key] of WEEKLY_PERF_KEYS) {
-    perfValues[key] = medianWindow(0, 6, key);
+    if (manual) {
+      if (key === "db_ms" || key === "stats_ms") {
+        perfValues[key] = serverPerf[key] ?? pickPerfNum(clientPerf?.[key]) ?? pickPerfNum(latestSample?.[key]);
+      } else {
+        perfValues[key] = pickPerfNum(clientPerf?.[key]) ?? pickPerfNum(latestSample?.[key]);
+      }
+    } else {
+      perfValues[key] = medianWindow(0, 6, key);
+    }
     perfPrev7[key] = medianWindow(7, 13, key);
   }
   let prevValues = perfPrev7;
+  let prevDocTitle = null;
   try {
     const pm = prevDoc?.meta ? JSON.parse(prevDoc.meta) : null;
-    if (pm?.perf_values && typeof pm.perf_values === "object")
+    if (pm?.perf_values && typeof pm.perf_values === "object") {
       prevValues = { ...perfPrev7, ...pm.perf_values };
+      prevDocTitle = prevDoc.title || null;
+    }
   } catch { /* 이전 문서 메타가 깨졌으면 지난 7일 기준 */ }
   const improvement = {};
   for (const [key] of WEEKLY_PERF_KEYS) {
     const cur = perfValues[key], prev = prevValues[key];
-    improvement[key] = cur != null && prev ? Math.round(((prev - cur) / prev) * 1000) / 10 : null;
+    improvement[key] = cur != null && prev > 0 ? Math.round(((prev - cur) / prev) * 1000) / 10 : null;
   }
 
   const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
@@ -8757,6 +8786,15 @@ async function handleWeeklyDoc(request, env, db, actor) {
   const skillLabel = { ok: "정상", due: "실행 대기", late: "지연", unknown: "확인 불가" };
   const perfRows = WEEKLY_PERF_KEYS.map(([key, label, unit]) =>
     `| ${label} | ${fmtWeeklyVal(perfValues[key], unit)} | ${fmtWeeklyVal(prevValues[key], unit)} | ${fmtWeeklyPct(improvement[key])} |`).join("\n");
+  const k = kstNow();
+  const hh = String(k.getUTCHours()).padStart(2, "0");
+  const mm = String(k.getUTCMinutes()).padStart(2, "0");
+  const perfHeading = manual
+    ? "## 성능 실측 (수동 기록 · 직전 버전 대비)"
+    : "## 성능 실측 (최근 7일 중앙값 vs 이전 기록)";
+  const perfNote = manual
+    ? `기록 시각: ${today} ${hh}:${mm} KST · 비교 기준: ${prevDocTitle || "지난 7일 중앙값"}. 개선치는 양수면 개선, 음수면 악화입니다.`
+    : `표본: 최근 14일 ${samples.length}건 (관리 화면을 열 때마다 적재, 하루 최대 20건). 개선치는 양수면 개선, 음수면 악화입니다.`;
   const bodyMd = [
     `## 전체 컨디션: ${condition}`,
     "",
@@ -8773,43 +8811,36 @@ async function handleWeeklyDoc(request, env, db, actor) {
     `- 단축어: 토큰 ${hx.shortcut?.tokens ?? "-"}개 · 최근 사용 ${hx.shortcut?.fresh ?? "기록 없음"}`,
     ...skills.map((x) => `- 스킬 ${x.name} (${x.schedule}): ${skillLabel[x.status] || x.status}${x.evidence_at ? ` · 근거 ${x.evidence_at}` : ""}`),
     "",
-    "## 성능 실측 (최근 7일 중앙값 vs 이전 기록)",
+    perfHeading,
     "",
     "| 항목 | 이번 기록 | 이전 기록 | 개선치 |",
     "|---|---|---|---|",
     perfRows,
     "",
-    `표본: 최근 14일 ${samples.length}건 (관리 화면을 열 때마다 적재, 하루 최대 20건). 개선치는 양수면 개선, 음수면 악화입니다.`,
+    perfNote,
   ].join("\n");
+  const docDate = manual ? today : monday;
+  const title = manual ? `${today} ${hh}:${mm} 성능실측` : `${monday} 주간 점검`;
   const meta = {
     week_key: monday, condition,
+    trigger: manual ? "manual" : "weekly",
+    ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
     perf_values: perfValues, perf_prev_values: prevValues,
     perf_improvement: improvement, generated_at: new Date().toISOString(),
   };
-  const title = `${monday} 주간 점검`;
-  if (existing) {
-    let oldMeta = {};
-    try { oldMeta = existing.meta ? JSON.parse(existing.meta) : {}; } catch { oldMeta = {}; }
-    const after = { ...existing, title, date: monday,
-      meta: JSON.stringify({ ...oldMeta, ...meta }), body: bodyMd,
-      version: (existing.version ?? 1) + 1 };
-    await atomicWrite(db, [{
-      sql: `UPDATE notes SET title = ?, date = ?, meta = ?, body = ?,
-              version = version + 1, updated_at = datetime('now')
-            WHERE user_id = ? AND id = ?`,
-      binds: [title, monday, after.meta, bodyMd, uidOf(db), existing.id],
-    }], [rowChangeDesc(actor, "notes", existing, after, null, true)]);
-    return json({ ok: true, created: false, updated: true, id: existing.id, week_key: monday, condition });
-  }
-  const created = { id: null, user_id: uidOf(db), kind: "admindoc", title, date: monday,
+  const created = { id: null, user_id: uidOf(db), kind: "admindoc", title, date: docDate,
     meta: JSON.stringify(meta), body: bodyMd, notion_url: null, pinned_at: null, version: 1 };
   const results = await atomicWrite(db, [{
     sql: `INSERT INTO notes (user_id, kind, title, date, meta, body, notion_url, pinned_at)
           VALUES (?, 'admindoc', ?, ?, ?, ?, NULL, NULL)`,
-    binds: [uidOf(db), title, monday, created.meta, bodyMd],
+    binds: [uidOf(db), title, docDate, created.meta, bodyMd],
   }], [rowChangeDesc(actor, "notes", null, created, null, false, true)]);
   const rowId = Number(results[0]?.meta?.last_row_id);
-  return json({ ok: true, created: true, id: rowId, week_key: monday, condition });
+  return json({
+    ok: true, created: true, manual, id: rowId, title, week_key: monday, condition,
+    ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
+    perf_values: perfValues, perf_prev_values: prevValues, perf_improvement: improvement,
+  });
 }
 
 async function adminStats(env, request, userDb = null) {

@@ -136,27 +136,54 @@ check("없는 컬럼 삭제 404", r.status === 404, String(r.status));
 // 성능 표본: 지난 7일 200ms → 최근 7일 100ms (API +50% 개선), DB는 악화
 const dayIso = (ago) => new Date(Date.now() + 9 * 3600000 - ago * 86400000)
   .toISOString().slice(0, 10);
+sqlite.exec(`CREATE TABLE IF NOT EXISTS perf_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, day TEXT NOT NULL,
+  created_at TEXT NOT NULL, ttfb_ms INTEGER, api_ms INTEGER, db_ms INTEGER,
+  stats_ms INTEGER, font_bytes INTEGER, viewport_w INTEGER
+)`);
 const ins = sqlite.prepare(
   `INSERT INTO perf_samples (user_id, day, created_at, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes)
    VALUES (1, ?, datetime('now'), ?, ?, ?, ?, ?)`);
-try {
-  ins.run(dayIso(1), 100, 100, 50, 80, 10240);
-  ins.run(dayIso(8), 200, 200, 25, 80, 20480);
-} catch { /* perf_samples는 첫 호출 때 생성 — 아래 생성 후 재시도 */ }
+ins.run(dayIso(1), 100, 100, 50, 80, 10240);
+ins.run(dayIso(8), 200, 200, 25, 80, 20480);
 r = await call("POST", "/api/admin/weekly-doc", {});
-if (r.data.created) {
-  // 표본이 없던 첫 문서면 표본 넣고 강제 갱신으로 개선치를 만든다
-  try {
-    ins.run(dayIso(1), 100, 100, 50, 80, 10240);
-    ins.run(dayIso(8), 200, 200, 25, 80, 20480);
-  } catch {}
-  r = await call("POST", "/api/admin/weekly-doc", { force: true });
-}
 check("주간 문서 생성", r.status === 200 && !!r.data.id, JSON.stringify(r.data));
 const docId = r.data.id;
 r = await call("POST", "/api/admin/weekly-doc", {});
 check("주간 문서 멱등(같은 주 중복 생성 없음)",
   r.data.created === false && r.data.id === docId, JSON.stringify(r.data));
+r = await call("POST", "/api/admin/weekly-doc", { force: true });
+check("이번 주 문서 강제 갱신 제거(force 무시·멱등)",
+  r.data.created === false && r.data.id === docId, JSON.stringify(r.data));
+
+// ---- 수동 성능실측 스냅샷 생성 (전 버전 대비 개선치) ----
+const m1 = await call("POST", "/api/admin/weekly-doc", {
+  manual: true,
+  perf: { ttfb_ms: 200, api_ms: 150, font_bytes: 20480 },
+});
+check("수동 생성 1차(새 문서 생성·기존 주간 문서 미덮어쓰기)",
+  m1.status === 200 && m1.data.created === true && m1.data.manual === true
+  && m1.data.id !== docId && m1.data.title.includes("성능실측"),
+  JSON.stringify(m1.data));
+const m2 = await call("POST", "/api/admin/weekly-doc", {
+  manual: true,
+  perf: { ttfb_ms: 100, api_ms: 180, font_bytes: 10240 },
+});
+check("수동 생성 2차(직전 수동 문서 대비 개선치: TTFB +50%, API -20%, 폰트 +50%)",
+  m2.status === 200 && m2.data.created === true && m2.data.id !== m1.data.id
+  && m2.data.prev_doc_id === m1.data.id
+  && m2.data.perf_improvement.ttfb_ms === 50
+  && m2.data.perf_improvement.api_ms === -20
+  && m2.data.perf_improvement.font_bytes === 50,
+  JSON.stringify(m2.data));
+const m2Full = await call("GET", `/api/notes/${m2.data.id}`);
+check("수동 생성 본문에 기록 시각·비교 기준·개선치 표",
+  m2Full.data.body.includes("수동 기록 · 직전 버전 대비")
+  && m2Full.data.body.includes(m1.data.title)
+  && m2Full.data.body.includes("+50.0%")
+  && m2Full.data.body.includes("-20.0%"),
+  m2Full.data.body.slice(0, 400));
+
 r = await call("GET", "/api/notes?kind=admindoc");
 check("문서 목록 시스템 컬럼(성능 개선치·컨디션)",
   r.data.columns?.some((x) => x.id === "perf_api" && x.mode === "sort")
@@ -206,9 +233,13 @@ check("모바일 연월·목록추가·추가 1:1:1 같은 행",
   && uiJs.includes("note-col-add-skel")
   && notesJs.includes("compactMonth")
   && uiRules.includes("연월·목록추가·문서 추가 버튼을 1:1:1 같은 행"));
-check("관리 문서 탭 + 주간 자동 생성 연결",
+check("관리 문서 탭 + 수동 생성 버튼 교체(이번 주 문서 갱신 제거)",
   adminJs.includes('{ id: "docs", label: "문서" }')
   && adminJs.includes("/api/admin/weekly-doc")
+  && adminJs.includes('data-role="admin-doc-create">수동 생성</button>')
+  && !adminJs.includes("weekly-doc-refresh")
+  && !adminJs.includes("이번 주 문서 갱신")
+  && adminJs.includes("manual: true")
   && adminJs.includes('id="view-admindoc"')
   && uiJs.includes('{ id: "docs", label: "문서" }'));
 
