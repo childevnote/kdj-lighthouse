@@ -72,6 +72,94 @@ export function detailRow({ name, sub = "", amount = "", dataAttrs = "" }) {
 export const detailList = (rowsHtml, emptyText = "내역이 없습니다") =>
   `<div class="detail-list">${rowsHtml || emptyState(emptyText)}</div>`;
 
+// 목록 컬럼 필터·정렬 공통 (지출 목록 패턴 재사용 — 보유 종목·포트폴리오 처방전 등).
+// 필터는 선택 방식(전체+값별 건수, 여러 필터 AND, 활성 표시), 정렬은 컬럼 머리 클릭
+// 순환(기본 → 오름차순 ↑ → 내림차순 ↓ → 정렬 해제)이며 모바일은 표 머리가 숨겨지므로
+// 같은 필터·정렬을 목록 위 선택 컨트롤로 제공한다. 클라이언트에서만 거르고 정렬한다.
+export const columnFilterValue = (row, key) => row[key] || "__none__";
+
+// 정렬 순환 다음 상태: 다른 컬럼이면 오름차순부터, 같은 컬럼이면 오름→내림→해제.
+export function nextColumnSort(sort, key) {
+  if (!sort || sort.key !== key) return { key, dir: "asc" };
+  if (sort.dir === "asc") return { key, dir: "desc" };
+  return { key: null, dir: "asc" };
+}
+
+// 필터(AND) 후 정렬. sortValue가 null인 행(목표·수익률 없음 등)은 방향과 무관하게
+// 항상 뒤로 보내고, 동률은 tieBreak(기본 순서 유지용 비교 함수)로 고정한다.
+export function applyColumnFilterSort(rows, {
+  filterColumns = [], filters = {}, sort = { key: null, dir: "asc" },
+  sortValue, tieBreak = () => 0,
+} = {}) {
+  const list = rows.filter((row) => filterColumns.every(({ key }) =>
+    !filters[key] || columnFilterValue(row, key) === filters[key]));
+  if (!sort?.key) return list;
+  const dir = sort.dir === "asc" ? 1 : -1;
+  return list.slice().sort((a, b) => {
+    const av = sortValue(a, sort.key);
+    const bv = sortValue(b, sort.key);
+    if (av == null || bv == null) {
+      if (av == null && bv == null) return tieBreak(a, b);
+      return av == null ? 1 : -1;
+    }
+    const primary = (av < bv ? -1 : av > bv ? 1 : 0) * dir;
+    return primary || tieBreak(a, b);
+  });
+}
+
+// 필터 옵션: 전체 + 값별 건수. 값 순서는 rows에 처음 나온 순서, (없음)은 맨 뒤.
+// 현재 선택값이 rows에 없어도 옵션에 남겨 선택이 조용히 풀리지 않게 한다.
+export function columnFilterOptionsHtml({ key, label }, rows, active) {
+  const counts = new Map();
+  for (const row of rows) {
+    const v = columnFilterValue(row, key);
+    counts.set(v, (counts.get(v) || 0) + 1);
+  }
+  if (active && !counts.has(active)) counts.set(active, 0);
+  const vals = [...counts.keys()].sort((a, b) =>
+    (a === "__none__" ? 1 : 0) - (b === "__none__" ? 1 : 0));
+  const opt = (v, text) =>
+    `<option value="${esc(v)}" ${active === v ? "selected" : ""}>${esc(text)}</option>`;
+  return opt("", `${label} 전체`) + vals.map((v) => opt(v,
+    `${label}·${v === "__none__" ? "(없음)" : v} (${counts.get(v)})`)).join("");
+}
+
+// 정렬 컬럼 머리: 클릭 순환 버튼 + 활성 화살표·aria-sort (노트·지출 목록과 같은 모양)
+export function columnSortHeadHtml({ key, label }, sort, attr) {
+  const active = sort?.key === key;
+  const arrow = active ? (sort.dir === "asc" ? " ↑" : " ↓") : "";
+  const next = !active ? "오름차순" : sort.dir === "asc" ? "내림차순" : "정렬 해제";
+  return `<th class="exp-sort-th" ${active ? `aria-sort="${sort.dir === "asc" ? "ascending" : "descending"}"` : ""}>
+    <button type="button" class="note-sort-btn exp-sort-btn ${active ? "active" : ""}"
+      ${attr}="${esc(key)}" title="${esc(label)} 기준 ${next}">${esc(label)}${arrow}</button></th>`;
+}
+
+// 목록 위 컨트롤 행: 필터 선택은 전 너비, 정렬 선택은 모바일 전용(PC는 컬럼 머리 정렬).
+// filterAttr/sortSelectAttr는 화면별 data 속성 이름 (예: data-holding-filter).
+export function listControlsHtml({
+  filterColumns = [], sortColumns = [], filters = {}, sort = { key: null, dir: "asc" },
+  rows = [], filterAttr, sortSelectAttr, defaultSortLabel, ariaLabel,
+}) {
+  const sortValue = sort?.key ? `${sort.key}:${sort.dir}` : "";
+  return `<div class="list-controls" aria-label="${esc(ariaLabel)}">
+    ${filterColumns.map((col) => `<select class="${filters[col.key] ? "active" : ""}"
+      ${filterAttr}="${esc(col.key)}" aria-label="${esc(col.label)} 필터">${columnFilterOptionsHtml(col, rows, filters[col.key])}</select>`).join("")}
+    <span class="list-sort-select"><select class="${sortValue ? "active" : ""}" ${sortSelectAttr} aria-label="정렬">
+      <option value="" ${!sortValue ? "selected" : ""}>정렬·${esc(defaultSortLabel)}</option>
+      ${sortColumns.flatMap(({ key, label }) => ["asc", "desc"].map((dir) =>
+        `<option value="${esc(key)}:${dir}" ${sortValue === `${key}:${dir}` ? "selected" : ""}>정렬·${esc(label)} ${dir === "asc" ? "오름차순" : "내림차순"}</option>`)).join("")}
+    </select></span>
+  </div>`;
+}
+
+// 컨트롤 행 스켈레톤: 실제 배치(필터 2개 + 모바일 정렬 한 줄)와 같은 자리
+export const listControlsSkeletonHtml = () =>
+  `<div class="list-controls list-controls-skel" aria-hidden="true">
+    <div class="skel skel-input" style="width:150px"></div>
+    <div class="skel skel-input" style="width:150px"></div>
+    <div class="skel skel-input list-sort-select" style="width:auto"></div>
+  </div>`;
+
 // 카드 실적 MD 내보내기 버튼 (홈·지출 카드 우상단 공용)
 export const cardPerfExportButton = () =>
   `<button type="button" class="btn card-perf-export-btn" data-card-perf-export aria-label="카드 실적 내역을 MD 파일로 내보내기">MD 내보내기</button>`;

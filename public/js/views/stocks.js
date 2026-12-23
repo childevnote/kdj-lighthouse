@@ -8,7 +8,39 @@ import {
   card, statCard, sparkline, lineChart, mountLineCharts, donutChart,
   bindTips, tipAttr, fxCurrentBody, stockTabsHtml, bindStockTabs,
 } from "../ui.js";
-import { pageHead } from "../components.js";
+import {
+  pageHead, applyColumnFilterSort, nextColumnSort, columnSortHeadHtml,
+  listControlsHtml, listControlsSkeletonHtml,
+} from "../components.js";
+
+// 보유 종목 필터·정렬 (UI_RULES: 계좌·시장 선택 필터 AND, 수량·평가금·비중·목표·
+// 수익률 컬럼 머리 정렬 순환, 기본은 평가금 내림차순, 모바일은 선택 컨트롤)
+export const HOLDING_FILTER_COLUMNS = [
+  { key: "account", label: "계좌" },
+  { key: "market", label: "시장" },
+];
+export const HOLDING_SORT_COLUMNS = [
+  { key: "qty", label: "수량" },
+  { key: "eval_krw", label: "평가금" },
+  { key: "weight", label: "비중" },
+  { key: "target_weight", label: "목표" },
+  { key: "return_rate", label: "수익률" },
+];
+const holdingFilters = { account: "", market: "" };
+let holdingSort = { key: null, dir: "asc" };
+// 비중은 전체 평가금 기준이라 평가금과 순서가 같지만 값 자체로 정렬한다.
+// 목표·수익률이 없는 종목은 null이라 방향과 무관하게 뒤로 간다.
+export const holdingSortValue = (h, key, total) => key === "weight"
+  ? (total ? (h.eval_krw || 0) / total : null)
+  : h[key] == null ? null : Number(h[key]);
+const holdingTieBreak = (a, b) =>
+  (b.eval_krw || 0) - (a.eval_krw || 0) || String(a.name).localeCompare(String(b.name), "ko");
+export const filterSortHoldings = (held, total, filters = holdingFilters, sort = holdingSort) =>
+  applyColumnFilterSort(held, {
+    filterColumns: HOLDING_FILTER_COLUMNS, filters, sort,
+    sortValue: (h, key) => holdingSortValue(h, key, total),
+    tieBreak: holdingTieBreak,
+  });
 
 // 환율 카드: 현재 USD/KRW(기본) ↔ 평균 환전환율 토글.
 // 토글 상태는 서버 settings(fx_card_mode)에 저장돼 기기 간 유지 + 변경 기록에 남는다.
@@ -119,8 +151,9 @@ export async function renderStocks() {
     </div>
     <h2 class="section-title">보유 종목</h2>
     <div id="stock-holdings">
+      ${listControlsSkeletonHtml()}
       <div class="table-wrap resp-table"><table>
-        <thead><tr><th>종목</th><th>수량</th><th>평균매수가</th><th>현재가</th><th>평가금</th><th>비중</th><th>목표</th><th>수익률</th></tr></thead>
+        <thead><tr><th>종목</th>${columnSortHeadHtml(HOLDING_SORT_COLUMNS[0], holdingSort, "data-holding-sort")}<th>평균매수가</th><th>현재가</th>${HOLDING_SORT_COLUMNS.slice(1).map((col) => columnSortHeadHtml(col, holdingSort, "data-holding-sort")).join("")}</tr></thead>
         <tbody>${Array.from({ length: 6 }, () =>
           '<tr><td colspan="8"><div class="skel skel-line" style="width:100%;height:18px"></div></td></tr>').join("")}</tbody>
       </table></div>
@@ -227,11 +260,22 @@ export async function renderStocks() {
       </div>`;
     }).join("") + `<p class="muted" style="margin:10px 0 0">막대 = 현재비중 (전체 평가금 기준), <span style="color:var(--up)">│</span> = 목표비중</p>`;
     const table = slot("#stock-holdings");
-    if (table) table.innerHTML = `
-      ${listCountHtml(held.length, { unit: "종목" })}
+    // 필터·정렬은 보유 종목 표에만 적용한다 (도넛·현재비중 막대는 전체 기준 유지).
+    const paintHoldings = () => {
+      if (!table || !alive()) return;
+      const list = filterSortHoldings(held, total);
+      const hasFilter = HOLDING_FILTER_COLUMNS.some(({ key }) => holdingFilters[key]);
+      table.innerHTML = `
+      ${listCountHtml(list.length, { label: hasFilter ? "필터 결과" : "", unit: "종목" })}
+      ${listControlsHtml({
+        filterColumns: HOLDING_FILTER_COLUMNS, sortColumns: HOLDING_SORT_COLUMNS,
+        filters: holdingFilters, sort: holdingSort, rows: held,
+        filterAttr: "data-holding-filter", sortSelectAttr: "data-holding-sort-select",
+        defaultSortLabel: "기본 평가금순", ariaLabel: "보유 종목 필터와 정렬",
+      })}
       <div class="table-wrap resp-table"><table>
-        <thead><tr><th>종목</th><th>수량</th><th>평균매수가</th><th>현재가</th><th>평가금</th><th>비중</th><th>목표</th><th>수익률</th></tr></thead>
-        <tbody>${held.map((h) => `<tr>
+        <thead><tr><th>종목</th>${columnSortHeadHtml(HOLDING_SORT_COLUMNS[0], holdingSort, "data-holding-sort")}<th>평균매수가</th><th>현재가</th>${HOLDING_SORT_COLUMNS.slice(1).map((col) => columnSortHeadHtml(col, holdingSort, "data-holding-sort")).join("")}</tr></thead>
+        <tbody>${list.map((h) => `<tr>
           <td><b style="font-weight:500">${esc(h.name)}</b><div class="cell-sub">${esc(h.account || "")} · ${esc(h.market || "")}</div></td>
           <td data-label="수량">${num(h.qty, 4)}</td>
           <td data-label="평균매수가">${num(h.avg_price)} <span class="cell-sub">${esc(h.currency || "")}</span></td>
@@ -240,8 +284,26 @@ export async function renderStocks() {
           <td data-label="비중">${total ? pct((h.eval_krw || 0) / total, 1) : "-"}</td>
           <td data-label="목표">${h.target_weight != null ? pct(h.target_weight, 0) : "-"}</td>
           <td data-label="수익률" class="${cls(h.return_rate)}">${pct(h.return_rate)}</td>
-        </tr>`).join("")}</tbody>
+        </tr>`).join("")
+        || `<tr><td colspan="8" class="empty">${hasFilter ? "조건에 맞는 종목이 없습니다" : "보유 종목이 없습니다"}</td></tr>`}</tbody>
       </table></div>`;
+      $$("[data-holding-filter]", table).forEach((sel) =>
+        sel.addEventListener("change", () => {
+          holdingFilters[sel.dataset.holdingFilter] = sel.value;
+          paintHoldings();
+        }));
+      $$("[data-holding-sort]", table).forEach((btn) =>
+        btn.addEventListener("click", () => {
+          holdingSort = nextColumnSort(holdingSort, btn.dataset.holdingSort);
+          paintHoldings();
+        }));
+      $("[data-holding-sort-select]", table)?.addEventListener("change", (e) => {
+        const [key, dir] = e.target.value.split(":");
+        holdingSort = key ? { key, dir } : { key: null, dir: "asc" };
+        paintHoldings();
+      });
+    };
+    paintHoldings();
     if (alive()) bindTips(el);
   }).catch(() => { fail("#stock-donuts"); fail("#stock-weights"); fail("#stock-holdings"); });
 

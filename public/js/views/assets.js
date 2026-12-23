@@ -9,9 +9,21 @@ import {
 import {
   card, statCard, lineChart, mountLineCharts, donutChart, bindTips, openGenericModal, showAlert, viewShellHtml,
 } from "../ui.js";
-import { pageHead } from "../components.js";
+import {
+  pageHead, nextColumnSort, columnSortHeadHtml, listControlsHtml,
+} from "../components.js";
+import {
+  HOLDING_FILTER_COLUMNS, HOLDING_SORT_COLUMNS, filterSortHoldings,
+} from "./stocks.js";
 
 const KINDS = ["적금", "청약", "예금", "현금", "기타"];
+
+// 포트폴리오 처방전 필터·정렬: 보유 종목과 같은 데이터·규칙 (계좌·시장 필터 AND,
+// 표시 컬럼인 평가금·비중·수익률 정렬 순환, 기본은 평가금 내림차순, 모바일 선택 컨트롤)
+const RX_SORT_COLUMNS = HOLDING_SORT_COLUMNS.filter(({ key }) =>
+  ["eval_krw", "weight", "return_rate"].includes(key));
+const rxFilters = { account: "", market: "" };
+let rxSort = { key: null, dir: "asc" };
 
 // ---------- 시뮬레이션 (순수 함수 — 테스트에서 직접 검증) ----------
 // 입력은 전부 실데이터: 계좌 예상 잔액·월납입, 현금성 자산 평가액, 주식(현금성 자산 제외) 평가액.
@@ -195,7 +207,10 @@ export async function renderAssets() {
         <td data-label="만기">-</td></tr>`;
 
     const prescriptions = s.asset_prescriptions || {};
-    const rxRows = data.holdings.map((h) => {
+    const rxList = filterSortHoldings(
+      data.holdings, data.stock.total_eval_krw, rxFilters, rxSort);
+    const rxHasFilter = HOLDING_FILTER_COLUMNS.some(({ key }) => rxFilters[key]);
+    const rxRows = rxList.map((h) => {
       const key = prescriptions[h.ticker] ? h.ticker : h.name;
       const rx = prescriptions[key] || {};
       const weight = data.stock.total_eval_krw
@@ -331,10 +346,16 @@ export async function renderAssets() {
     </div>
 
     <h2 class="section-title">포트폴리오 처방전</h2>
-    ${listCountHtml(data.holdings.length, { unit: "종목" })}
+    ${listCountHtml(rxList.length, { label: rxHasFilter ? "필터 결과" : "", unit: "종목" })}
+    ${listControlsHtml({
+      filterColumns: HOLDING_FILTER_COLUMNS, sortColumns: RX_SORT_COLUMNS,
+      filters: rxFilters, sort: rxSort, rows: data.holdings,
+      filterAttr: "data-rx-filter", sortSelectAttr: "data-rx-sort-select",
+      defaultSortLabel: "기본 평가금순", ariaLabel: "포트폴리오 처방전 필터와 정렬",
+    })}
     <div class="table-wrap resp-table"><table>
-      <thead><tr><th>종목</th><th>평가금</th><th>비중</th><th>수익률</th><th>처방 (눌러서 수정)</th></tr></thead>
-      <tbody>${rxRows}</tbody></table></div>
+      <thead><tr><th>종목</th>${RX_SORT_COLUMNS.map((col) => columnSortHeadHtml(col, rxSort, "data-rx-sort")).join("")}<th>처방 (눌러서 수정)</th></tr></thead>
+      <tbody>${rxRows || `<tr><td colspan="5" class="empty">${rxHasFilter ? "조건에 맞는 종목이 없습니다" : "보유 종목이 없습니다"}</td></tr>`}</tbody></table></div>
 
     <div class="stack">
       ${card("리스크 · 체크리스트", `${checklist.filter((c) => c.done).length}/${checklist.length} 완료`, checkHtml)}
@@ -378,6 +399,21 @@ export async function renderAssets() {
     $("[data-stock-link]", el)?.addEventListener("click", () => goToTabView("stocks"));
     $$("[data-rx-key]", el).forEach((tr) => {
       tr.addEventListener("click", () => openPrescriptionEditor(tr.dataset.rxKey));
+    });
+    $$("[data-rx-filter]", el).forEach((sel) =>
+      sel.addEventListener("change", () => {
+        rxFilters[sel.dataset.rxFilter] = sel.value;
+        paint();
+      }));
+    $$("[data-rx-sort]", el).forEach((btn) =>
+      btn.addEventListener("click", () => {
+        rxSort = nextColumnSort(rxSort, btn.dataset.rxSort);
+        paint();
+      }));
+    $("[data-rx-sort-select]", el)?.addEventListener("change", (e) => {
+      const [key, dir] = e.target.value.split(":");
+      rxSort = key ? { key, dir } : { key: null, dir: "asc" };
+      paint();
     });
     $$("[data-check-idx]", el).forEach((box) => {
       box.addEventListener("change", () => {

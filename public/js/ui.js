@@ -558,6 +558,14 @@ const skelRowsCard = (n, head = true) =>
   skeletonCard(`${head ? skelHead() : ""}${Array.from({ length: n }, () => '<div class="skel skel-row"></div>').join("")}`);
 const skelTableCard = (n = 8) =>
   skeletonCard(`${skelLine("100%", 16, "margin-bottom:14px")}${Array.from({ length: n }, () => '<div class="skel skel-trow"></div>').join("")}`);
+// 목록 컨트롤 행 스켈레톤 (components.listControlsSkeletonHtml과 같은 배치:
+// 필터 2개 + 모바일 정렬 한 줄 — 순환 참조라 마크업만 맞춘다)
+const skelListControls = () =>
+  `<div class="list-controls list-controls-skel" aria-hidden="true">
+    <div class="skel skel-input" style="width:150px"></div>
+    <div class="skel skel-input" style="width:150px"></div>
+    <div class="skel skel-input list-sort-select" style="width:auto"></div>
+  </div>`;
 const skelSeg = (w = 190) => `<div class="skel skel-seg" style="width:${w}px"></div>`;
 const skelPageHead = (right = "") =>
   `<div class="page-head" aria-hidden="true"><div class="page-head-main">
@@ -627,7 +635,7 @@ export function skeletonHtml(view, opts = {}) {
         <div class="grid grid-2 stack">${skelChartCard()}${skelChartCard()}</div>
         <div class="grid grid-3 stack">${skelDonutCard()}${skelDonutCard()}${skelDonutCard()}</div>
         ${skelSection()}${skelRowsCard(8, false)}
-        ${skelSection()}${skelTableCard(8)}`;
+        ${skelSection()}${skelListControls()}${skelTableCard(8)}`;
     case "workout": {
       // 탭별 배치: 홈=볼륨·3대예측·연속주+순서 3열·요일·요약·피로도, 운동=오늘 종목 카드, 종목/기록=목록 카드, 설정=신체지표+루틴목록|보기폼
       const rawWtab = opts.workoutTab || (() => {
@@ -727,7 +735,7 @@ export function skeletonHtml(view, opts = {}) {
           <div>${skelSection(true)}${skelTableCard(7)}</div>
           <div>${skelSection(true)}${skelFilters(`<div class="skel skel-input" style="width:70px"></div><span style="flex:1"></span>${skelBtn(110)}${skelBtn(100)}`)}${skelTableCard(6)}</div>
         </div>
-        ${skelSection()}${skelTableCard(8)}
+        ${skelSection()}${skelListControls()}${skelTableCard(8)}
         <div class="stack">${skelRowsCard(5)}</div>`;
     case "expenses":
       // pageHead → 필터(월·추가) → 남은 돈 카드 → grid-4 → grid-2 도넛 → grid-2 차트 → 검색 → 내역 표

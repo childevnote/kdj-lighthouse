@@ -578,6 +578,18 @@ tr.clickable { cursor: pointer; }
 .exp-sort-btn { font-size: 12px; }
 .exp-sort-btn.active { text-decoration: underline; text-underline-offset: 3px; }
 .exp-list-controls, .exp-list-controls-skel { display: none; }
+/* 목록 컨트롤 행(보유 종목·포트폴리오 처방전): 필터 선택은 전 너비,
+   정렬 선택은 모바일 전용(PC는 컬럼 머리 정렬 순환). 활성 필터·정렬 표시. */
+.list-controls {
+  display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center;
+  margin-bottom: var(--sp-3); min-width: 0;
+}
+.list-controls .list-sort-select { display: none; }
+.list-controls .csel:has(> select.active) .csel-btn {
+  color: var(--foreground); border-color: var(--foreground);
+  background: var(--accent); font-weight: 700;
+}
+.list-controls-skel .skel-input { height: 38px; }
 /* 지출 검색 조건: 검색어 + 결제일 선택 + 날짜 해제 */
 .exp-date-filter { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .exp-date-filter > span { font-size: 13.5px; font-weight: 650; color: var(--muted-foreground); white-space: nowrap; }
@@ -1391,6 +1403,14 @@ h5.md-h, h6.md-h { font-size: 15px; }
   .exp-list-controls .csel { width: 100%; min-width: 0; }
   .exp-list-controls .csel-btn { height: 42px; min-height: 42px; font-size: 16px; }
   .exp-list-controls-skel .skel-input { width: auto !important; height: 42px; }
+  /* 보유 종목·처방전 컨트롤: 필터 2열 + 정렬 한 줄 전체 */
+  .list-controls {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .list-controls .csel { width: 100%; min-width: 0; }
+  .list-controls .csel-btn { height: 42px; min-height: 42px; font-size: 16px; }
+  .list-controls .list-sort-select { display: block; grid-column: 1 / -1; min-width: 0; }
+  .list-controls-skel .skel-input { width: auto !important; height: 42px; }
   .cal-cell { min-height: 74px; padding: 4px 4px; }
   .cal-dow { padding: 6px 4px; font-size: 11.5px; }
   .cal-day { width: 22px; height: 22px; font-size: 12.5px; }
