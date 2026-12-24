@@ -1,4 +1,4 @@
-// DB 용량 관리 검증: history 1년 보관 정리 · 파일 큰 순/고아/삭제 · 용량 게이지
+// DB 용량 관리 검증: history 90일 보관 정리 · 파일 큰 순/고아/삭제 · 용량 게이지
 // 실행: node tests/storage.test.mjs
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -39,7 +39,7 @@ const histCount = (where = "", ...binds) =>
 let r = await call("GET", "/api/admin/history");
 check("history 조회로 테이블 생성", r.status === 200);
 
-// --- 기회적 정리: 1년 지난 기록은 다음 쓰기 시점에 자동 삭제 ---
+// --- 기회적 정리: 90일 지난 기록은 다음 쓰기 시점에 자동 삭제 ---
 insertHistory(daysAgoIso(400), "오래된 기록");
 insertHistory(daysAgoIso(10), "최근 기록");
 check("정리 전 2건", histCount() === 2);
@@ -47,7 +47,7 @@ r = await call("POST", "/api/notes", {
   kind: "worklog", title: "정리 트리거", date: "2026-12-19", body: "본문",
 });
 check("노트 생성(쓰기)", r.status === 200);
-check("1년 지난 기록 자동 정리", histCount("WHERE title = '오래된 기록'") === 0);
+check("90일 지난 기록 자동 정리", histCount("WHERE title = '오래된 기록'") === 0);
 check("최근 기록 유지", histCount("WHERE title = '최근 기록'") === 1);
 
 // --- 파일 시드: 참조 있는 파일 / 고아 파일 / 큰 파일 ---
@@ -79,7 +79,7 @@ check("사용량·사용률 계산", s.used_bytes > 0 && s.used_pct > 0 && s.use
 check("50% 미만 경고 없음", s.warn === false && s.warn_pct === 50);
 check("테이블별 용량 목록", Array.isArray(s.tables) && s.tables.length > 0 &&
   s.tables.some((t) => t.name === "files"));
-check("history 보관 정보", s.history.retention_days === 365 && s.history.total >= 2);
+check("history 보관 정보", s.history.retention_days === 90 && s.history.total >= 2);
 check("파일 전체/고아 집계", s.files.total === 3 && s.files.orphan_count === 2,
   `total=${s.files.total} orphan=${s.files.orphan_count}`);
 check("파일 큰 순 정렬", s.files.largest[0].id === bigId &&
@@ -92,14 +92,14 @@ check("고아 파일 표시", orphanFile && orphanFile.orphan === true && orphan
 
 // --- 수동 정리: 오래된 기록을 다시 심고 버튼 경로로 삭제 ---
 insertHistory(daysAgoIso(500), "수동 정리 대상 1");
-insertHistory(daysAgoIso(366), "수동 정리 대상 2");
+insertHistory(daysAgoIso(91), "수동 정리 대상 2");
 r = await call("GET", "/api/admin/storage");
 check("정리 대상 2건 표시", r.data.history.prunable === 2 &&
   r.data.history.prunable_bytes > 0, `prunable=${r.data.history.prunable}`);
 r = await call("POST", "/api/admin/history/prune", {});
 check("수동 정리 실행", r.status === 200 && r.data.deleted === 2,
   JSON.stringify(r.data));
-check("오래된 기록 삭제됨", histCount("WHERE created_at < ?", daysAgoIso(365)) === 0);
+check("오래된 기록 삭제됨", histCount("WHERE created_at < ?", daysAgoIso(90)) === 0);
 check("최근 기록 유지(수동)", histCount("WHERE title = '최근 기록'") === 1);
 const pruneRow = sqlite.prepare(
   "SELECT * FROM history WHERE entity = 'history' ORDER BY id DESC").get();

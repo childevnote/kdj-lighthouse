@@ -1186,10 +1186,10 @@ async function recordHistory(db, entry) {
   await maybePruneHistory(db);
 }
 
-// 변경 기록 보관 정책: 최근 1년만 유지 (복원은 최근 1년 기록만 가능).
+// 변경 기록 보관 정책: 최근 90일만 유지 (복원은 최근 90일 기록만 가능).
 // 쓰기 시점에 기회적으로 소량 정리한다 (isolate당 6시간에 1회, 1회 최대 500건).
 // 수동 전체 정리는 관리 페이지 버튼(POST /api/admin/history/prune).
-const HISTORY_RETENTION_DAYS = 365;
+const HISTORY_RETENTION_DAYS = 90;
 const historyCutoffIso = () =>
   new Date(Date.now() - HISTORY_RETENTION_DAYS * 86400000).toISOString();
 const lastHistoryPruneByUser = new Map();
@@ -1528,7 +1528,7 @@ async function handleAdminHistory(request, env, db, url, segs) {
     });
   }
 
-  // 오래된 변경 기록 수동 정리 (1년 지난 기록 전체 삭제, 세션 전용은 위에서 검사)
+  // 오래된 변경 기록 수동 정리 (90일 지난 기록 전체 삭제, 세션 전용은 위에서 검사)
   if (segs.length === 3 && segs[2] === "prune" && request.method === "POST") {
     const cutoff = historyCutoffIso();
     const stat = await db.prepare(
@@ -7831,7 +7831,7 @@ async function handleLogoutAll(env, db) {
 
 // ---- DB 용량 관리 (세션 전용) ----
 // 실측: D1 쿼리 결과 meta.size_after (DB 전체 크기). 없으면 테이블별 바이트 합산 추정.
-// 데이터 자동 삭제는 하지 않는다. history 1년 보관 정리와 파일 개별 삭제만 제공.
+// 데이터 자동 삭제는 하지 않는다. history 90일 보관 정리와 파일 개별 삭제만 제공.
 
 const D1_STORAGE_LIMIT_BYTES = 500 * 1024 ** 2; // 무료 플랜 DB당 한도
 const STORAGE_WARN_PCT = 50;

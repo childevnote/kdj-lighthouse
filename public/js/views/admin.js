@@ -508,7 +508,7 @@ function histTime(v) {
 function historyCardHtml() {
   return card(
     "변경 기록 · 시점 복원",
-    "수정·저장·삭제·배치 등 모든 변경이 기록됩니다. 단건 되돌리기와 그 시점 전으로 돌아가기를 지원합니다 (복원 자체도 기록됨). 복원은 최근 1년 기록만 유지되며, 1년 지난 기록은 자동 정리됩니다",
+    "수정·저장·삭제·배치 등 모든 변경이 기록됩니다. 단건 되돌리기와 그 시점 전으로 돌아가기를 지원합니다 (복원 자체도 기록됨). 복원은 최근 90일 기록만 유지되며, 90일 지난 기록은 자동 정리됩니다",
     `<div class="filters hist-filters">
       <select id="hist-menu"><option value="">전체 메뉴</option></select>
       <select id="hist-actor">
@@ -984,7 +984,7 @@ const FILES_SHOWN = 2; // 파일 큰 순 목록은 기본 2개만, 펼치기로 
 function storageCardHtml() {
   return card(
     "DB 용량 관리",
-    "데이터 자동 삭제는 하지 않습니다. 변경 기록 1년 보관 정리와 큰 파일 개별 삭제만 제공합니다",
+    "데이터 자동 삭제는 하지 않습니다. 변경 기록 90일 보관 정리와 큰 파일 개별 삭제만 제공합니다",
     `<div id="storage-body">${skeletonRows(4)}</div>`
   );
 }
@@ -1019,14 +1019,14 @@ function renderStorage() {
     </div>
     <p class="muted" style="margin-top:8px">테이블별 용량 ${s.tables_source === "dbstat" ? "페이지 실측" : "텍스트 바이트 합산 추정"} · 상위 ${topTables.length}개</p>
 
-    <h4 class="storage-subhead">변경 기록 보관 (최근 ${h.retention_days ?? 365}일)</h4>
+    <h4 class="storage-subhead">변경 기록 보관 (최근 ${h.retention_days ?? 90}일)</h4>
     <p class="muted">전체 ${num(h.total, 0)}건 · 추정 ${fmtBytes(h.total_bytes)}${h.oldest ? " · 가장 오래된 기록 " + histTime(h.oldest) : ""}
-      · 복원은 최근 1년 기록만 가능합니다. 1년 지난 기록은 쓰기 시점에 자동 정리됩니다.</p>
+      · 복원은 최근 90일 기록만 가능합니다. 90일 지난 기록은 쓰기 시점에 자동 정리됩니다.</p>
     <div class="filters" style="gap:10px;align-items:center;margin-top:8px">
       <button class="btn" id="hist-prune" type="button" ${h.prunable > 0 ? "" : "disabled"}>오래된 변경 기록 정리</button>
       <span class="muted">${h.prunable > 0
         ? `정리 대상 ${num(h.prunable, 0)}건 (${pruneRange}) · 추정 ${fmtBytes(h.prunable_bytes)} 확보`
-        : "정리 대상 없음 (1년 지난 기록이 없습니다)"}</span>
+        : "정리 대상 없음 (90일 지난 기록이 없습니다)"}</span>
     </div>
 
     <h4 class="storage-subhead">파일 큰 순 (DB 점유 기준 상위 ${(f.largest || []).length}개)</h4>
@@ -1086,7 +1086,7 @@ function confirmPruneHistory() {
       <p><b>${num(h.prunable, 0)}건</b>의 변경 기록을 삭제합니다
         (${histTime(h.prunable_oldest)} ~ ${histTime(h.prunable_newest)},
         추정 ${fmtBytes(h.prunable_bytes)} 확보).</p>
-      <p class="muted">최근 ${h.retention_days ?? 365}일 기록은 그대로 유지됩니다.
+      <p class="muted">최근 ${h.retention_days ?? 90}일 기록은 그대로 유지됩니다.
         삭제된 기록으로는 복원할 수 없으며, 이 정리 자체도 기록에 남습니다.</p>`,
     onSave: async () => {
       const r = await apiWrite("/api/admin/history/prune", "POST", {});
