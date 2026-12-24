@@ -202,7 +202,7 @@ function columnCellHtml(col, n, readOnly = false) {
       const cls = numV > 0 ? "note-pct-pos" : numV < 0 ? "note-pct-neg" : "";
       return `<div class="note-col-custom ${cls}">${numV > 0 ? "+" : ""}${numV.toFixed(1)}%</div>`;
     }
-    const tag = v === "정상" ? "tag-green" : v === "주의" ? "tag-orange" : v === "이상" ? "tag-red" : "tag-gray";
+    const tag = v === "정상" ? "tag-green" : v === "관찰" ? "tag-blue" : v === "주의" ? "tag-orange" : v === "이상" ? "tag-red" : "tag-gray";
     return `<div class="note-col-custom"><span class="badge ${tag}">${esc(v)}</span></div>`;
   }
   if (col.mode === "filter") {

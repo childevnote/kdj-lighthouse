@@ -242,6 +242,51 @@ check("관리 문서 탭 + 수동 생성 버튼 교체(이번 주 문서 갱신 
   && adminJs.includes("manual: true")
   && adminJs.includes('id="view-admindoc"')
   && uiJs.includes('{ id: "docs", label: "문서" }'));
+check("컨디션 4단계 배지 색상(관찰=tag-blue)",
+  notesJs.includes('v === "관찰" ? "tag-blue"'));
+
+// ---- 4단계 컨디션 세부 판정 검증 ----
+// 1) 스킬 지연만 있을 때는 주의가 아니라 '관찰' 상한
+check("스킬 지연만 있으면 컨디션 '관찰'(주의 아님) + 5영역 표",
+  m2.data.condition === "관찰"
+  && Array.isArray(m2.data.condition_areas) && m2.data.condition_areas.length === 5
+  && m2.data.condition_areas.some((a) => a.name === "배치 신선도" && a.status === "관찰")
+  && m2Full.data.body.includes("| 영역 | 상태 | 요약 |")
+  && m2Full.data.body.includes("판정 근거:"),
+  JSON.stringify({ cond: m2.data.condition, areas: m2.data.condition_areas }));
+
+// 2) client-error + 4xx + 외부 news 502 추가 → 여전히 '관찰' (주의 아님)
+const insErr = sqlite.prepare(
+  `INSERT INTO api_errors (root, method, status, message, created_at) VALUES (?, ?, ?, ?, datetime('now'))`);
+insErr.run("client-error", "POST", null, "ResizeObserver test");
+insErr.run("shortcut", "POST", 422, "문자 파싱 실패");
+insErr.run("news", "GET", 502, "rss 429");
+const mObs = await call("POST", "/api/admin/weekly-doc", { manual: true });
+check("클라/4xx 제외 + 외부 news 502는 '관찰' 유지",
+  mObs.status === 200 && mObs.data.condition === "관찰"
+  && mObs.data.condition_areas.find((a) => a.name === "오류율")?.status === "관찰"
+  && mObs.data.condition_areas.find((a) => a.name === "오류율")?.detail.includes("내부 5xx 0건")
+  && mObs.data.condition_areas.find((a) => a.name === "오류율")?.detail.includes("외부 1건")
+  && /클라\/4xx \d+건\(제외\)/.test(mObs.data.condition_areas.find((a) => a.name === "오류율")?.detail || ""),
+  JSON.stringify({ cond: mObs.data.condition, areas: mObs.data.condition_areas }));
+
+// 3) 내부 5xx 3건 → '주의' (외부 RSS 관찰 항목은 주의 근거에서 제외)
+for (let i = 0; i < 3; i++) insErr.run("events", "GET", 500, "internal err " + i);
+const mWarn = await call("POST", "/api/admin/weekly-doc", { manual: true });
+check("내부 5xx 3건 → '주의' 상승(근거 정밀 분리)",
+  mWarn.status === 200 && mWarn.data.condition === "주의"
+  && mWarn.data.condition_reasons.some((x) => x.includes("내부 5xx 3건"))
+  && !mWarn.data.condition_reasons.some((x) => x.includes("외부")),
+  JSON.stringify({ cond: mWarn.data.condition, reasons: mWarn.data.condition_reasons }));
+
+// 4) 내부 5xx 10건 이상 → '이상'
+for (let i = 0; i < 7; i++) insErr.run("expenses", "GET", 500, "internal err burst " + i);
+const mCrit = await call("POST", "/api/admin/weekly-doc", { manual: true });
+check("내부 5xx 10건 → '이상' 상승(근거 정밀 분리)",
+  mCrit.status === 200 && mCrit.data.condition === "이상"
+  && mCrit.data.condition_reasons.some((x) => x.includes("내부 5xx 10건"))
+  && !mCrit.data.condition_reasons.some((x) => x.includes("외부")),
+  JSON.stringify({ cond: mCrit.data.condition, reasons: mCrit.data.condition_reasons }));
 
 // md 스킬: API 토큰으로 주간 문서 생성 가능, 다른 admin은 여전히 차단
 const tokenCall = async (method, path, body) => {

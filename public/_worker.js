@@ -8648,13 +8648,13 @@ async function fetchTableCounts(db) {
 // 자동 스킬 크론 일정 (KST)과 사이트에 남는 실행 근거.
 // 근거가 없는 조회 전용 스킬(wb)은 확인 불가로 표시한다 (지어내지 않음).
 const SKILL_SCHEDULES = [
-  { id: "dq", name: "dq 매일묵상", label: "매일 05:00", days: [0,1,2,3,4,5,6], hour: 5, min: 0, evidence: "qt_date" },
-  { id: "gm", name: "gm 아침브리핑", label: "매일 08:30", days: [0,1,2,3,4,5,6], hour: 8, min: 30, evidence: "briefing_date" },
-  { id: "ts", name: "ts 주식리포트", label: "평일 16:00", days: [1,2,3,4,5], hour: 16, min: 0, evidence: "report_date" },
-  { id: "mo", name: "mo 메일정리", label: "화·목·토·일 19:00", days: [0,2,4,6], hour: 19, min: 0, evidence: "mail_date" },
-  { id: "wb", name: "wb 주간예산", label: "월 08:16", days: [1], hour: 8, min: 16, evidence: null },
-  { id: "cs", name: "cs 일정동기화", label: "월·목 14:00 + 즉시 훅", days: [1,4], hour: 14, min: 0, evidence: "cs_date" },
-  { id: "md", name: "md 관리문서", label: "월 08:24", days: [1], hour: 8, min: 24, evidence: "admindoc_date" },
+  { id: "dq", name: "dq 매일묵상", label: "매일 05:00", days: [0,1,2,3,4,5,6], hour: 5, min: 0, evidence: "qt_date", tier: "core", graceMin: 120 },
+  { id: "gm", name: "gm 아침브리핑", label: "매일 08:30", days: [0,1,2,3,4,5,6], hour: 8, min: 30, evidence: "briefing_date", tier: "core", graceMin: 120 },
+  { id: "ts", name: "ts 주식리포트", label: "평일 16:00", days: [1,2,3,4,5], hour: 16, min: 0, evidence: "report_date", tier: "core", graceMin: 120 },
+  { id: "mo", name: "mo 메일정리", label: "화·목·토·일 19:00", days: [0,2,4,6], hour: 19, min: 0, evidence: "mail_date", tier: "aux", graceMin: 240 },
+  { id: "wb", name: "wb 주간예산", label: "월 08:16", days: [1], hour: 8, min: 16, evidence: null, tier: "aux", graceMin: 240 },
+  { id: "cs", name: "cs 일정동기화", label: "월·목 14:00 + 즉시 훅", days: [1,4], hour: 14, min: 0, evidence: "cs_date", tier: "aux", graceMin: 240 },
+  { id: "md", name: "md 관리문서", label: "월 08:24", days: [1], hour: 8, min: 24, evidence: "admindoc_date", tier: "aux", graceMin: 240 },
 ];
 function lastExpectedRun(skill, k) {
   for (let back = 0; back < 14; back++) {
@@ -8670,15 +8670,22 @@ function skillStatuses(evidence, k) {
     const expectedDate = expected ? expected.toISOString().slice(0, 10) : null;
     const ev = skill.evidence ? (evidence?.[skill.evidence] || null) : null;
     const evDate = ev ? String(ev).slice(0, 10) : null;
+    const elapsedMin = expected ? Math.max(0, (k.getTime() - expected.getTime()) / 60000) : 0;
     let status = "unknown";
+    let delayHours = null;
     if (skill.evidence) {
       if (evDate && expectedDate && evDate >= expectedDate) status = "ok";
-      else if (expected && k.getTime() - expected.getTime() < 90 * 60000) status = "due";
-      else status = "late";
+      else if (expected && elapsedMin < (skill.graceMin ?? 120)) status = "due";
+      else {
+        status = "late";
+        delayHours = expected ? Math.round((elapsedMin / 60) * 10) / 10 : null;
+      }
     }
-    return { id: skill.id, name: skill.name, schedule: skill.label,
+    return {
+      id: skill.id, name: skill.name, schedule: skill.label, tier: skill.tier,
       expected_at: expectedDate ? `${expectedDate} ${String(skill.hour).padStart(2,"0")}:${String(skill.min).padStart(2,"0")}` : null,
-      evidence_at: evDate, status };
+      evidence_at: evDate, delay_hours: delayHours, status,
+    };
   });
 }
 
@@ -8708,6 +8715,152 @@ const pickPerfNum = (v) => {
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 && n <= 1e9 ? Math.round(n) : null;
 };
+// 4단계(정상·관찰·주의·이상) 현업 SRE 5영역 컨디션 판정.
+// 스킬 지연은 사용자 기준에 따라 최대 '관찰'까지만 올린다.
+const CONDITION_LEVELS = ["정상", "관찰", "주의", "이상"];
+function evaluateAdminCondition(stats, { apiMedian7d = null } = {}) {
+  const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
+  const lim = q.limits || {};
+  const errB = hx.errors_24h_breakdown || {};
+  const skills = stats.skills || [];
+  const pctOf = (used, limit) => (used != null && limit > 0) ? (used / limit) * 100 : null;
+  const maxPctLabel = (p) => p == null ? "-" : `${p.toFixed(1)}%`;
+
+  const areas = [];
+  const allReasons = [];
+  const record = (name, level, detail, reasons = []) => {
+    areas.push({ name, status: CONDITION_LEVELS[level], level, detail });
+    for (const r of reasons) {
+      if (typeof r === "string") allReasons.push({ level, text: r });
+      else allReasons.push(r);
+    }
+  };
+
+  // ① 가용성
+  if (!h.db_ok) {
+    record("가용성", 3, "D1 연결 실패", [{ level: 3, text: "D1 연결 실패" }]);
+  } else {
+    record("가용성", 0, `D1 연결 정상 (${h.db_ms ?? "-"}ms)`);
+  }
+
+  // ② 오류율 (내부 5xx vs 외부 의존성 vs 클라이언트·4xx 제외)
+  const internal5xx = errB.internal_5xx ?? 0;
+  const externalErr = errB.external ?? 0;
+  const clientIgnored = errB.client_ignored ?? 0;
+  const req24Total = errB.req_24h_total ?? 0;
+  const req24_5xx = errB.req_24h_5xx ?? 0;
+  const errRatePct = req24Total >= 20 ? (req24_5xx / req24Total) * 100 : null;
+  let errLvl = 0;
+  const errReasons = [];
+  if (errRatePct != null) {
+    if (errRatePct >= 5) { errLvl = Math.max(errLvl, 3); errReasons.push({ level: 3, text: `5xx 비율 ${errRatePct.toFixed(1)}%` }); }
+    else if (errRatePct >= 2) { errLvl = Math.max(errLvl, 2); errReasons.push({ level: 2, text: `5xx 비율 ${errRatePct.toFixed(1)}%` }); }
+    else if (errRatePct >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `5xx 비율 ${errRatePct.toFixed(1)}%` }); }
+  }
+  if (internal5xx >= 10) { errLvl = Math.max(errLvl, 3); errReasons.push({ level: 3, text: `내부 5xx ${internal5xx}건` }); }
+  else if (internal5xx >= 3) { errLvl = Math.max(errLvl, 2); errReasons.push({ level: 2, text: `내부 5xx ${internal5xx}건` }); }
+  else if (internal5xx >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `내부 5xx ${internal5xx}건` }); }
+  if (externalErr >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `외부(RSS 등) ${externalErr}건` }); }
+  const errRateText = errRatePct != null ? ` (${errRatePct.toFixed(1)}%)` : "";
+  record(
+    "오류율", errLvl,
+    `내부 5xx ${internal5xx}건${errRateText} · 외부 ${externalErr}건 · 클라/4xx ${clientIgnored}건(제외)`,
+    errReasons,
+  );
+
+  // ③ 지연시간
+  const dbMs = h.db_ms;
+  const statsMs = stats.perf?.current?.stats_ms;
+  let latLvl = 0;
+  const latReasons = [];
+  if (dbMs != null) {
+    if (dbMs >= 1500) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `DB 응답 ${Math.round(dbMs)}ms` }); }
+    else if (dbMs >= 500) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `DB 응답 ${Math.round(dbMs)}ms` }); }
+    else if (dbMs >= 200) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `DB 응답 ${Math.round(dbMs)}ms` }); }
+  }
+  if (statsMs != null) {
+    if (statsMs >= 3000) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `통계 집계 ${Math.round(statsMs)}ms` }); }
+    else if (statsMs >= 1000) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `통계 집계 ${Math.round(statsMs)}ms` }); }
+    else if (statsMs >= 500) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `통계 집계 ${Math.round(statsMs)}ms` }); }
+  }
+  if (apiMedian7d != null) {
+    if (apiMedian7d >= 2000) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
+    else if (apiMedian7d >= 800) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
+    else if (apiMedian7d >= 400) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
+  }
+  record(
+    "지연시간", latLvl,
+    `DB ${dbMs ?? "-"}ms · 통계 ${statsMs ?? "-"}ms${apiMedian7d != null ? ` · API 7일 중앙 ${Math.round(apiMedian7d)}ms` : ""}`,
+    latReasons,
+  );
+
+  // ④ 포화도 / 한도
+  const d1Bytes = q.d1_storage_bytes ?? q.d1_storage_est_bytes ?? null;
+  const d1Pct = pctOf(d1Bytes, lim.d1_storage_per_db_bytes);
+  const wPct = pctOf(q.workers_requests_today_utc, lim.workers_requests_day);
+  const rPct = pctOf(q.d1_rows_read_today_utc, lim.d1_rows_read_day);
+  const wrPct = pctOf(q.d1_rows_written_today_utc, lim.d1_rows_written_day);
+  const bPct = pctOf(q.pages_builds_used, lim.pages_builds_month);
+  let satLvl = 0;
+  const satReasons = [];
+  const checkSat = (label, pct, obs, warn, crit) => {
+    if (pct == null) return;
+    if (pct >= crit) { satLvl = Math.max(satLvl, 3); satReasons.push({ level: 3, text: `${label} ${pct.toFixed(1)}%` }); }
+    else if (pct >= warn) { satLvl = Math.max(satLvl, 2); satReasons.push({ level: 2, text: `${label} ${pct.toFixed(1)}%` }); }
+    else if (pct >= obs) { satLvl = Math.max(satLvl, 1); satReasons.push({ level: 1, text: `${label} ${pct.toFixed(1)}%` }); }
+  };
+  checkSat("D1 용량", d1Pct, 50, 75, 90);
+  checkSat("Workers 요청", wPct, 60, 80, 95);
+  checkSat("D1 읽기", rPct, 60, 80, 95);
+  checkSat("D1 쓰기", wrPct, 60, 80, 95);
+  checkSat("Pages 빌드", bPct, 70, 85, 95);
+  record(
+    "포화도", satLvl,
+    `D1 ${maxPctLabel(d1Pct)} · Workers ${maxPctLabel(wPct)} · 빌드 ${maxPctLabel(bPct)}`,
+    satReasons,
+  );
+
+  // ⑤ 배치 신선도 (스킬 지연은 최대 '관찰'까지만 올림)
+  const lateSkills = skills.filter((x) => x.status === "late");
+  const coreSkills = skills.filter((x) => x.tier === "core");
+  const coreOk = coreSkills.filter((x) => x.status === "ok" || x.status === "due").length;
+  const newsCount = hx.news?.count ?? 0;
+  const newsRecent = hx.news?.recent_26h ?? 0;
+  let freshLvl = 0;
+  const freshReasons = [];
+  if (lateSkills.length) {
+    freshLvl = Math.max(freshLvl, 1);
+    const label = lateSkills.map((x) => x.id + (x.delay_hours != null ? ` ${x.delay_hours}h` : "")).join(", ");
+    freshReasons.push({ level: 1, text: `스킬 지연(${label})` });
+  }
+  if (newsCount > 0) {
+    if (newsRecent === 0) {
+      freshLvl = Math.max(freshLvl, 2);
+      freshReasons.push({ level: 2, text: "뉴스 26시간 수집 중단" });
+    } else if (newsRecent <= 2) {
+      freshLvl = Math.max(freshLvl, 1);
+      freshReasons.push({ level: 1, text: `뉴스 26시간 수집 부족(${newsRecent}건)` });
+    }
+  }
+  const newsText = newsCount > 0 ? ` · 뉴스 26h ${newsRecent}건` : " · 뉴스 표본 없음";
+  record(
+    "배치 신선도", freshLvl,
+    `핵심 ${coreOk}/${coreSkills.length} · 지연 ${lateSkills.length}개${newsText}`,
+    freshReasons,
+  );
+
+  const maxLevel = areas.reduce((m, a) => Math.max(m, a.level), 0);
+  const condition = CONDITION_LEVELS[maxLevel];
+  const reasons = maxLevel > 0
+    ? allReasons.filter((r) => r.level === maxLevel).map((r) => r.text)
+    : [];
+  return {
+    condition,
+    reasons,
+    areas: areas.map(({ name, status, detail }) => ({ name, status, detail })),
+  };
+}
+
 async function handleWeeklyDoc(request, env, db, actor) {
   const body = await parseJsonBody(request).catch(() => ({}));
   const manual = body?.manual === true;
@@ -8777,10 +8930,11 @@ async function handleWeeklyDoc(request, env, db, actor) {
 
   const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
   const skills = stats.skills || [];
-  const lateSkills = skills.filter((x) => x.status === "late");
   const err24 = hx.errors_24h ?? 0;
-  const condition = !h.db_ok ? "이상"
-    : (lateSkills.length || err24 > 0) ? "주의" : "정상";
+  const condEval = evaluateAdminCondition(stats, { apiMedian7d: medianWindow(0, 6, "api_ms") });
+  const condition = condEval.condition;
+  const condReasonText = condEval.reasons.length ? ` (판정 근거: ${condEval.reasons.join(", ")})` : "";
+  const condRows = condEval.areas.map((a) => `| ${a.name} | ${a.status} | ${a.detail} |`).join("\n");
   const quotaPct = (used, limit) => limit ? Math.round(((used || 0) / limit) * 1000) / 10 : null;
   const lim = q.limits || {};
   const skillLabel = { ok: "정상", due: "실행 대기", late: "지연", unknown: "확인 불가" };
@@ -8796,10 +8950,14 @@ async function handleWeeklyDoc(request, env, db, actor) {
     ? `기록 시각: ${today} ${hh}:${mm} KST · 비교 기준: ${prevDocTitle || "지난 7일 중앙값"}. 개선치는 양수면 개선, 음수면 악화입니다.`
     : `표본: 최근 14일 ${samples.length}건 (관리 화면을 열 때마다 적재, 하루 최대 20건). 개선치는 양수면 개선, 음수면 악화입니다.`;
   const bodyMd = [
-    `## 전체 컨디션: ${condition}`,
+    `## 전체 컨디션: ${condition}${condReasonText}`,
+    "",
+    "| 영역 | 상태 | 요약 |",
+    "|---|---|---|",
+    condRows,
     "",
     `- 데이터베이스(D1): ${h.db_ok ? "정상" : "이상"} · 응답 ${h.db_ms ?? "-"}ms`,
-    `- 최근 24시간 에러: ${err24}건 · 최근 7일 요청 ${stats.requests?.d7 ?? "-"}건`,
+    `- 최근 24시간 에러: 전체 ${err24}건 · 최근 7일 요청 ${stats.requests?.d7 ?? "-"}건`,
     `- DB 저장공간: ${q.d1_storage_bytes != null ? (q.d1_storage_bytes / 1048576).toFixed(1) + "MB" : "확인 불가"} / 500MB`,
     `- Pages 빌드(이번 달): ${q.pages_builds_used ?? "확인 불가"} / ${lim.pages_builds_month ?? 500}회`,
     "",
@@ -8809,7 +8967,7 @@ async function handleWeeklyDoc(request, env, db, actor) {
     `- D1: Workers 요청 오늘(UTC) ${q.workers_requests_today_utc ?? "-"}건 (${quotaPct(q.workers_requests_today_utc, lim.workers_requests_day) ?? "-"}%) · 행 읽기 ${q.d1_rows_read_today_utc ?? "-"} · 행 쓰기 ${q.d1_rows_written_today_utc ?? "-"}`,
     `- 뉴스 크론: 수집 ${hx.news?.count ?? "-"}건 · 최근 수집 ${hx.news?.fresh ?? "기록 없음"}`,
     `- 단축어: 토큰 ${hx.shortcut?.tokens ?? "-"}개 · 최근 사용 ${hx.shortcut?.fresh ?? "기록 없음"}`,
-    ...skills.map((x) => `- 스킬 ${x.name} (${x.schedule}): ${skillLabel[x.status] || x.status}${x.evidence_at ? ` · 근거 ${x.evidence_at}` : ""}`),
+    ...skills.map((x) => `- 스킬 ${x.name} (${x.schedule}): ${skillLabel[x.status] || x.status}${x.delay_hours != null ? ` (${x.delay_hours}h)` : ""}${x.evidence_at ? ` · 근거 ${x.evidence_at}` : ""}`),
     "",
     perfHeading,
     "",
@@ -8823,6 +8981,8 @@ async function handleWeeklyDoc(request, env, db, actor) {
   const title = manual ? `${today} ${hh}:${mm} 성능실측` : `${monday} 주간 점검`;
   const meta = {
     week_key: monday, condition,
+    condition_reasons: condEval.reasons,
+    condition_areas: condEval.areas,
     trigger: manual ? "manual" : "weekly",
     ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
     perf_values: perfValues, perf_prev_values: prevValues,
@@ -8838,6 +8998,8 @@ async function handleWeeklyDoc(request, env, db, actor) {
   const rowId = Number(results[0]?.meta?.last_row_id);
   return json({
     ok: true, created: true, manual, id: rowId, title, week_key: monday, condition,
+    condition_reasons: condEval.reasons,
+    condition_areas: condEval.areas,
     ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
     perf_values: perfValues, perf_prev_values: prevValues, perf_improvement: improvement,
   });
@@ -8952,11 +9114,18 @@ async function adminStats(env, request, userDb = null) {
   const dailyMap = new Map();
   const daily30Map = new Map();
   const errDailyMap = new Map();
+  const yesterday = dayAgo(1);
   let workersTodayCount = 0;
+  let req24Total = 0;
+  let req24_5xx = 0;
   for (const row of reqRows30d) {
     const c = Number(row.c) || 0;
     totals.d30 += c;
     daily30Map.set(row.day, (daily30Map.get(row.day) || 0) + c);
+    if (row.day > yesterday || (row.day === yesterday && Number(row.hour) >= kstHour)) {
+      req24Total += c;
+      if (row.status_class === "5xx") req24_5xx += c;
+    }
     if (row.day >= d14Start) {
       dailyMap.set(row.day, (dailyMap.get(row.day) || 0) + c);
       if (row.status_class === "4xx" || row.status_class === "5xx") {
@@ -9044,6 +9213,23 @@ async function adminStats(env, request, userDb = null) {
         >= STORAGE_WARN_PCT,
   };
 
+  const cutoff24 = new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ");
+  const errors24Rows = apiErrorRows.filter((x) => x.created_at >= cutoff24);
+  let internal5xx24 = 0, external24 = 0, clientIgnored24 = 0;
+  for (const x of errors24Rows) {
+    const st = Number(x.status);
+    const msg = String(x.message || "");
+    if (x.root === "client-error" || (st >= 400 && st < 500)) {
+      clientIgnored24++;
+    } else if (x.root === "news" || /rss\s*(?:429|502|503|504)|timeout/i.test(msg)) {
+      external24++;
+    } else if (!Number.isFinite(st) || st >= 500 || st === 0) {
+      internal5xx24++;
+    } else {
+      clientIgnored24++;
+    }
+  }
+
   return {
     server_time: new Date().toISOString(),
     health: { db_ok: dbOk, db_ms: dbMs, session_exp: sess?.exp ?? null },
@@ -9051,8 +9237,14 @@ async function adminStats(env, request, userDb = null) {
       news: { count: newsHealth?.c ?? null, recent_26h: newsHealth?.recent ?? null, fresh: newsHealth?.fresh ?? null },
       shortcut: { tokens: shortcutHealth?.tokens ?? null,
         fresh: shortcutHealth?.token_fresh || shortcutHealth?.history_fresh || null },
-      errors_24h: apiErrorRows.filter((x) =>
-        x.created_at >= new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ")).length,
+      errors_24h: errors24Rows.length,
+      errors_24h_breakdown: {
+        internal_5xx: internal5xx24,
+        external: external24,
+        client_ignored: clientIgnored24,
+        req_24h_total: req24Total,
+        req_24h_5xx: req24_5xx,
+      },
     },
     skills: skillStatuses(skillEvidence, k),
     // 성능 실측: 기준선(최적화 전)과 이번 요청의 서버 실측값
