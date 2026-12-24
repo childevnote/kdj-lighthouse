@@ -73,7 +73,7 @@ const INFRA_NODES = [
   { id: "weather", zone: "ext", title: "Open-Meteo", sub: "날씨 (wttr.in 대체)", desc: "홈 날씨 조회, 실패 시 wttr.in" },
   { id: "newssrc", zone: "ext", title: "Bing 뉴스·트렌드", sub: "뉴스 원천", desc: "종목/경제/국내/인기 뉴스 수집 원천" },
   { id: "cdn", zone: "ext", title: "jsDelivr CDN", sub: "Pretendard 폰트", desc: "PC·모바일 공통 폰트 동적 서브셋 로드" },
-  { id: "skills", zone: "vm", title: "스킬 크론", sub: "gm·ts·dq·mo·wb·cs·md", desc: "정해진 시간에 브리핑(날씨 직접 조회)·시세·묵상·메일·예산·캘린더 동기화·주간 관리 문서 실행" },
+  { id: "skills", zone: "vm", title: "스킬 크론", sub: "gm·ts·dq·mo·wb·md", desc: "정해진 시간에 브리핑(날씨 직접 조회)·시세·묵상·메일·예산·주간 관리 문서 실행" },
   { id: "hook", zone: "vm", title: "cs 즉시 동기화 훅", sub: "60초 해시 감지", desc: "사이트 일정 변경을 감지해 약 1분 내 구글 캘린더 반영" },
   { id: "groot", zone: "vm", title: "Groot 채팅", sub: "지시 · 기록 · 배포", desc: "채팅 지시로 데이터 기록과 코드 수정·배포, Gmail·캘린더 커넥터 조회" },
   { id: "github", zone: "gh", title: "kdj-lighthouse repo", sub: "main 푸시 → 자동 배포", desc: "코드 원본, main 푸시 시 프론트+Worker API 자동 배포" },
@@ -95,7 +95,6 @@ const INFRA_EDGES = [
   ["skills", "worker", "auto", "API 토큰 기록"],
   ["skills", "gmail", "auto", "메일 분류"],
   ["skills", "yahoo", "ext", "시세·환율 조회"],
-  ["skills", "gcal", "auto", "cs 정기 동기화"],
   ["hook", "worker", "auto", "일정 해시 감지"],
   ["hook", "gcal", "auto", "캘린더 동기화"],
   ["groot", "worker", "auto", "기록·조회"],
@@ -167,7 +166,6 @@ function infraSvgHtml(mobile, statuses = {}) {
       "groot>worker": [[880,522],[896,522],[896,444],[844,444],[844,164],[760,164],[760,144]],
       "skills>gmail": [[400,536],[432,536],[432,404],[1386,404],[1386,218],[1348,218]],
       "skills>yahoo": [[400,552],[416,552],[416,412],[1008,412],[1008,360]],
-      "skills>gcal": [[400,568],[408,568],[408,420],[1248,420],[1248,360]],
       "hook>gcal": [[560,504],[560,428],[1288,428],[1288,360]],
       "groot>github": [[880,538],[992,538]],
       "github>pages": [[1100,504],[1100,436],[292,436],[292,94],[356,94]],
@@ -190,7 +188,6 @@ function infraSvgHtml(mobile, statuses = {}) {
       "groot>worker": [[676,1400],[708,1400],[708,470],[676,470]],
       "skills>gmail": [[160,1464],[160,1504],[696,1504],[696,1070],[676,1070]],
       "skills>yahoo": [[44,1432],[16,1432],[16,1308],[192,1308],[192,1236]],
-      "skills>gcal": [[44,1448],[8,1448],[8,1316],[528,1316],[528,1236]],
       "hook>gcal": [[452,1440],[472,1440],[472,1284],[600,1284],[600,1236]],
       "groot>github": [[584,1464],[584,1528],[360,1528],[360,1608]],
       "github>pages": [[360,1692],[360,1726],[12,1726],[12,486],[44,486]],
@@ -280,8 +277,8 @@ function computeInfraStatuses(d, ping, pingMs, hasFont) {
     const sk = (d.skills || []).find((x) => x.id === id);
     if (!sk) return { state: "unknown", label: "실행 기록 없음" };
     return sk.status === "ok" ? { state: "ok", label: `${id} 최근 기록 ${sk.evidence_at || "-"}` }
-      : sk.status === "late" ? { state: "bad", label: `${id} 지연 · 예정 ${sk.expected_at || "-"}` }
-      : sk.status === "due" ? { state: "warn", label: `${id} 실행 대기 · 예정 ${sk.expected_at || "-"}` }
+      : sk.status === "late" ? { state: "bad", label: `${id} 지연 · 직전 기준 ${sk.last_expected_at || "-"}` }
+      : sk.status === "due" ? { state: "warn", label: `${id} 실행 대기 · 기준 ${sk.last_expected_at || "-"}` }
       : { state: "unknown", label: `${id} 확인 불가` };
   };
   const skillList = d.skills || [];
@@ -1405,11 +1402,11 @@ export async function renderAdmin() {
     : st === "late" ? '<span class="badge tag-red">지연</span>'
     : st === "due" ? '<span class="badge tag-yellow">실행 대기</span>'
     : '<span class="badge tag-gray">확인 불가</span>';
-  const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(wb)은 기록이 없어 확인 불가", `
+  const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(wb)은 기록이 없어 확인 불가, cs는 변경 시 즉시 훅으로 실행", `
     <div class="legend" style="gap:12px">
       ${(d.skills || []).map((sk) => `
         <div class="legend-row skill-row"><span class="name">${esc(sk.name)} <span class="muted">${esc(sk.schedule)}</span></span>
-          <span class="amt">${sk.evidence_at ? "최근 기록 " + esc(sk.evidence_at) : "기록 없음"}${sk.expected_at ? " · 예정 " + esc(sk.expected_at) : ""}</span>
+          <span class="amt">${sk.evidence_at ? "최근 기록 " + esc(sk.evidence_at) : "기록 없음"}${sk.next_expected_at ? " · 다음 예정 " + esc(sk.next_expected_at) : ""}</span>
           ${skillBadge(sk.status)}</div>`).join("") || '<p class="empty">스킬 정보가 없습니다</p>'}
     </div>`);
 
@@ -1543,9 +1540,15 @@ export async function renderAdmin() {
     <div class="admin-docs-head">
       <div>
         <h3 class="card-title">점검 · 성능실측 문서</h3>
-        <p class="card-desc">매주 자동 점검 기록과 수동으로 기록한 시점별 성능실측 스냅샷을 함께 쌓습니다. 성능 컬럼은 직전 기록 대비 개선치이며, 양수면 개선·음수면 악화입니다.</p>
+        <p class="card-desc">매주 자동 점검 기록과 수동으로 기록한 시점별 성능실측 스냅샷을 함께 쌓습니다. 오류율은 최근 1시간(또는 기준 시각 초기화 이후)만 반영하고, 성능 컬럼은 직전 기록 대비 개선치(양수=개선·음수=악화)입니다.</p>
+        <p class="admin-docs-reset-note" data-role="condition-reset-status">${hx.condition_reset_at
+          ? `기준 시각 초기화: ${esc(new Date(hx.condition_reset_at.replace(" ", "T") + "Z").toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }))} KST 이후 오류만 반영 (이전 로그 보존)`
+          : ""}</p>
       </div>
-      <button type="button" class="btn btn-primary" data-role="admin-doc-create">수동 생성</button>
+      <div class="admin-docs-actions">
+        <button type="button" class="btn" data-role="condition-reset">기준 시각 초기화</button>
+        <button type="button" class="btn btn-primary" data-role="admin-doc-create">수동 생성</button>
+      </div>
     </div>
     <section id="view-admindoc" aria-label="점검 및 성능실측 문서 목록"></section>
     `)}`;
@@ -1610,6 +1613,26 @@ export async function renderAdmin() {
     return computeInfraStatuses(d2, ping2, Math.round(performance.now() - t1), fontRes.length > 0);
   });
   bindTips(el);
+  $('[data-role="condition-reset"]', el)?.addEventListener("click", async (e) => {
+    const ok = await showConfirm(
+      "현재 시각을 컨디션 판정 기준 시각으로 설정할까요? 과거 에러 로그는 보존되며, 이후 새로 발생한 오류부터 컨디션 등급에 반영됩니다.",
+      { okLabel: "초기화" },
+    );
+    if (!ok) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await apiWrite("/api/admin/condition-reset", "POST", {}, { silent: true });
+      const noteEl = $('[data-role="condition-reset-status"]', el);
+      if (noteEl && res?.condition_reset_at) {
+        const kstText = new Date(res.condition_reset_at.replace(" ", "T") + "Z")
+          .toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false });
+        noteEl.textContent = `기준 시각 초기화: ${kstText} KST 이후 오류만 반영 (이전 로그 보존)`;
+      }
+    } catch (err) {
+      showAlert("기준 시각 초기화에 실패했습니다: " + friendlyErrorMessage(err));
+    } finally { btn.disabled = false; }
+  });
   $('[data-role="admin-doc-create"]', el)?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;

@@ -242,10 +242,12 @@ check("관리 문서 탭 + 수동 생성 버튼 교체(이번 주 문서 갱신 
   && adminJs.includes("manual: true")
   && adminJs.includes('id="view-admindoc"')
   && uiJs.includes('{ id: "docs", label: "문서" }'));
-check("컨디션 4단계 배지 색상(관찰=tag-blue)",
-  notesJs.includes('v === "관찰" ? "tag-blue"'));
+check("컨디션 4단계 배지 색상(관찰=tag-blue) + 기준 시각 초기화 버튼",
+  notesJs.includes('v === "관찰" ? "tag-blue"')
+  && adminJs.includes('data-role="condition-reset">기준 시각 초기화</button>')
+  && adminJs.includes("/api/admin/condition-reset"));
 
-// ---- 4단계 컨디션 세부 판정 검증 ----
+// ---- 4단계 컨디션 세부 판정 + 1시간 회복 창 + 기준 시각 초기화 검증 ----
 // 1) 스킬 지연만 있을 때는 주의가 아니라 '관찰' 상한
 check("스킬 지연만 있으면 컨디션 '관찰'(주의 아님) + 5영역 표",
   m2.data.condition === "관찰"
@@ -255,38 +257,74 @@ check("스킬 지연만 있으면 컨디션 '관찰'(주의 아님) + 5영역 �
   && m2Full.data.body.includes("판정 근거:"),
   JSON.stringify({ cond: m2.data.condition, areas: m2.data.condition_areas }));
 
-// 2) client-error + 4xx + 외부 news 502 추가 → 여전히 '관찰' (주의 아님)
-const insErr = sqlite.prepare(
-  `INSERT INTO api_errors (root, method, status, message, created_at) VALUES (?, ?, ?, ?, datetime('now'))`);
-insErr.run("client-error", "POST", null, "ResizeObserver test");
-insErr.run("shortcut", "POST", 422, "문자 파싱 실패");
-insErr.run("news", "GET", 502, "rss 429");
+// 2) 2시간 전 내부 5xx 15건은 1시간 회복 창 밖이라 등급 미반영(24h 이력으로만 표시)
+const insErrAt = sqlite.prepare(
+  `INSERT INTO api_errors (root, method, status, message, created_at) VALUES (?, ?, ?, ?, datetime('now', ?))`);
+for (let i = 0; i < 15; i++) insErrAt.run("events", "GET", 500, "old err " + i, "-2 hours");
+const mOld = await call("POST", "/api/admin/weekly-doc", { manual: true });
+check("1시간 초과 과거 5xx 15건은 등급 미반영(24h 이력 참고만)",
+  mOld.status === 200 && mOld.data.condition === "관찰"
+  && mOld.data.condition_areas.find((a) => a.name === "오류율")?.status === "정상"
+  && mOld.data.condition_areas.find((a) => a.name === "오류율")?.detail.includes("24h 5xx 이력 15건"),
+  JSON.stringify({ cond: mOld.data.condition, areas: mOld.data.condition_areas }));
+
+// 3) 최근 1시간 내 client-error + 4xx + 외부 news 502 → '관찰' 유지
+insErrAt.run("client-error", "POST", null, "ResizeObserver test", "0 seconds");
+insErrAt.run("shortcut", "POST", 422, "문자 파싱 실패", "0 seconds");
+insErrAt.run("news", "GET", 502, "rss 429", "0 seconds");
 const mObs = await call("POST", "/api/admin/weekly-doc", { manual: true });
 check("클라/4xx 제외 + 외부 news 502는 '관찰' 유지",
   mObs.status === 200 && mObs.data.condition === "관찰"
   && mObs.data.condition_areas.find((a) => a.name === "오류율")?.status === "관찰"
-  && mObs.data.condition_areas.find((a) => a.name === "오류율")?.detail.includes("내부 5xx 0건")
+  && mObs.data.condition_areas.find((a) => a.name === "오류율")?.detail.includes("최근 1h 내부 5xx 0건")
   && mObs.data.condition_areas.find((a) => a.name === "오류율")?.detail.includes("외부 1건")
   && /클라\/4xx \d+건\(제외\)/.test(mObs.data.condition_areas.find((a) => a.name === "오류율")?.detail || ""),
   JSON.stringify({ cond: mObs.data.condition, areas: mObs.data.condition_areas }));
 
-// 3) 내부 5xx 3건 → '주의' (외부 RSS 관찰 항목은 주의 근거에서 제외)
-for (let i = 0; i < 3; i++) insErr.run("events", "GET", 500, "internal err " + i);
+// 4) 최근 1시간 내부 5xx 3건 → '주의' (외부 RSS 관찰 항목은 주의 근거에서 제외)
+for (let i = 0; i < 3; i++) insErrAt.run("events", "GET", 500, "internal err " + i, "0 seconds");
 const mWarn = await call("POST", "/api/admin/weekly-doc", { manual: true });
-check("내부 5xx 3건 → '주의' 상승(근거 정밀 분리)",
+check("최근 1h 내부 5xx 3건 → '주의' 상승(근거 정밀 분리)",
   mWarn.status === 200 && mWarn.data.condition === "주의"
   && mWarn.data.condition_reasons.some((x) => x.includes("내부 5xx 3건"))
   && !mWarn.data.condition_reasons.some((x) => x.includes("외부")),
   JSON.stringify({ cond: mWarn.data.condition, reasons: mWarn.data.condition_reasons }));
 
-// 4) 내부 5xx 10건 이상 → '이상'
-for (let i = 0; i < 7; i++) insErr.run("expenses", "GET", 500, "internal err burst " + i);
+// 5) 최근 1시간 내부 5xx 5건 이상 → '이상'
+for (let i = 0; i < 2; i++) insErrAt.run("expenses", "GET", 500, "internal err burst " + i, "0 seconds");
 const mCrit = await call("POST", "/api/admin/weekly-doc", { manual: true });
-check("내부 5xx 10건 → '이상' 상승(근거 정밀 분리)",
+check("최근 1h 내부 5xx 5건 → '이상' 상승(근거 정밀 분리)",
   mCrit.status === 200 && mCrit.data.condition === "이상"
-  && mCrit.data.condition_reasons.some((x) => x.includes("내부 5xx 10건"))
+  && mCrit.data.condition_reasons.some((x) => x.includes("내부 5xx 5건"))
   && !mCrit.data.condition_reasons.some((x) => x.includes("외부")),
   JSON.stringify({ cond: mCrit.data.condition, reasons: mCrit.data.condition_reasons }));
+
+// 6) 기준 시각 초기화(Acknowledge): 과거 에러 로그는 보존하면서 즉시 오류율 정상 회복
+const beforeErrCount = sqlite.prepare("SELECT COUNT(*) AS c FROM api_errors").get().c;
+const rst = await call("POST", "/api/admin/condition-reset", {});
+const afterErrCount = sqlite.prepare("SELECT COUNT(*) AS c FROM api_errors").get().c;
+check("기준 시각 초기화 200 + 과거 api_errors 무삭제 보존",
+  rst.status === 200 && !!rst.data.condition_reset_at && beforeErrCount === afterErrCount,
+  JSON.stringify({ rst: rst.data, beforeErrCount, afterErrCount }));
+const mAfterReset = await call("POST", "/api/admin/weekly-doc", { manual: true });
+check("기준 시각 초기화 직후 오류율 정상 회복 + 24h 이력 표시",
+  mAfterReset.status === 200 && mAfterReset.data.condition === "관찰"
+  && mAfterReset.data.condition_areas.find((a) => a.name === "오류율")?.status === "정상"
+  && mAfterReset.data.condition_areas.find((a) => a.name === "오류율")?.detail.includes("초기화 이후 내부 5xx 0건")
+  && mAfterReset.data.condition_areas.find((a) => a.name === "오류율")?.detail.includes("24h 5xx 이력 20건"),
+  JSON.stringify({ cond: mAfterReset.data.condition, areas: mAfterReset.data.condition_areas }));
+
+// 7) 초기화 이후 새로 발생한 5xx는 즉시 재반영
+for (let i = 0; i < 3; i++) insErrAt.run("notes", "GET", 500, "post-reset err " + i, "+2 seconds");
+const mPostReset = await call("POST", "/api/admin/weekly-doc", { manual: true });
+check("기준 시각 초기화 이후 신규 5xx 3건 → 다시 '주의' 반영",
+  mPostReset.status === 200 && mPostReset.data.condition === "주의"
+  && mPostReset.data.condition_reasons.some((x) => x.includes("초기화 이후 내부 5xx 3건")),
+  JSON.stringify({ cond: mPostReset.data.condition, reasons: mPostReset.data.condition_reasons }));
+
+// 8) condition_reset_at 범용 settings 수정 차단
+const protRes = await call("PUT", "/api/settings/condition_reset_at", { value: "2099-01-01 00:00:00" });
+check("condition_reset_at 범용 settings PUT 403 차단", protRes.status === 403, String(protRes.status));
 
 // md 스킬: API 토큰으로 주간 문서 생성 가능, 다른 admin은 여전히 차단
 const tokenCall = async (method, path, body) => {
@@ -300,12 +338,14 @@ const tokenCall = async (method, path, body) => {
 r = await tokenCall("POST", "/api/admin/weekly-doc", {});
 check("md 스킬 토큰으로 주간 문서 접근(멱등)", r.status === 200 && r.data.ok === true,
   JSON.stringify(r.data));
+r = await tokenCall("POST", "/api/admin/condition-reset", {});
+check("기준 시각 초기화는 API 토큰 차단(403)", r.status === 403, String(r.status));
 r = await tokenCall("GET", "/api/admin/stats");
 check("다른 admin 엔드포인트는 토큰 차단 유지", r.status === 403, String(r.status));
 r = await tokenCall("GET", "/api/registry");
 check("md 스킬 레지스트리 등록 행 시드",
   r.data.registry?.some((x) => x.skill === "md" && x.cron_id === "skill-md" && x.status === "applied"),
   JSON.stringify(r.data.registry?.map((x) => x.skill)));
-check("인프라 구성도 스킬 노드에 md 포함", adminJs.includes("gm·ts·dq·mo·wb·cs·md"));
+check("인프라 구성도 스킬 노드에 md 포함(cs 정기 제거)", adminJs.includes("gm·ts·dq·mo·wb·md"));
 
 finish();

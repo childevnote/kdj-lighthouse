@@ -6544,7 +6544,7 @@ async function handleAssets(request, db, segs, actor) {
 // 전용 API·서버 내부 키는 범용 API로 조회·변경·삭제할 수 없다 (우회 차단).
 const PROTECTED_SETTING_KEYS = new Set([
   "session_version", "assets_seeded", "workout_plan", "weather_places", "news_stocks", "file_refs_backfilled", "workout_logs_migrated",
-  "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled", "note_columns",
+  "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled", "note_columns", "condition_reset_at",
 ]);
 const isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
 const numIn = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
@@ -8198,6 +8198,10 @@ async function onRequest(context) {
       if (!(await sessionValid(request, env)) && !authorized(request, env))
         return json({ error: "unauthorized" }, 401);
       res = await handleWeeklyDoc(request, env, db, actor);
+    } else if (root === "admin" && segs[1] === "condition-reset" && request.method === "POST" && segs.length === 2) {
+      // 컨디션 기준 시각 초기화는 로그인 세션 전용 (과거 에러 로그는 보존)
+      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      res = await handleConditionReset(db, actor);
     } else if (root === "admin" && segs[1] === "perf-samples" && request.method === "POST" && segs.length === 2) {
       // 성능 실측 적재는 로그인 세션 전용 (API 토큰 단독 접근 차단)
       if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
@@ -8653,10 +8657,11 @@ const SKILL_SCHEDULES = [
   { id: "ts", name: "ts 주식리포트", label: "평일 16:00", days: [1,2,3,4,5], hour: 16, min: 0, evidence: "report_date", tier: "core", graceMin: 120 },
   { id: "mo", name: "mo 메일정리", label: "화·목·토·일 19:00", days: [0,2,4,6], hour: 19, min: 0, evidence: "mail_date", tier: "aux", graceMin: 240 },
   { id: "wb", name: "wb 주간예산", label: "월 08:16", days: [1], hour: 8, min: 16, evidence: null, tier: "aux", graceMin: 240 },
-  { id: "cs", name: "cs 일정동기화", label: "월·목 14:00 + 즉시 훅", days: [1,4], hour: 14, min: 0, evidence: "cs_date", tier: "aux", graceMin: 240 },
+  { id: "cs", name: "cs 일정동기화", label: "즉시 훅 (변경 시 실행)", days: null, hour: null, min: null, evidence: "cs_date", tier: "aux", eventDriven: true },
   { id: "md", name: "md 관리문서", label: "월 08:24", days: [1], hour: 8, min: 24, evidence: "admindoc_date", tier: "aux", graceMin: 240 },
 ];
 function lastExpectedRun(skill, k) {
+  if (!Array.isArray(skill.days) || !skill.days.length) return null;
   for (let back = 0; back < 14; back++) {
     const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() - back, skill.hour, skill.min));
     if (!skill.days.includes(d.getUTCDay())) continue;
@@ -8664,26 +8669,49 @@ function lastExpectedRun(skill, k) {
   }
   return null;
 }
+function nextExpectedRun(skill, k) {
+  if (!Array.isArray(skill.days) || !skill.days.length) return null;
+  for (let fwd = 0; fwd < 14; fwd++) {
+    const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() + fwd, skill.hour, skill.min));
+    if (!skill.days.includes(d.getUTCDay())) continue;
+    if (d.getTime() > k.getTime()) return d;
+  }
+  return null;
+}
+const fmtRunAt = (d, skill) => d
+  ? `${d.toISOString().slice(0, 10)} ${String(skill.hour).padStart(2, "0")}:${String(skill.min).padStart(2, "0")}`
+  : null;
 function skillStatuses(evidence, k) {
   return SKILL_SCHEDULES.map((skill) => {
-    const expected = lastExpectedRun(skill, k);
-    const expectedDate = expected ? expected.toISOString().slice(0, 10) : null;
     const ev = skill.evidence ? (evidence?.[skill.evidence] || null) : null;
     const evDate = ev ? String(ev).slice(0, 10) : null;
-    const elapsedMin = expected ? Math.max(0, (k.getTime() - expected.getTime()) / 60000) : 0;
+    if (skill.eventDriven) {
+      return {
+        id: skill.id, name: skill.name, schedule: skill.label, tier: skill.tier, event_driven: true,
+        expected_at: null, next_expected_at: null, last_expected_at: null,
+        evidence_at: evDate, delay_hours: null, status: evDate ? "ok" : "unknown",
+      };
+    }
+    const lastExpected = lastExpectedRun(skill, k);
+    const nextExpected = nextExpectedRun(skill, k);
+    const lastExpectedDate = lastExpected ? lastExpected.toISOString().slice(0, 10) : null;
+    const elapsedMin = lastExpected ? Math.max(0, (k.getTime() - lastExpected.getTime()) / 60000) : 0;
     let status = "unknown";
     let delayHours = null;
     if (skill.evidence) {
-      if (evDate && expectedDate && evDate >= expectedDate) status = "ok";
-      else if (expected && elapsedMin < (skill.graceMin ?? 120)) status = "due";
+      if (evDate && lastExpectedDate && evDate >= lastExpectedDate) status = "ok";
+      else if (lastExpected && elapsedMin < (skill.graceMin ?? 120)) status = "due";
       else {
         status = "late";
-        delayHours = expected ? Math.round((elapsedMin / 60) * 10) / 10 : null;
+        delayHours = lastExpected ? Math.round((elapsedMin / 60) * 10) / 10 : null;
       }
     }
+    const nextAt = fmtRunAt(nextExpected, skill);
     return {
       id: skill.id, name: skill.name, schedule: skill.label, tier: skill.tier,
-      expected_at: expectedDate ? `${expectedDate} ${String(skill.hour).padStart(2,"0")}:${String(skill.min).padStart(2,"0")}` : null,
+      expected_at: nextAt,
+      next_expected_at: nextAt,
+      last_expected_at: fmtRunAt(lastExpected, skill),
       evidence_at: evDate, delay_hours: delayHours, status,
     };
   });
@@ -8715,13 +8743,29 @@ const pickPerfNum = (v) => {
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 && n <= 1e9 ? Math.round(n) : null;
 };
+async function handleConditionReset(db, actor) {
+  const resetAt = new Date().toISOString().slice(0, 19).replace("T", " ");
+  const before = await db.prepare(
+    "SELECT key, value FROM settings WHERE user_id = ? AND key = 'condition_reset_at'")
+    .bind(uidOf(db)).first();
+  await atomicWrite(db, [{
+    sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'condition_reset_at', ?)
+          ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+    binds: [uidOf(db), JSON.stringify(resetAt)],
+  }], [rowChangeDesc(actor, "settings", before,
+    { key: "condition_reset_at", value: JSON.stringify(resetAt) }, "수정", true, false, uidOf(db))]);
+  return json({ ok: true, condition_reset_at: resetAt });
+}
+
 // 4단계(정상·관찰·주의·이상) 현업 SRE 5영역 컨디션 판정.
-// 스킬 지연은 사용자 기준에 따라 최대 '관찰'까지만 올린다.
+// 오류율은 최근 1시간 회복 창(또는 기준 시각 초기화 이후)만 현재 등급에 반영하고,
+// 24시간 누적은 이력 참고로만 표시한다. 스킬 지연은 최대 '관찰'까지만 올린다.
 const CONDITION_LEVELS = ["정상", "관찰", "주의", "이상"];
 function evaluateAdminCondition(stats, { apiMedian7d = null } = {}) {
   const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
   const lim = q.limits || {};
-  const errB = hx.errors_24h_breakdown || {};
+  const err24B = hx.errors_24h_breakdown || {};
+  const errLive = hx.errors_live_breakdown || err24B;
   const skills = stats.skills || [];
   const pctOf = (used, limit) => (used != null && limit > 0) ? (used / limit) * 100 : null;
   const maxPctLabel = (p) => p == null ? "-" : `${p.toFixed(1)}%`;
@@ -8743,28 +8787,33 @@ function evaluateAdminCondition(stats, { apiMedian7d = null } = {}) {
     record("가용성", 0, `D1 연결 정상 (${h.db_ms ?? "-"}ms)`);
   }
 
-  // ② 오류율 (내부 5xx vs 외부 의존성 vs 클라이언트·4xx 제외)
-  const internal5xx = errB.internal_5xx ?? 0;
-  const externalErr = errB.external ?? 0;
-  const clientIgnored = errB.client_ignored ?? 0;
-  const req24Total = errB.req_24h_total ?? 0;
-  const req24_5xx = errB.req_24h_5xx ?? 0;
-  const errRatePct = req24Total >= 20 ? (req24_5xx / req24Total) * 100 : null;
+  // ② 오류율 (최근 1h 회복 창 또는 기준 시각 초기화 이후 기준 · 24h는 이력 참고)
+  const internal5xx = errLive.internal_5xx ?? 0;
+  const externalErr = errLive.external ?? 0;
+  const clientIgnored = errLive.client_ignored ?? 0;
+  const resetActive = errLive.reset_active === true;
+  const windowLabel = errLive.window_label || (resetActive ? "초기화 이후" : "최근 1h");
+  const reqWinTotal = errLive.req_1h_total ?? 0;
+  const reqWin5xx = errLive.req_1h_5xx ?? 0;
+  // 초기화 직후 같은 시간대 req_stats 버킷에는 이전 5xx가 섞여 있으므로 초기화 후 1시간 동안은 비율 생략
+  const errRatePct = !resetActive && reqWinTotal >= 20 ? (reqWin5xx / reqWinTotal) * 100 : null;
   let errLvl = 0;
   const errReasons = [];
   if (errRatePct != null) {
-    if (errRatePct >= 5) { errLvl = Math.max(errLvl, 3); errReasons.push({ level: 3, text: `5xx 비율 ${errRatePct.toFixed(1)}%` }); }
-    else if (errRatePct >= 2) { errLvl = Math.max(errLvl, 2); errReasons.push({ level: 2, text: `5xx 비율 ${errRatePct.toFixed(1)}%` }); }
-    else if (errRatePct >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `5xx 비율 ${errRatePct.toFixed(1)}%` }); }
+    if (errRatePct >= 5) { errLvl = Math.max(errLvl, 3); errReasons.push({ level: 3, text: `${windowLabel} 5xx 비율 ${errRatePct.toFixed(1)}%` }); }
+    else if (errRatePct >= 2) { errLvl = Math.max(errLvl, 2); errReasons.push({ level: 2, text: `${windowLabel} 5xx 비율 ${errRatePct.toFixed(1)}%` }); }
+    else if (errRatePct >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `${windowLabel} 5xx 비율 ${errRatePct.toFixed(1)}%` }); }
   }
-  if (internal5xx >= 10) { errLvl = Math.max(errLvl, 3); errReasons.push({ level: 3, text: `내부 5xx ${internal5xx}건` }); }
-  else if (internal5xx >= 3) { errLvl = Math.max(errLvl, 2); errReasons.push({ level: 2, text: `내부 5xx ${internal5xx}건` }); }
-  else if (internal5xx >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `내부 5xx ${internal5xx}건` }); }
-  if (externalErr >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `외부(RSS 등) ${externalErr}건` }); }
+  if (internal5xx >= 5) { errLvl = Math.max(errLvl, 3); errReasons.push({ level: 3, text: `${windowLabel} 내부 5xx ${internal5xx}건` }); }
+  else if (internal5xx >= 3) { errLvl = Math.max(errLvl, 2); errReasons.push({ level: 2, text: `${windowLabel} 내부 5xx ${internal5xx}건` }); }
+  else if (internal5xx >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `${windowLabel} 내부 5xx ${internal5xx}건` }); }
+  if (externalErr >= 1) { errLvl = Math.max(errLvl, 1); errReasons.push({ level: 1, text: `${windowLabel} 외부(RSS 등) ${externalErr}건` }); }
   const errRateText = errRatePct != null ? ` (${errRatePct.toFixed(1)}%)` : "";
+  const hist5xx24 = err24B.internal_5xx ?? 0;
+  const histNote = hist5xx24 > internal5xx ? ` · 24h 5xx 이력 ${hist5xx24}건` : "";
   record(
     "오류율", errLvl,
-    `내부 5xx ${internal5xx}건${errRateText} · 외부 ${externalErr}건 · 클라/4xx ${clientIgnored}건(제외)`,
+    `${windowLabel} 내부 5xx ${internal5xx}건${errRateText} · 외부 ${externalErr}건 · 클라/4xx ${clientIgnored}건(제외)${histNote}`,
     errReasons,
   );
 
@@ -8957,7 +9006,7 @@ async function handleWeeklyDoc(request, env, db, actor) {
     condRows,
     "",
     `- 데이터베이스(D1): ${h.db_ok ? "정상" : "이상"} · 응답 ${h.db_ms ?? "-"}ms`,
-    `- 최근 24시간 에러: 전체 ${err24}건 · 최근 7일 요청 ${stats.requests?.d7 ?? "-"}건`,
+    `- 최근 24시간 에러: 전체 ${err24}건 · 최근 7일 요청 ${stats.requests?.d7 ?? "-"}건${hx.errors_live_breakdown?.reset_active ? ` · 기준 시각 초기화 ${hx.condition_reset_at} UTC` : ""}`,
     `- DB 저장공간: ${q.d1_storage_bytes != null ? (q.d1_storage_bytes / 1048576).toFixed(1) + "MB" : "확인 불가"} / 500MB`,
     `- Pages 빌드(이번 달): ${q.pages_builds_used ?? "확인 불가"} / ${lim.pages_builds_month ?? 500}회`,
     "",
@@ -9102,7 +9151,7 @@ async function adminStats(env, request, userDb = null) {
            (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
            (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '스킬' AND entity = 'events') AS cs_date`,
         uidOf(db), uidOf(db)),
-    one("SELECT value FROM settings WHERE user_id = ? AND key = 'pages_usage'", uidOf(db)),
+    all("SELECT key, value FROM settings WHERE user_id = ? AND key IN ('pages_usage', 'condition_reset_at')", uidOf(db)),
     perfHistory(db).catch(() => null),
     ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, uidOf(db))),
   ]);
@@ -9115,9 +9164,14 @@ async function adminStats(env, request, userDb = null) {
   const daily30Map = new Map();
   const errDailyMap = new Map();
   const yesterday = dayAgo(1);
+  const prevHourDate = new Date(k.getTime() - 3600 * 1000);
+  const prevHourDay = prevHourDate.toISOString().slice(0, 10);
+  const prevHour = prevHourDate.getUTCHours();
   let workersTodayCount = 0;
   let req24Total = 0;
   let req24_5xx = 0;
+  let req1hTotal = 0;
+  let req1h_5xx = 0;
   for (const row of reqRows30d) {
     const c = Number(row.c) || 0;
     totals.d30 += c;
@@ -9125,6 +9179,11 @@ async function adminStats(env, request, userDb = null) {
     if (row.day > yesterday || (row.day === yesterday && Number(row.hour) >= kstHour)) {
       req24Total += c;
       if (row.status_class === "5xx") req24_5xx += c;
+    }
+    if ((row.day === today && Number(row.hour) === kstHour)
+        || (row.day === prevHourDay && Number(row.hour) === prevHour)) {
+      req1hTotal += c;
+      if (row.status_class === "5xx") req1h_5xx += c;
     }
     if (row.day >= d14Start) {
       dailyMap.set(row.day, (dailyMap.get(row.day) || 0) + c);
@@ -9189,10 +9248,21 @@ async function adminStats(env, request, userDb = null) {
 
   const nextReset = new Date();
   nextReset.setUTCHours(24, 0, 0, 0);
-  // Pages 빌드·파일 수는 워커가 직접 셀 수 없어 Muse VM 동기화 스크립트
-  // (scripts/sync_pages_usage.py)가 settings.pages_usage에 실측값을 넣는다.
+  // Pages 빌드·파일 수 및 컨디션 기준 시각 초기화 값 조회
+  const adminSettingMap = new Map((Array.isArray(pagesUsageRow) ? pagesUsageRow : []).map((r) => [r.key, r.value]));
   let pagesUsage = null;
-  try { pagesUsage = pagesUsageRow?.value ? JSON.parse(pagesUsageRow.value) : null; } catch { pagesUsage = null; }
+  try {
+    const rawPages = adminSettingMap.get("pages_usage");
+    pagesUsage = rawPages ? JSON.parse(rawPages) : null;
+  } catch { pagesUsage = null; }
+  let conditionResetAt = null;
+  try {
+    const rawReset = adminSettingMap.get("condition_reset_at");
+    const parsedReset = rawReset ? JSON.parse(rawReset) : null;
+    if (typeof parsedReset === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(parsedReset)) {
+      conditionResetAt = parsedReset;
+    }
+  } catch { conditionResetAt = null; }
   const utcMonth = new Date().toISOString().slice(0, 7);
   const quota = {
     limits: CF_LIMITS,
@@ -9213,22 +9283,32 @@ async function adminStats(env, request, userDb = null) {
         >= STORAGE_WARN_PCT,
   };
 
-  const cutoff24 = new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ");
-  const errors24Rows = apiErrorRows.filter((x) => x.created_at >= cutoff24);
-  let internal5xx24 = 0, external24 = 0, clientIgnored24 = 0;
-  for (const x of errors24Rows) {
-    const st = Number(x.status);
-    const msg = String(x.message || "");
-    if (x.root === "client-error" || (st >= 400 && st < 500)) {
-      clientIgnored24++;
-    } else if (x.root === "news" || /rss\s*(?:429|502|503|504)|timeout/i.test(msg)) {
-      external24++;
-    } else if (!Number.isFinite(st) || st >= 500 || st === 0) {
-      internal5xx24++;
-    } else {
-      clientIgnored24++;
+  const classifyErrors = (rows) => {
+    let internal5xx = 0, external = 0, clientIgnored = 0;
+    for (const x of rows) {
+      const st = Number(x.status);
+      const msg = String(x.message || "");
+      if (x.root === "client-error" || (st >= 400 && st < 500)) {
+        clientIgnored++;
+      } else if (x.root === "news" || /rss\s*(?:429|502|503|504)|timeout/i.test(msg)) {
+        external++;
+      } else if (!Number.isFinite(st) || st >= 500 || st === 0) {
+        internal5xx++;
+      } else {
+        clientIgnored++;
+      }
     }
-  }
+    return { internal_5xx: internal5xx, external, client_ignored: clientIgnored };
+  };
+  const cutoff24 = new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ");
+  const cutoff1h = new Date(Date.now() - 3600000).toISOString().slice(0, 19).replace("T", " ");
+  const errors24Rows = apiErrorRows.filter((x) => x.created_at >= cutoff24);
+  const resetActive = !!(conditionResetAt && conditionResetAt >= cutoff1h);
+  const errorsLiveRows = resetActive
+    ? apiErrorRows.filter((x) => x.created_at > conditionResetAt)
+    : apiErrorRows.filter((x) => x.created_at >= cutoff1h);
+  const b24 = classifyErrors(errors24Rows);
+  const bLive = classifyErrors(errorsLiveRows);
 
   return {
     server_time: new Date().toISOString(),
@@ -9237,13 +9317,20 @@ async function adminStats(env, request, userDb = null) {
       news: { count: newsHealth?.c ?? null, recent_26h: newsHealth?.recent ?? null, fresh: newsHealth?.fresh ?? null },
       shortcut: { tokens: shortcutHealth?.tokens ?? null,
         fresh: shortcutHealth?.token_fresh || shortcutHealth?.history_fresh || null },
+      condition_reset_at: conditionResetAt,
       errors_24h: errors24Rows.length,
       errors_24h_breakdown: {
-        internal_5xx: internal5xx24,
-        external: external24,
-        client_ignored: clientIgnored24,
+        ...b24,
         req_24h_total: req24Total,
         req_24h_5xx: req24_5xx,
+      },
+      errors_live_breakdown: {
+        window_label: resetActive ? "초기화 이후" : "최근 1h",
+        reset_active: resetActive,
+        reset_at: resetActive ? conditionResetAt : null,
+        ...bLive,
+        req_1h_total: req1hTotal,
+        req_1h_5xx: req1h_5xx,
       },
     },
     skills: skillStatuses(skillEvidence, k),

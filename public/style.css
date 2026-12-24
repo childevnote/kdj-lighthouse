@@ -3148,6 +3148,8 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-4); min-width: 0;
 }
 .admin-docs-head .card-desc { margin-top: var(--sp-1); }
+.admin-docs-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; flex: none; }
+.admin-docs-reset-note { margin-top: var(--sp-1); font-size: 12.5px; color: var(--muted-foreground); }
 @media (max-width: 768px) {
   /* 사용자 컬럼이 있으면 카드 안에서만 가로 스크롤, 페이지 넘침 금지 */
   .note-list-card:not(.has-custom-cols) .note-list-head,

@@ -32,6 +32,15 @@ check("스킬 7종 상태(vc 제거·md 포함)", Array.isArray(d.skills) && d.s
   && d.skills.every((s) => ["ok", "late", "due", "unknown"].includes(s.status)));
 check("조회 전용 wb 확인 불가",
   d.skills.find((s) => s.id === "wb")?.status === "unknown");
+const nowKstStr = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 16).replace("T", " ");
+check("자동 스킬 예정 시각은 항상 미래(과거 시간 미표시)",
+  d.skills.filter((s) => !s.event_driven).every((s) => s.next_expected_at && s.next_expected_at > nowKstStr && s.expected_at === s.next_expected_at),
+  JSON.stringify(d.skills.map((s) => ({ id: s.id, next: s.next_expected_at, now: nowKstStr }))));
+const csSkill = d.skills.find((s) => s.id === "cs");
+check("cs 일정동기화는 즉시 훅 전용(월·목 14:00 정기 제거)",
+  csSkill?.event_driven === true && csSkill.expected_at === null && csSkill.next_expected_at === null
+  && csSkill.status !== "late" && !csSkill.schedule.includes("14:00"),
+  JSON.stringify(csSkill));
 check("구성도·헬스·스킬 카드 렌더",
   admin.includes('"인프라 구성도"') && admin.includes('"자동 스킬 실행 상태"')
   && admin.includes("${infraHtml}") && admin.includes("${skillsHtml}"));
@@ -76,10 +85,12 @@ check("구성도 수동 헬스체크 새로고침·체크 중 표시",
   admin.includes("infra-refresh-btn") && admin.includes("헬스체크 진행 중")
   && admin.includes('checking: "체크 중"') && admin.includes("infra-dot-checking")
   && readFileSync(new URL("../public/style.css", import.meta.url), "utf8").includes(".infra-status-checking"));
-check("구성도 연결 정확성 (폰트 양쪽 기기·cs 정기·Worker 환율)",
+check("구성도 연결 정확성 (폰트 양쪽 기기·cs 즉시 훅 전용·Worker 환율)",
   admin.includes('["iphone", "cdn"') && admin.includes('["pc", "cdn"')
-  && admin.includes('["skills", "gcal"') && admin.includes('["worker", "yahoo"')
-  && admin.includes('"iphone>cdn"') && admin.includes('"skills>gcal"') && admin.includes('"worker>yahoo"'));
+  && !admin.includes('["skills", "gcal"') && admin.includes('["hook", "gcal"')
+  && admin.includes('["worker", "yahoo"')
+  && admin.includes('"iphone>cdn"') && !admin.includes('"skills>gcal"')
+  && admin.includes('"hook>gcal"') && admin.includes('"worker>yahoo"'));
 
 // 구성도 간격 통일: 노드-노드 40, 노드-영역 경계 24(상단 이름 자리 56), 영역-영역 64
 const infraLayout = Function("return " + admin.match(/const INFRA_LAYOUT = (\{[\s\S]*?\n\});/)[1])();
