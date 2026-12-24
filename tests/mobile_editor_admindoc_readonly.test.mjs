@@ -52,11 +52,16 @@ check("보기 전용 편집 어포던스 숨김 CSS",
   && css.includes(".block-editor.blk-readonly .blk-handle"));
 
 // ---- 관리 문서 프런트 보기 전용 ----
-check("상세 보기 전용(원문·삭제 없음, 제목·날짜 텍스트)",
+check("상세 보기 전용(원문·삭제·제목 없음, 날짜 텍스트)",
   notesJs.includes('const readOnly = kind === "admindoc";')
-  && notesJs.includes("note-title-readonly")
+  && !notesJs.includes("note-title-readonly")
   && notesJs.includes("note-date-readonly")
-  && notesJs.includes("보기 전용"));
+  && notesJs.includes("보기 전용")
+  && notesJs.includes("note-item--admindoc")
+  && notesJs.includes("note-list-head--admindoc")
+  && notesJs.includes('kind === "admindoc" ? "" : `<span>${sortHeadHtml(st, NOTE_COLUMNS[0])}</span>`')
+  && notesJs.includes('const label = kind === "admindoc" ? (p.date || "—") : p.title;')
+  && notesJs.includes('placeholder="${kind === "admindoc" ? "본문 검색" : "제목·본문 검색"}"'));
 check("목록 문서 추가·컬럼 추가 버튼 없음",
   notesJs.includes('kind === "admindoc" ? "" : \'<button class="btn note-col-add-btn"')
   && notesJs.includes('kind === "admindoc" ? "" : `<button class="btn btn-primary note-add-btn"'));

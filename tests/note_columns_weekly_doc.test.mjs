@@ -326,6 +326,68 @@ check("기준 시각 초기화 이후 신규 5xx 3건 → 다시 '주의' 반영
 const protRes = await call("PUT", "/api/settings/condition_reset_at", { value: "2099-01-01 00:00:00" });
 check("condition_reset_at 범용 settings PUT 403 차단", protRes.status === 403, String(protRes.status));
 
+// 9) 외부 프록시 502(news/weather/fx/indices)는 req_stats 5xx에 집계돼도 내부 오류율·주의에서 제외
+sqlite.prepare("UPDATE api_errors SET created_at = datetime('now', '-5 seconds') WHERE message LIKE 'post-reset err %'").run();
+const rst2 = await call("POST", "/api/admin/condition-reset", {});
+check("외부 프록시 테스트 전 초기화 200", rst2.status === 200);
+const kNow = new Date(Date.now() + 9 * 3600000);
+const kDay = kNow.toISOString().slice(0, 10);
+const kHour = kNow.getUTCHours();
+const insReq = sqlite.prepare(
+  `INSERT INTO req_stats (day, hour, path_group, method, status_class, count)
+   VALUES (?, ?, ?, 'GET', ?, ?)
+   ON CONFLICT(day, hour, path_group, method, status_class) DO UPDATE SET count = count + excluded.count`);
+insReq.run(kDay, kHour, "/api/events", "2xx", 100);
+insReq.run(kDay, kHour, "/api/news", "5xx", 10);
+insReq.run(kDay, kHour, "/api/weather", "5xx", 5);
+insReq.run(kDay, kHour, "/api/fx", "5xx", 3);
+insReq.run(kDay, kHour, "/api/indices", "5xx", 2);
+insErrAt.run("weather", "GET", 502, "upstream 503", "+2 seconds");
+insErrAt.run("fx", "GET", 502, "fetch failed", "+2 seconds");
+insErrAt.run("indices", "GET", 502, "timeout", "+2 seconds");
+const mExtOnly = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const extErrArea = mExtOnly.data.condition_areas?.find((a) => a.name === "오류율");
+check("외부 프록시(news/weather/fx/indices) 502 다수여도 내부 5xx 0건·관찰 유지",
+  mExtOnly.status === 200
+  && mExtOnly.data.condition === "관찰"
+  && extErrArea?.status === "관찰"
+  && extErrArea?.detail.includes("내부 5xx 0건")
+  && extErrArea?.detail.includes("외부 3건")
+  && !extErrArea?.detail.includes("5xx율"),
+  JSON.stringify({ cond: mExtOnly.data.condition, extErrArea }));
+// req_1h_internal_5xx가 외부 프록시 502를 뺀 값인지 확인 + 초기화 비활성(1h 창) 상태에서도 외부 502는 5xx율 미산출
+sqlite.prepare("DELETE FROM settings WHERE user_id = 1 AND key = 'condition_reset_at'").run();
+sqlite.prepare("UPDATE api_errors SET created_at = datetime('now', '-2 hours') WHERE root IN ('events', 'expenses', 'notes')").run();
+const mExtNoReset = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const extNoResetArea = mExtNoReset.data.condition_areas?.find((a) => a.name === "오류율");
+check("초기화 비활성(1h 창)에서도 외부 502 다수는 관찰 유지·5xx율 미산출",
+  mExtNoReset.status === 200
+  && mExtNoReset.data.condition === "관찰"
+  && extNoResetArea?.status === "관찰"
+  && extNoResetArea?.detail.includes("내부 5xx 0건")
+  && !extNoResetArea?.detail.includes("5xx율"),
+  JSON.stringify({ cond: mExtNoReset.data.condition, extNoResetArea }));
+const statsExt = await call("GET", "/api/admin/stats");
+check("adminStats req_1h_internal_5xx 외부 502 제외",
+  statsExt.data.health_extra?.errors_live_breakdown?.req_1h_5xx >= 20
+  && statsExt.data.health_extra?.errors_live_breakdown?.req_1h_internal_5xx === 0,
+  JSON.stringify(statsExt.data.health_extra?.errors_live_breakdown));
+
+// 10) 지연시간은 단일 실측이 아니라 7일 중앙값 기준 판정 + 관리 문서 목록/상세 제목 숨김
+const latArea = mExtOnly.data.condition_areas?.find((a) => a.name === "지연시간");
+check("지연시간 7일 중앙값 기준 정상 판정 및 요약 표기",
+  latArea?.status === "정상"
+  && latArea?.detail.includes("7d중앙")
+  && latArea?.detail.includes("API 7일 중앙 100ms"),
+  JSON.stringify(latArea));
+check("관리 문서 목록/헤더/고정카드/상세 제목 제거 및 순번 옆 고정 버튼",
+  !notesJs.includes("note-title-readonly")
+  && notesJs.includes('kind === "admindoc" ? "" : `<span>${sortHeadHtml(st, NOTE_COLUMNS[0])}</span>`')
+  && notesJs.includes('? `<span class="note-check note-check--readonly"><span class="note-seq">${seq}</span>${notePinButtonHtml(n, kind)}</span>`')
+  && notesJs.includes('const label = kind === "admindoc" ? (p.date || "—") : p.title;')
+  && notesJs.includes('document.title = (readOnly ? (n?.date || cfg.label) : (n?.title || defaultTitle || cfg.label)) + " · KDJ Lighthouse";')
+  && notesJs.includes('placeholder="${kind === "admindoc" ? "본문 검색" : "제목·본문 검색"}"'));
+
 // md 스킬: API 토큰으로 주간 문서 생성 가능, 다른 admin은 여전히 차단
 const tokenCall = async (method, path, body) => {
   const res = await worker.fetch(new Request(HOST + path, {

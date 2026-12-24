@@ -8761,7 +8761,7 @@ async function handleConditionReset(db, actor) {
 // 오류율은 최근 1시간 회복 창(또는 기준 시각 초기화 이후)만 현재 등급에 반영하고,
 // 24시간 누적은 이력 참고로만 표시한다. 스킬 지연은 최대 '관찰'까지만 올린다.
 const CONDITION_LEVELS = ["정상", "관찰", "주의", "이상"];
-function evaluateAdminCondition(stats, { apiMedian7d = null } = {}) {
+function evaluateAdminCondition(stats, { dbMedian7d = null, statsMedian7d = null, apiMedian7d = null } = {}) {
   const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
   const lim = q.limits || {};
   const err24B = hx.errors_24h_breakdown || {};
@@ -8787,16 +8787,17 @@ function evaluateAdminCondition(stats, { apiMedian7d = null } = {}) {
     record("가용성", 0, `D1 연결 정상 (${h.db_ms ?? "-"}ms)`);
   }
 
-  // ② 오류율 (최근 1h 회복 창 또는 기준 시각 초기화 이후 기준 · 24h는 이력 참고)
+  // ② 오류율 (최근 1h 회복 창 또는 기준 시각 초기화 이후 기준 · 외부 프록시·클라/4xx 제외)
   const internal5xx = errLive.internal_5xx ?? 0;
   const externalErr = errLive.external ?? 0;
   const clientIgnored = errLive.client_ignored ?? 0;
   const resetActive = errLive.reset_active === true;
   const windowLabel = errLive.window_label || (resetActive ? "초기화 이후" : "최근 1h");
   const reqWinTotal = errLive.req_1h_total ?? 0;
-  const reqWin5xx = errLive.req_1h_5xx ?? 0;
-  // 초기화 직후 같은 시간대 req_stats 버킷에는 이전 5xx가 섞여 있으므로 초기화 후 1시간 동안은 비율 생략
-  const errRatePct = !resetActive && reqWinTotal >= 20 ? (reqWin5xx / reqWinTotal) * 100 : null;
+  const reqWinInternal5xx = errLive.req_1h_internal_5xx ?? errLive.req_1h_5xx ?? 0;
+  // 내부 5xx가 실제로 있을 때만 비율 판정 (외부 502·초기화 직전 버킷 오탐 방지)
+  const errRatePct = !resetActive && internal5xx > 0 && reqWinTotal >= 20
+    ? (reqWinInternal5xx / reqWinTotal) * 100 : null;
   let errLvl = 0;
   const errReasons = [];
   if (errRatePct != null) {
@@ -8817,29 +8818,35 @@ function evaluateAdminCondition(stats, { apiMedian7d = null } = {}) {
     errReasons,
   );
 
-  // ③ 지연시간
+  // ③ 지연시간 (단일 콜드 스타트 스파이크 대신 최근 7일 중앙값 우선, 표본 없을 때만 실측 폴백)
   const dbMs = h.db_ms;
   const statsMs = stats.perf?.current?.stats_ms;
+  const dbEval = dbMedian7d ?? dbMs;
+  const statsEval = statsMedian7d ?? statsMs;
+  const dbEvalTag = dbMedian7d != null ? "DB 7일 중앙" : "DB 응답";
+  const statsEvalTag = statsMedian7d != null ? "통계 7일 중앙" : "통계 집계";
   let latLvl = 0;
   const latReasons = [];
-  if (dbMs != null) {
-    if (dbMs >= 1500) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `DB 응답 ${Math.round(dbMs)}ms` }); }
-    else if (dbMs >= 500) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `DB 응답 ${Math.round(dbMs)}ms` }); }
-    else if (dbMs >= 200) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `DB 응답 ${Math.round(dbMs)}ms` }); }
+  if (dbEval != null) {
+    if (dbEval >= 2500) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `${dbEvalTag} ${Math.round(dbEval)}ms` }); }
+    else if (dbEval >= 1000) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `${dbEvalTag} ${Math.round(dbEval)}ms` }); }
+    else if (dbEval >= 300) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `${dbEvalTag} ${Math.round(dbEval)}ms` }); }
   }
-  if (statsMs != null) {
-    if (statsMs >= 3000) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `통계 집계 ${Math.round(statsMs)}ms` }); }
-    else if (statsMs >= 1000) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `통계 집계 ${Math.round(statsMs)}ms` }); }
-    else if (statsMs >= 500) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `통계 집계 ${Math.round(statsMs)}ms` }); }
+  if (statsEval != null) {
+    if (statsEval >= 5000) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `${statsEvalTag} ${Math.round(statsEval)}ms` }); }
+    else if (statsEval >= 2500) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `${statsEvalTag} ${Math.round(statsEval)}ms` }); }
+    else if (statsEval >= 1000) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `${statsEvalTag} ${Math.round(statsEval)}ms` }); }
   }
   if (apiMedian7d != null) {
-    if (apiMedian7d >= 2000) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
-    else if (apiMedian7d >= 800) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
-    else if (apiMedian7d >= 400) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
+    if (apiMedian7d >= 3000) { latLvl = Math.max(latLvl, 3); latReasons.push({ level: 3, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
+    else if (apiMedian7d >= 1500) { latLvl = Math.max(latLvl, 2); latReasons.push({ level: 2, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
+    else if (apiMedian7d >= 600) { latLvl = Math.max(latLvl, 1); latReasons.push({ level: 1, text: `API 7일 중앙 ${Math.round(apiMedian7d)}ms` }); }
   }
   record(
     "지연시간", latLvl,
-    `DB ${dbMs ?? "-"}ms · 통계 ${statsMs ?? "-"}ms${apiMedian7d != null ? ` · API 7일 중앙 ${Math.round(apiMedian7d)}ms` : ""}`,
+    `DB ${dbMs ?? "-"}ms${dbMedian7d != null ? `(7d중앙 ${Math.round(dbMedian7d)}ms)` : ""}`
+    + ` · 통계 ${statsMs ?? "-"}ms${statsMedian7d != null ? `(7d중앙 ${Math.round(statsMedian7d)}ms)` : ""}`
+    + `${apiMedian7d != null ? ` · API 7일 중앙 ${Math.round(apiMedian7d)}ms` : ""}`,
     latReasons,
   );
 
@@ -8980,7 +8987,11 @@ async function handleWeeklyDoc(request, env, db, actor) {
   const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
   const skills = stats.skills || [];
   const err24 = hx.errors_24h ?? 0;
-  const condEval = evaluateAdminCondition(stats, { apiMedian7d: medianWindow(0, 6, "api_ms") });
+  const condEval = evaluateAdminCondition(stats, {
+    dbMedian7d: medianWindow(0, 6, "db_ms"),
+    statsMedian7d: medianWindow(0, 6, "stats_ms"),
+    apiMedian7d: medianWindow(0, 6, "api_ms"),
+  });
   const condition = condEval.condition;
   const condReasonText = condEval.reasons.length ? ` (판정 근거: ${condEval.reasons.join(", ")})` : "";
   const condRows = condEval.areas.map((a) => `| ${a.name} | ${a.status} | ${a.detail} |`).join("\n");
@@ -9283,6 +9294,7 @@ async function adminStats(env, request, userDb = null) {
         >= STORAGE_WARN_PCT,
   };
 
+  const EXTERNAL_PROXY_ROOTS = new Set(["news", "weather", "fx", "indices"]);
   const classifyErrors = (rows) => {
     let internal5xx = 0, external = 0, clientIgnored = 0;
     for (const x of rows) {
@@ -9290,7 +9302,7 @@ async function adminStats(env, request, userDb = null) {
       const msg = String(x.message || "");
       if (x.root === "client-error" || (st >= 400 && st < 500)) {
         clientIgnored++;
-      } else if (x.root === "news" || /rss\s*(?:429|502|503|504)|timeout/i.test(msg)) {
+      } else if (EXTERNAL_PROXY_ROOTS.has(x.root) || /rss\s*(?:429|502|503|504)|timeout|upstream|fetch failed/i.test(msg)) {
         external++;
       } else if (!Number.isFinite(st) || st >= 500 || st === 0) {
         internal5xx++;
@@ -9309,6 +9321,15 @@ async function adminStats(env, request, userDb = null) {
     : apiErrorRows.filter((x) => x.created_at >= cutoff1h);
   const b24 = classifyErrors(errors24Rows);
   const bLive = classifyErrors(errorsLiveRows);
+  // 외부 프록시(news/weather/fx/indices)의 502를 제외한 최근 1시간 내부 5xx 건수
+  const ext1h5xx = errDetail.reduce((sum, x) => {
+    const isWin = (x.day === today && Number(x.hour) === kstHour)
+      || (x.day === prevHourDay && Number(x.hour) === prevHour);
+    const root = String(x.path_group || "").replace(/^\/api\//, "").split("/")[0];
+    return isWin && x.status_class === "5xx" && EXTERNAL_PROXY_ROOTS.has(root)
+      ? sum + (Number(x.c) || 0) : sum;
+  }, 0);
+  const req1hInternal5xx = Math.max(0, req1h_5xx - ext1h5xx);
 
   return {
     server_time: new Date().toISOString(),
@@ -9331,6 +9352,7 @@ async function adminStats(env, request, userDb = null) {
         ...bLive,
         req_1h_total: req1hTotal,
         req_1h_5xx: req1h_5xx,
+        req_1h_internal_5xx: req1hInternal5xx,
       },
     },
     skills: skillStatuses(skillEvidence, k),

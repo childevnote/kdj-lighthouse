@@ -3150,6 +3150,10 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .admin-docs-head .card-desc { margin-top: var(--sp-1); }
 .admin-docs-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; flex: none; }
 .admin-docs-reset-note { margin-top: var(--sp-1); font-size: 12.5px; color: var(--muted-foreground); }
+.note-item--admindoc .note-check--readonly { display: inline-flex; align-items: center; gap: 4px; }
+.note-item--admindoc .note-pin-btn { opacity: 0.45; }
+.note-item--admindoc:hover .note-pin-btn, .note-item--admindoc .note-pin-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .note-item--admindoc .note-pin-btn { opacity: 0.75; } }
 @media (max-width: 768px) {
   /* 사용자 컬럼이 있으면 카드 안에서만 가로 스크롤, 페이지 넘침 금지 */
   .note-list-card:not(.has-custom-cols) .note-list-head,
@@ -3159,6 +3163,10 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .note-list-card:not(.has-custom-cols) .note-list-head--project,
   .note-list-card:not(.has-custom-cols) .note-item--project {
     grid-template-columns: 44px minmax(0, 1fr) 72px 68px; column-gap: 5px;
+  }
+  .note-list-card:not(.has-custom-cols) .note-list-head--admindoc,
+  .note-list-card:not(.has-custom-cols) .note-item--admindoc {
+    grid-template-columns: 64px minmax(0, 1fr); column-gap: 8px;
   }
   .note-col-add-btn { grid-column: 2; grid-row: 2; width: 100%; min-height: 48px; }
   .note-list-controls .note-add-btn { grid-column: 3; grid-row: 2; width: 100%; }

@@ -218,8 +218,10 @@ function columnCellHtml(col, n, readOnly = false) {
 }
 const noteGridStyle = (kind, st) => {
   const cols = st.columns || [];
-  if (!cols.length && kind !== "project") return "";
-  const parts = ["76px", "minmax(160px, 1fr)"];
+  if (!cols.length && kind !== "project" && kind !== "admindoc") return "";
+  const isAdminDoc = kind === "admindoc";
+  const parts = ["76px"];
+  if (!isAdminDoc) parts.push("minmax(160px, 1fr)");
   if (kind === "project") parts.push("132px");
   let colMinW = 0;
   for (const c of cols) {
@@ -228,7 +230,7 @@ const noteGridStyle = (kind, st) => {
     colMinW += w;
   }
   parts.push("96px", "96px", "96px", "84px");
-  const minW = 76 + 160 + (kind === "project" ? 132 : 0) + colMinW + 96 * 3 + 84
+  const minW = 76 + (isAdminDoc ? 0 : 160) + (kind === "project" ? 132 : 0) + colMinW + 96 * 3 + 84
     + (parts.length - 1) * 14;
   return ` style="--note-grid:${parts.join(" ")};--note-minw:${minW}px"`;
 };
@@ -298,11 +300,11 @@ const pinnedSkeletonHtml = (kind, count = cachedPinnedCount(kind)) =>
       <div class="skel skel-line" style="width:180px;height:16px"></div>
       <div class="skel skel-line" style="width:90px;height:13px"></div></div>`).join("");
 const pinIconHtml = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l1 7 3 3H5l3-3 1-7Z"/><path d="M12 13v8"/></svg>`;
-const notePinButtonHtml = (n) => `<button type="button" class="note-pin-btn" data-pin-note="${n.id}"
-    aria-label="${esc(n.title)} 고정" title="고정">${pinIconHtml}</button>`;
+const notePinButtonHtml = (n, kind = "") => `<button type="button" class="note-pin-btn" data-pin-note="${n.id}"
+    aria-label="${kind === "admindoc" ? "문서 고정" : esc(n.title) + " 고정"}" title="고정">${pinIconHtml}</button>`;
 
 const noteCheckHtml = (n, seq, st, kind = "") => kind === "admindoc"
-  ? `<span class="note-check note-check--readonly"><span class="note-seq">${seq}</span></span>`
+  ? `<span class="note-check note-check--readonly"><span class="note-seq">${seq}</span>${notePinButtonHtml(n, kind)}</span>`
   : `
       <label class="note-check" title="선택">
         <input type="checkbox" data-note-check="${n.id}" ${st.selected.has(n.id) ? "checked" : ""}>
@@ -312,16 +314,17 @@ const noteCheckHtml = (n, seq, st, kind = "") => kind === "admindoc"
 const projectGroupOf = (n) => noteMeta(n).root || "기타";
 function noteItemHtml(kind, n, seq, st) {
   const badges = noteBadges(kind, n, st);
+  const isAdminDoc = kind === "admindoc";
   return `
-    <div class="note-item ${kind === "project" ? "note-item--project " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}"${noteGridStyle(kind, st)}>
+    <div class="note-item ${isAdminDoc ? "note-item--admindoc " : ""}${kind === "project" ? "note-item--project " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}"${noteGridStyle(kind, st)}>
       ${noteCheckHtml(n, seq, st, kind)}
-      <div class="event-main">
-        <div class="note-title-row"><div class="event-title">${esc(n.title)}</div>${notePinButtonHtml(n)}</div>
+      ${isAdminDoc ? "" : `<div class="event-main">
+        <div class="note-title-row"><div class="event-title">${esc(n.title)}</div>${notePinButtonHtml(n, kind)}</div>
         ${badges ? `<div class="note-badges">${badges}</div>` : ""}
         ${n.snippet ? `<div class="search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}
-      </div>
+      </div>`}
       ${kind === "project" ? `<div class="note-col-kind"><span class="badge tag-gray">${esc(projectGroupOf(n))}</span></div>` : ""}
-      ${(st.columns || []).map((c) => columnCellHtml(c, n, kind === "admindoc")).join("")}
+      ${(st.columns || []).map((c) => columnCellHtml(c, n, isAdminDoc)).join("")}
       <div class="note-col-date col-note-date">${n.date ? esc(n.date) : "—"}</div>
       <div class="note-col-date col-created">${noteCreated(n)}</div>
       <div class="note-col-date col-updated">${noteUpdated(n)}</div>
@@ -387,9 +390,9 @@ function customColumnHeadHtml(st, col, { readOnly = false } = {}) {
     aria-label="${esc(col.label)} 컬럼 삭제">×</button></div>`;
 }
 const noteListHeadHtml = (kind, st) => `
-  <div class="note-list-head ${kind === "project" ? "note-list-head--project" : ""}"${noteGridStyle(kind, st)}>
+  <div class="note-list-head ${kind === "admindoc" ? "note-list-head--admindoc " : ""}${kind === "project" ? "note-list-head--project" : ""}"${noteGridStyle(kind, st)}>
     <span></span>
-    <span>${sortHeadHtml(st, NOTE_COLUMNS[0])}</span>
+    ${kind === "admindoc" ? "" : `<span>${sortHeadHtml(st, NOTE_COLUMNS[0])}</span>`}
     ${kind === "project" ? `<span class="note-col-kind">${kindFilterHeadHtml({
       attr: "data-note-group-filter", options: projectGroupOptions(st),
       current: st.group, total: (st.groups || []).reduce((a, g) => a + g.c, 0) || st.totalAll,
@@ -678,12 +681,13 @@ function paintPinnedNotes(kind, el, st) {
   rememberPinnedCount(kind, notes.length);
   box.innerHTML = notes.map((p) => {
     const badges = kind === "worklog" ? worklogTagPills(p) : noteBadges(kind, p, st);
+    const label = kind === "admindoc" ? (p.date || "—") : p.title;
     return `<div class="card note-pinned-card" data-pinned-note="${p.id}">
       <span class="badge tag-red">고정</span>
       <button type="button" class="note-pinned-open" data-open-pinned="${p.id}"
-        aria-label="${esc(p.title)} 열기"><span class="note-pinned-title">${esc(p.title)}</span></button>
+        aria-label="${esc(label)} 열기"><span class="note-pinned-title">${esc(label)}</span></button>
       ${badges}
-      <span class="note-pinned-meta">${p.date ? esc(p.date) : ""}${p.body_len != null ? ` · ${num(p.body_len, 0)}자` : ""}</span>
+      <span class="note-pinned-meta">${kind === "admindoc" ? "" : (p.date ? esc(p.date) : "")}${p.body_len != null ? `${kind === "admindoc" ? "" : " · "}${num(p.body_len, 0)}자` : ""}</span>
       <button type="button" class="btn note-unpin-btn" data-unpin-note="${p.id}">고정 해제</button>
     </div>`;
   }).join("");
@@ -1032,7 +1036,7 @@ async function renderNoteDetail(kind, el, st, token) {
             <input data-role="nt-custom" data-column-id="${esc(c.id)}" type="text" maxlength="100"
               value="${esc(m.custom_columns?.[c.id] ?? "")}" placeholder="비워 둘 수 있음"></label>`).join("")}</div>`;
   }
-  document.title = (n?.title || defaultTitle || cfg.label) + " · KDJ Lighthouse";
+  document.title = (readOnly ? (n?.date || cfg.label) : (n?.title || defaultTitle || cfg.label)) + " · KDJ Lighthouse";
   el.innerHTML = `
     <div class="note-head">
       <button class="btn" data-role="note-back">← 목록</button>
@@ -1045,7 +1049,7 @@ async function renderNoteDetail(kind, el, st, token) {
     </div>
     <div class="card note-doc">
       ${readOnly
-        ? `<div class="note-title-input note-title-readonly">${esc(n?.title || defaultTitle)}</div>`
+        ? ""
         : `<input data-role="nt-title" type="text" class="note-title-input"
         placeholder="제목" value="${esc(n?.title || defaultTitle)}">`}
       ${noteBadges(kind, n || { meta: m }) ? `<div class="note-meta">${noteBadges(kind, n || { meta: m })}</div>` : ""}
@@ -1422,7 +1426,7 @@ export async function renderNotes(kind) {
     <div class="note-pinned-list" data-role="note-pinned">${pinnedSkeletonHtml(kind,
       st.pinnedNotes ? st.pinnedNotes.length : cachedPinnedCount(kind))}</div>
     <div class="filters note-list-controls${kind === "admindoc" ? " note-list-controls--readonly" : ""}">
-      <input type="search" data-role="note-q" placeholder="제목·본문 검색" value="${esc(st.query)}" class="search-input note-search-input">
+      <input type="search" data-role="note-q" placeholder="${kind === "admindoc" ? "본문 검색" : "제목·본문 검색"}" value="${esc(st.query)}" class="search-input note-search-input">
       <div class="note-filter-toolbar" data-role="note-toolbar" aria-label="노트 필터">
         ${toolbarSkel("연월", "note-month-select")}
         ${kind === "sermon" ? toolbarSkel("설교자", "note-preacher-select") : ""}
