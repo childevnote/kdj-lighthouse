@@ -4,7 +4,7 @@ import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMes
 import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState, skeletonHtml, filterChips } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
 import { syncIndicatorNow } from "../motion.js";
-import { barChart, bindTips, sparkline } from "../ui.js";
+import { barChart, bindTips, sparkline, openInfoModal } from "../ui.js";
 
 // 부위 자극 비율: 세부 근육 기준, 합계 100% 분석값 (주동근·협응근 비중)
 const ex = (name, sets, target, muscles) => ({ name, sets, target, muscles });
@@ -66,15 +66,16 @@ export const WORKOUT_DAYS = [
 ];
 
 export const MAX_WORKOUT_REST_DAYS = 4;
-// 루틴별 DAY 사이클 길이(cycleDays, 기본 6)와 DAY 제목(dayTitles).
-// 주 5일 루틴처럼 사이클이 6보다 짧으면 DAY 1~cycleDays만 돌고,
-// 제목도 루틴마다 다르게 표시한다 (예: 상체/하체/밀기/당기기/하체).
-export const DEFAULT_DAY_TITLES = WORKOUT_DAYS.map((d) => d.title);
-export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: false, cycleDays: 6, dayTitles: [...DEFAULT_DAY_TITLES] };
-// 빈 루틴: 기본 DAY 종목 없이 시작한다. 종목이 하나도 없어도 그대로 저장된다.
+export const MIN_WORKOUT_CYCLE_DAYS = 2;
+export const MAX_WORKOUT_CYCLE_DAYS = 7;
+// 루틴별 DAY 사이클 길이(2~7, 기존 기본 루틴 6·새 빈 루틴 기본 2)와 DAY 제목(dayTitles).
+// 사이클 길이만큼 DAY 1~cycleDays가 돌고, 제목도 루틴마다 다르게 표시한다.
+export const DEFAULT_DAY_TITLES = [...WORKOUT_DAYS.map((d) => d.title), "DAY 7"];
+export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, shiftHistory: [], extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: false, cycleDays: 6, dayTitles: DEFAULT_DAY_TITLES.slice(0, 6) };
+// 빈 루틴: 기본 DAY 종목 없이 2일 사이클로 시작한다. 종목이 하나도 없어도 그대로 저장된다.
 export const emptyWorkoutRoutineFields = () => ({ rest: true, restDow: 1, restDows: [1],
-  offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: true,
-  cycleDays: 6, dayTitles: [...DEFAULT_DAY_TITLES] });
+  offset: 0, shiftHistory: [], extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: true,
+  cycleDays: MIN_WORKOUT_CYCLE_DAYS, dayTitles: DEFAULT_DAY_TITLES.slice(0, MIN_WORKOUT_CYCLE_DAYS) });
 export function normalizeWeightsMap(weightsIn) {
   const weights = {};
   if (!weightsIn || typeof weightsIn !== "object" || Array.isArray(weightsIn)) return weights;
@@ -98,12 +99,29 @@ export function normalizeWeightsMap(weightsIn) {
 }
 const normalizeCycleDays = (v) => {
   const n = Number(v);
-  return Number.isInteger(n) && n >= 1 && n <= WORKOUT_DAYS.length ? n : WORKOUT_DAYS.length;
+  return Number.isInteger(n) && n >= MIN_WORKOUT_CYCLE_DAYS && n <= MAX_WORKOUT_CYCLE_DAYS ? n : 6;
 };
 const normalizeDayTitles = (titles, cycleDays) => Array.from({ length: cycleDays }, (_, i) => {
   const t = Array.isArray(titles) ? String(titles[i] ?? "").trim().slice(0, 20) : "";
-  return t || DEFAULT_DAY_TITLES[i];
+  return t || DEFAULT_DAY_TITLES[i] || `DAY ${i + 1}`;
 });
+const METRIC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export function normalizeShiftHistory(arr) {
+  if (!Array.isArray(arr)) return [];
+  const byDate = new Map();
+  for (const item of arr) {
+    const from = String(item?.from || "").trim();
+    const delta = Number(item?.delta);
+    if (!METRIC_DATE_RE.test(from) || !Number.isInteger(delta) || delta === 0 || delta < -366 || delta > 366) continue;
+    const sum = (byDate.get(from) || 0) + delta;
+    if (sum === 0) byDate.delete(from);
+    else byDate.set(from, Math.max(-366, Math.min(366, sum)));
+  }
+  return [...byDate.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-200)
+    .map(([from, delta]) => ({ from, delta }));
+}
 // 기준일: 2026-12-21(월) 휴식, 다음 날부터 DAY 1~6
 const ANCHOR = "2026-12-21";
 const mod = (n, m) => ((n % m) + m) % m;
@@ -117,11 +135,12 @@ const sortRestDows = (dows) => [...new Set(dows)]
   .slice(0, MAX_WORKOUT_REST_DAYS);
 
 // 날짜 → 루틴(DAY) 또는 null(휴식). 휴식일은 최대 4개 요일까지 지정할 수 있고,
-// 운동하는 날만 세어 DAY 1→6 순서를 그대로 이어 반복한다. 그래서 휴식이
+// 운동하는 날만 세어 DAY 1→N 순서를 그대로 이어 반복한다. 그래서 휴식이
 // 늘어도 DAY가 건너뛰거나 한 주 안에서 잘리지 않는다.
 // 예: 월·목 휴식 → 화 DAY 1, 수 DAY 2, 금 DAY 3, 토 DAY 4, 일 DAY 5,
 //     다음 화 DAY 6, 수 DAY 1 …
-// offset은 휴식 요일을 고정한 채 운동 할당만 이동한다:
+// offset은 기본 운동 회전이고, shiftHistory([{from, delta}])는 해당 날짜 이상에만
+// 누적 적용되어 밀기/당기기를 눌러도 과거 날짜의 할당이 바뀌지 않는다.
 // +1 = 하루 밀기, -1 = 하루 당기기 (월 휴식 + -1 → 화 DAY 2 … 일 DAY 1).
 // 구버전 plan(restDows·restDow 없음)은 offset이 휴식일까지 밀던 값이라,
 // 표시가 바뀌지 않게 휴식 요일로 환산하고 운동 회전은 0으로 정규화한다.
@@ -129,6 +148,7 @@ const routineFields = (src = {}) => {
   const cycleDays = normalizeCycleDays(src?.cycleDays);
   const base = { ...DEFAULT_WORKOUT_PLAN,
     offset: src?.offset,
+    shiftHistory: normalizeShiftHistory(src?.shiftHistory),
     extra: src?.extra || {}, sets: src?.sets || {}, replace: src?.replace || {},
     targets: src?.targets || {}, weights: normalizeWeightsMap(src?.weights),
     order: src?.order || {}, blank: !!src?.blank,
@@ -150,7 +170,6 @@ const routineFields = (src = {}) => {
   return { ...base, rest: restDows.length > 0,
     restDow: restDows[0] ?? null, restDows, offset };
 };
-const METRIC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 function normalizeMetricHistory(arr, min, max) {
   if (!Array.isArray(arr)) return [];
   const byDate = new Map();
@@ -245,7 +264,7 @@ export function normalizeWorkoutPlan(plan = DEFAULT_WORKOUT_PLAN) {
   // 옛 항목보다 우선하고 현재 루틴 항목에도 그대로 동기화된다 (자동 저장).
   const top = {};
   if (Array.isArray(src.routines) && src.routines.length) {
-    for (const k of ["rest", "restDow", "restDows", "offset", "extra", "sets", "replace", "targets", "weights", "order", "blank", "cycleDays", "dayTitles"]) {
+    for (const k of ["rest", "restDow", "restDows", "offset", "shiftHistory", "extra", "sets", "replace", "targets", "weights", "order", "blank", "cycleDays", "dayTitles"]) {
       if (k in src) top[k] = src[k];
     }
   }
@@ -330,18 +349,118 @@ function trainingOrdinal(dateIso, restDows) {
   }
   return days >= 0 ? count : -count;
 }
-// 루틴의 DAY 목록: 사이클 길이만큼만, 제목은 루틴 dayTitles를 쓴다.
+// 루틴의 DAY 목록: 사이클 길이(2~7)만큼 생성하며, DAY 7은 빈 기본 종목으로 둔다.
 export function workoutDaysOf(planArg) {
   const fields = routineFields(planArg || {});
-  return WORKOUT_DAYS.slice(0, fields.cycleDays)
-    .map((d, i) => ({ ...d, title: fields.dayTitles[i] || d.title }));
+  return Array.from({ length: fields.cycleDays }, (_, i) => {
+    const base = WORKOUT_DAYS[i] || { day: i + 1, title: `DAY ${i + 1}`, sub: "", exercises: [] };
+    return { ...base, day: i + 1, title: fields.dayTitles[i] || base.title };
+  });
+}
+export function effectiveOffsetAt(dateIso, planArg) {
+  const fields = routineFields(planArg || {});
+  let sum = Number(fields.offset) || 0;
+  for (const item of fields.shiftHistory) {
+    if (item.from <= dateIso) sum += item.delta;
+  }
+  return sum;
+}
+export function workoutPlanWithShiftFrom(planArg, delta, fromDateIso) {
+  const before = normalizeWorkoutPlan(planArg);
+  const d = Number(delta);
+  if (!Number.isInteger(d) || d === 0 || !METRIC_DATE_RE.test(String(fromDateIso || ""))) return before;
+  const shiftHistory = normalizeShiftHistory([...(before.shiftHistory || []), { from: fromDateIso, delta: d }]);
+  return normalizeWorkoutPlan({ ...before, shiftHistory });
+}
+export function routineDraftWithAddedDay(draft) {
+  if (!draft) return draft;
+  const cur = normalizeCycleDays(draft.cycleDays);
+  if (cur >= MAX_WORKOUT_CYCLE_DAYS) return draft;
+  const nextCycle = cur + 1;
+  const dayTitles = [...normalizeDayTitles(draft.dayTitles, cur), `DAY ${nextCycle}`];
+  return { ...draft, cycleDays: nextCycle, dayTitles };
+}
+export function routineDraftWithDeletedDay(draft, dayNo) {
+  if (!draft) return draft;
+  const cur = normalizeCycleDays(draft.cycleDays);
+  if (cur <= MIN_WORKOUT_CYCLE_DAYS || !Number.isInteger(dayNo) || dayNo < 1 || dayNo > cur) return draft;
+  const nextCycle = cur - 1;
+  const curTitles = normalizeDayTitles(draft.dayTitles, cur);
+  const dayTitles = curTitles.filter((_, i) => i + 1 !== dayNo);
+  const remapDayMap = (mapIn) => {
+    const out = {};
+    if (!mapIn || typeof mapIn !== "object") return out;
+    for (const [k, v] of Object.entries(mapIn)) {
+      const n = Number(k);
+      if (!Number.isInteger(n) || n < 1 || n > cur || n === dayNo) continue;
+      out[String(n > dayNo ? n - 1 : n)] = v;
+    }
+    return out;
+  };
+  // 기본 템플릿(blank: false)은 DAY 번호에 기본 종목이 묶여 있어, 삭제 시 남은 각 DAY의
+  // 실제 종목 목록을 extra에 고정(blank: true)해야 뒤 DAY의 종목이 엉키지 않는다.
+  if (!draft.blank) {
+    const days = workoutDaysOf(draft);
+    const extra = {};
+    const targets = {};
+    const weights = {};
+    const order = {};
+    let newDay = 1;
+    for (const d of days) {
+      if (d.day === dayNo) continue;
+      const exList = exercisesOfPlan(d, draft);
+      const key = String(newDay);
+      if (exList.length) {
+        extra[key] = exList.map((e) => ({
+          name: e.name,
+          sets: e.sets,
+          target: e.target ?? "",
+          ...(e.id ? { id: e.id } : {}),
+          ...(e.muscles?.length ? { muscles: e.muscles } : {}),
+        }));
+        targets[key] = Object.fromEntries(exList.map((e) => [e.name, e.target ?? ""]));
+        const dayWeights = {};
+        for (const e of exList) {
+          const arr = [...(e.weights || [])];
+          while (arr.length && arr[arr.length - 1] == null) arr.pop();
+          if (arr.length) dayWeights[e.name] = arr;
+        }
+        if (Object.keys(dayWeights).length) weights[key] = dayWeights;
+        order[key] = exList.map((e) => e.name);
+      }
+      newDay += 1;
+    }
+    return {
+      ...draft,
+      blank: true,
+      cycleDays: nextCycle,
+      dayTitles,
+      extra,
+      sets: {},
+      replace: {},
+      targets,
+      weights,
+      order,
+    };
+  }
+  return {
+    ...draft,
+    cycleDays: nextCycle,
+    dayTitles,
+    extra: remapDayMap(draft.extra),
+    sets: remapDayMap(draft.sets),
+    replace: remapDayMap(draft.replace),
+    targets: remapDayMap(draft.targets),
+    weights: remapDayMap(draft.weights),
+    order: remapDayMap(draft.order),
+  };
 }
 export function workoutRoutineForDate(dateIso, plan = DEFAULT_WORKOUT_PLAN) {
   const normalized = normalizeWorkoutPlan(plan);
   if (!normalized.routines.length) return null;
   if (normalized.restDows.includes(dowOfIso(dateIso))) return null;
   const index = trainingOrdinal(dateIso, normalized.restDows) - 1
-    - (Number(normalized.offset) || 0);
+    - effectiveOffsetAt(dateIso, normalized);
   return workoutDaysOf(normalized)[mod(index, normalized.cycleDays)];
 }
 export const workoutRestDows = (plan = DEFAULT_WORKOUT_PLAN) =>
@@ -368,14 +487,14 @@ export function workoutPlanWithRestDows(plan, restDows, referenceDate) {
   const beforeDate = firstTraining(before.restDows);
   const afterDate = firstTraining(nextRestDows);
   const beforeIndex = trainingOrdinal(beforeDate, before.restDows) - 1
-    - (Number(before.offset) || 0);
+    - effectiveOffsetAt(beforeDate, before);
   const cycle = before.cycleDays || WORKOUT_DAYS.length;
   const wanted = mod(trainingOrdinal(afterDate, nextRestDows) - 1 - beforeIndex, cycle);
-  const oldOffset = Number(before.offset) || 0;
+  const oldEffective = effectiveOffsetAt(afterDate, before);
   // offset은 사이클 길이로 나눈 나머지만 할당에 영향을 주므로 기존 값과 가장 가깝게 맞춘다
   const half = Math.floor(cycle / 2);
-  const delta = mod(wanted - oldOffset + half, cycle) - half;
-  return normalizeWorkoutPlan({ ...next, offset: oldOffset + delta });
+  const delta = mod(wanted - oldEffective + half, cycle) - half;
+  return normalizeWorkoutPlan({ ...next, offset: (Number(before.offset) || 0) + delta });
 }
 
 export const muscleText = (muscles) =>
@@ -586,9 +705,8 @@ export function exerciseGroupShare(muscles, groupId) {
 }
 export const muscleGroupOfPart = (part) =>
   WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part))?.id || null;
-// 기록 탭 날짜별 간단 부위 설명: 그날 기록한 세트마다 종목 자극 비율을
-// 큰 부위로 합산해 비중 높은 순 상위 3개만 보여준다 (예: 가슴 46% · 어깨 27%).
-export function workoutHistoryPartSummary(logRows, planArg, targets) {
+// 기록 탭 날짜별 주요 부위(상위 3개, 5% 이상): 필터·요약·공유 카드 공통 정본.
+export function workoutHistoryTopParts(logRows, planArg, targets) {
   const totals = new Map();
   let mapped = 0;
   for (const l of logRows || []) {
@@ -597,16 +715,40 @@ export function workoutHistoryPartSummary(logRows, planArg, targets) {
       exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
       const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part));
       if (!group) continue;
-      totals.set(group.label, (totals.get(group.label) || 0) + pct);
+      totals.set(group.id, (totals.get(group.id) || 0) + pct);
       mapped += pct;
     }
   }
-  if (!mapped) return "부위 정보 없음";
+  if (!mapped) return [];
   const ranked = [...totals.entries()]
-    .map(([label, value]) => ({ label, share: value / mapped * 100 }))
+    .map(([id, value]) => ({
+      id,
+      label: WORKOUT_MUSCLE_GROUPS.find((g) => g.id === id)?.label || id,
+      share: value / mapped * 100,
+    }))
     .sort((a, b) => b.share - a.share);
-  const shown = ranked.filter((r, i) => i === 0 || r.share >= 5).slice(0, 3);
+  return ranked.filter((r, i) => i === 0 || r.share >= 5).slice(0, 3);
+}
+export function workoutHistoryPartSummary(logRows, planArg, targets) {
+  const shown = workoutHistoryTopParts(logRows, planArg, targets);
+  if (!shown.length) return "부위 정보 없음";
   return shown.map((r) => `${r.label} ${Math.round(r.share)}%`).join(" · ");
+}
+// 공유 카드 미니 신체도용: 그날 자극받은 세부 근육별 상대 강도(0~1)를 계산한다.
+export function workoutDayStimulatedParts(logRows, planArg, targets) {
+  const totals = new Map();
+  for (const l of logRows || []) {
+    if (!isWorkoutSetRecorded(l)) continue;
+    for (const [part, pct] of expandMuscleParts(
+      exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
+      totals.set(part, (totals.get(part) || 0) + pct);
+    }
+  }
+  const maxVal = Math.max(0, ...totals.values());
+  const out = new Map();
+  if (maxVal <= 0) return out;
+  for (const [part, v] of totals.entries()) out.set(part, Math.min(1, v / maxVal));
+  return out;
 }
 
 // 자극 비율 정본은 D1 exercise_muscle_targets (API /api/workouts/targets).
@@ -1398,7 +1540,7 @@ let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
 let targetsLoaded = false; let targetsPromise = null;
 let pickerDataPromise = null;
-let historyLogs = null; let catalogQuery = ""; let catalogGroup = "all"; let volumeMode = "month";
+let historyLogs = null; let catalogQuery = ""; let catalogGroup = "all"; let historyGroup = "all"; let volumeMode = "month";
 let routineStatMode = "sets";
 let historyOpenDates = new Set(); // 기록 탭 날짜 카드 펼침 상태 (기본 전부 접힘)
 let exerciseCols = 2; let exerciseColsLoaded = false; let muscleDetailOpen = false;
@@ -2523,40 +2665,272 @@ function historyTabHtml() {
     byEx.get(key).sets.push(l);
   }
   historyByDateCache = byDate;
-  const dates = [...byDate.keys()].sort().reverse();
+  const allDates = [...byDate.keys()].sort().reverse();
+  const topPartsByDate = new Map(allDates.map((date) => {
+    const dayRows = [...byDate.get(date).values()].flatMap(({ sets }) => sets);
+    return [date, workoutHistoryTopParts(dayRows, plan, targetMuscles)];
+  }));
+  const groupCounts = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id,
+    g.id === "all"
+      ? allDates.length
+      : allDates.filter((d) => topPartsByDate.get(d).some((p) => p.id === g.id)).length]));
+  const activeGroup = WORKOUT_MUSCLE_GROUPS.some((g) => g.id === historyGroup) ? historyGroup : "all";
+  const dates = activeGroup === "all"
+    ? allDates
+    : allDates.filter((d) => topPartsByDate.get(d).some((p) => p.id === activeGroup));
   const openCount = dates.filter((d) => historyOpenDates.has(d)).length;
+  const groupFilterBar = `<div class="workout-history-filter">${filterChips(
+    WORKOUT_MUSCLE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: groupCounts.get(g.id) })),
+    activeGroup, { name: "workout-history-group", label: "기록 주요 부위 필터" })}</div>`;
   const toolbar = `<div class="workout-history-toolbar">
     <p class="card-desc workout-history-note">이전 기록은 읽기 전용입니다. 수정·삭제할 수 없습니다.</p>
     <span class="workout-history-actions">
       <button type="button" class="btn" data-workout-history-expand-all
-        ${openCount === dates.length ? "disabled" : ""}>전체 펼치기</button>
+        ${!dates.length || openCount === dates.length ? "disabled" : ""}>전체 펼치기</button>
       <button type="button" class="btn" data-workout-history-collapse-all
         ${openCount === 0 ? "disabled" : ""}>전체 접기</button>
     </span>
   </div>`;
-  return toolbar + dates.map((date) => {
-    const exs = [...byDate.get(date).values()];
-    const dayRows = exs.flatMap(({ sets }) => sets);
-    const doneRows = dayRows.filter((l) => l.done);
-    const doneSets = doneRows.length;
-    const dayVol = doneRows.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
-    const dayMissingBw = !hasBw && doneRows.some((l) => bodyweightLoadFactor(l.exercise) != null);
-    const dayVolText = dayVol > 0 || !dayMissingBw
-      ? `총 볼륨 ${Math.round(dayVol).toLocaleString("ko-KR")}kg`
-      : "총 볼륨 - (체중 미입력)";
-    const open = historyOpenDates.has(date);
-    const bodyId = `workout-history-${date}`;
-    return `<div class="card stack workout-history-day" data-workout-history-day="${esc(date)}">
-      <div class="workout-ex-head"><div class="workout-ex-main">
-        <h3 class="card-title">${esc(fmtDate(date))}</h3>
-        <p class="card-desc">주요 부위 ${esc(workoutHistoryPartSummary(dayRows, plan, targetMuscles))}</p>
-        <p class="card-desc">완료 ${doneSets}세트 · 종목 ${exs.length}개 · ${esc(dayVolText)}</p>
-      </div>
-      <button type="button" class="btn workout-history-toggle" data-workout-history-toggle="${esc(date)}"
-        aria-expanded="${open}" aria-controls="${bodyId}">${open ? "접기" : "펼치기"}</button></div>
-      <div class="workout-history-body" id="${bodyId}" ${open ? 'data-rendered="1"' : "hidden"}>${open ? historyDayBodyHtml(exs, hasBw) : ""}</div>
-    </div>`;
-  }).join("") + workoutCalcSummaryHtml();
+  const listHtml = !dates.length
+    ? `<div class="card stack">${emptyState("선택한 주요 부위의 운동 기록이 없습니다.")}</div>`
+    : dates.map((date) => {
+      const exs = [...byDate.get(date).values()];
+      const dayRows = exs.flatMap(({ sets }) => sets);
+      const doneRows = dayRows.filter((l) => l.done);
+      const doneSets = doneRows.length;
+      const dayVol = doneRows.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
+      const dayMissingBw = !hasBw && doneRows.some((l) => bodyweightLoadFactor(l.exercise) != null);
+      const dayVolText = dayVol > 0 || !dayMissingBw
+        ? `총 볼륨 ${Math.round(dayVol).toLocaleString("ko-KR")}kg`
+        : "총 볼륨 - (체중 미입력)";
+      const open = historyOpenDates.has(date);
+      const bodyId = `workout-history-${date}`;
+      return `<div class="card stack workout-history-day" data-workout-history-day="${esc(date)}">
+        <div class="workout-ex-head"><div class="workout-ex-main">
+          <h3 class="card-title">${esc(fmtDate(date))}</h3>
+          <p class="card-desc">주요 부위 ${esc(workoutHistoryPartSummary(dayRows, plan, targetMuscles))}</p>
+          <p class="card-desc">완료 ${doneSets}세트 · 종목 ${exs.length}개 · ${esc(dayVolText)}</p>
+        </div>
+        <div class="workout-history-day-actions">
+          <button type="button" class="btn workout-history-share" data-workout-history-share="${esc(date)}">공유</button>
+          <button type="button" class="btn workout-history-toggle" data-workout-history-toggle="${esc(date)}"
+            aria-expanded="${open}" aria-controls="${bodyId}">${open ? "접기" : "펼치기"}</button>
+        </div></div>
+        <div class="workout-history-body" id="${bodyId}" ${open ? 'data-rendered="1"' : "hidden"}>${open ? historyDayBodyHtml(exs, hasBw) : ""}</div>
+      </div>`;
+    }).join("");
+  return groupFilterBar + toolbar + listHtml + workoutCalcSummaryHtml();
+}
+const BODY_SHAPE_GROUPS = {
+  "전완": ["전완 굴곡근", "전완 신전근"],
+  "승모근 중·하부": ["승모근 중부", "승모근 하부"],
+  "광배근 상·하부": ["광배근 상부", "광배근 하부"],
+  "대둔근·중둔근": ["대둔근", "중둔근"],
+  "반건양근·반막양근": ["반건양근", "반막양근"],
+};
+export function buildWorkoutShareSvg({ date, partSummary, volumeText, doneSets, exerciseCount, stimulated, theme = "light" }) {
+  const isDark = theme === "dark";
+  const fg = isDark ? "#111111" : "#ffffff";
+  const sub = isDark ? "rgba(17,17,17,0.72)" : "rgba(255,255,255,0.78)";
+  const baseFill = isDark ? "rgba(17,17,17,0.16)" : "rgba(255,255,255,0.22)";
+  const idleFill = isDark ? "rgba(17,17,17,0.12)" : "rgba(255,255,255,0.16)";
+  const accent = "#fc4c02";
+  const shadow = isDark
+    ? "drop-shadow(0 2px 6px rgba(255,255,255,0.35))"
+    : "drop-shadow(0 3px 10px rgba(0,0,0,0.45))";
+  const intensityOf = (part) => {
+    if (stimulated?.has?.(part)) return stimulated.get(part);
+    const subs = BODY_SHAPE_GROUPS[part] || [];
+    let best = 0;
+    for (const s of subs) best = Math.max(best, stimulated?.get?.(s) || 0);
+    return best;
+  };
+  const renderBody = (shapes, offsetX) => {
+    // 원본 앞면(x:150..770, y:0..1024) / 뒷면(x:785..1405, y:0..1024) → 높이 330px로 축소 배치
+    const scale = 330 / 1024;
+    const srcX = shapes === BODY_FRONT ? 150 : 785;
+    const paths = shapes.map(({ part, d }) => {
+      if (part === "base") return `<path d="${d}" fill="${baseFill}"/>`;
+      const hit = intensityOf(part);
+      if (hit > 0) {
+        const op = (0.45 + 0.55 * hit).toFixed(2);
+        return `<path d="${d}" fill="${accent}" fill-opacity="${op}"/>`;
+      }
+      return `<path d="${d}" fill="${idleFill}"/>`;
+    }).join("");
+    return `<g transform="translate(${offsetX}, 785) scale(${scale.toFixed(5)}) translate(${-srcX}, 0)">${paths}</g>`;
+  };
+  const dateLabel = esc(fmtDate(date));
+  const partLabel = esc(partSummary || "부위 정보 없음");
+  const volLabel = esc(volumeText);
+  const setLabel = esc(`${doneSets}세트`);
+  const exLabel = esc(`${exerciseCount}종목`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350" viewBox="0 0 1080 1350">
+  <g style="filter:${shadow};font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Apple SD Gothic Neo','Malgun Gothic',sans-serif" text-anchor="middle">
+    <text x="540" y="138" fill="${sub}" font-size="38" font-weight="700" letter-spacing="-0.5">${dateLabel}</text>
+    <text x="540" y="198" fill="${fg}" font-size="40" font-weight="800" letter-spacing="-0.5">${partLabel}</text>
+    <text x="540" y="316" fill="${sub}" font-size="34" font-weight="700">총 볼륨</text>
+    <text x="540" y="424" fill="${fg}" font-size="112" font-weight="900" letter-spacing="-2">${volLabel}</text>
+    <text x="540" y="518" fill="${sub}" font-size="34" font-weight="700">완료 세트</text>
+    <text x="540" y="610" fill="${fg}" font-size="86" font-weight="900" letter-spacing="-1.5">${setLabel}</text>
+    <text x="540" y="688" fill="${sub}" font-size="34" font-weight="700">종목</text>
+    <text x="540" y="758" fill="${fg}" font-size="68" font-weight="800" letter-spacing="-1">${exLabel}</text>
+    ${renderBody(BODY_FRONT, 326)}
+    ${renderBody(BODY_BACK, 554)}
+    <text x="540" y="1215" fill="${fg}" font-size="40" font-weight="900" letter-spacing="6">KDJ LIGHTHOUSE</text>
+  </g>
+</svg>`;
+}
+async function renderShareSvgToPngBlob(svgStr) {
+  const svgBlob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(svgBlob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("이미지 렌더링에 실패했습니다."));
+      i.src = url;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = 1080;
+    canvas.height = 1350;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise((resolve, reject) =>
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("PNG 생성에 실패했습니다."))), "image/png"));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+function openWorkoutShareModal(date) {
+  const exMap = historyByDateCache.get(date);
+  if (!exMap) return;
+  const exs = [...exMap.values()];
+  const dayRows = exs.flatMap(({ sets }) => sets);
+  const doneRows = dayRows.filter((l) => l.done);
+  const bw = Number(plan?.bodyWeightKg);
+  const hasBw = Number.isFinite(bw) && bw > 0;
+  const dayVol = doneRows.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
+  const dayMissingBw = !hasBw && doneRows.some((l) => bodyweightLoadFactor(l.exercise) != null);
+  const volumeText = dayVol > 0 || !dayMissingBw
+    ? `${Math.round(dayVol).toLocaleString("ko-KR")} kg`
+    : "-";
+  const partSummary = workoutHistoryPartSummary(dayRows, plan, targetMuscles);
+  const stimulated = workoutDayStimulatedParts(dayRows, plan, targetMuscles);
+  const basePayload = {
+    date,
+    partSummary,
+    volumeText,
+    doneSets: doneRows.length,
+    exerciseCount: exs.length,
+    stimulated,
+  };
+  let shareTheme = "light"; // light = 흰색 글자(어두운 사진 위), dark = 검정 글자(밝은 사진 위)
+  let previewUrl = null;
+  const revokePreview = () => {
+    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+  };
+  openInfoModal({
+    title: `${fmtDate(date)} 기록 공유`,
+    sub: "투명 배경 PNG(1080×1350) · 복사해서 사진이나 스토리에 바로 붙여넣기할 수 있습니다.",
+    bodyHtml: `
+      <div class="workout-share-modal">
+        <div class="workout-share-top">
+          <span class="workout-share-badge">TRANSPARENT PNG</span>
+          <div class="workout-share-theme">${segTabs(
+            [{ id: "light", label: "흰색 텍스트" }, { id: "dark", label: "검정 텍스트" }],
+            shareTheme, { dataAttr: "workout-share-theme", label: "공유 이미지 텍스트 색상" })}</div>
+        </div>
+        <div class="workout-share-stage theme-light" data-workout-share-stage>
+          <img class="workout-share-preview" data-workout-share-img alt="투명 배경 운동 기록 공유 미리보기">
+        </div>
+        <div class="workout-share-actions">
+          <button type="button" class="btn btn-primary" data-workout-share-copy>클립보드 복사</button>
+          <button type="button" class="btn" data-workout-share-download>PNG 다운로드</button>
+        </div>
+        <p class="card-desc workout-share-status" data-workout-share-status aria-live="polite">사진 배경 밝기에 맞춰 흰색/검정 텍스트를 전환할 수 있습니다.</p>
+      </div>`,
+  });
+  const modal = $("#info-modal");
+  const imgEl = modal?.querySelector("[data-workout-share-img]");
+  const stageEl = modal?.querySelector("[data-workout-share-stage]");
+  const statusEl = modal?.querySelector("[data-workout-share-status]");
+  const copyBtn = modal?.querySelector("[data-workout-share-copy]");
+  const dlBtn = modal?.querySelector("[data-workout-share-download]");
+  const setStatus = (t) => { if (statusEl) statusEl.textContent = t; };
+  const getSvg = () => buildWorkoutShareSvg({ ...basePayload, theme: shareTheme });
+  const refreshPreview = () => {
+    revokePreview();
+    const blob = new Blob([getSvg()], { type: "image/svg+xml;charset=utf-8" });
+    previewUrl = URL.createObjectURL(blob);
+    if (imgEl) imgEl.src = previewUrl;
+    if (stageEl) {
+      stageEl.classList.toggle("theme-light", shareTheme === "light");
+      stageEl.classList.toggle("theme-dark", shareTheme === "dark");
+    }
+    modal?.querySelectorAll("[data-workout-share-theme]").forEach((b) => {
+      const active = b.dataset.workoutShareTheme === shareTheme;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", String(active));
+    });
+    syncIndicatorNow(modal?.querySelector(".workout-share-theme .seg"));
+  };
+  refreshPreview();
+  modal?.querySelectorAll("[data-workout-share-theme]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const next = b.dataset.workoutShareTheme;
+      if (!next || next === shareTheme) return;
+      shareTheme = next;
+      refreshPreview();
+    }));
+  const triggerDownload = (blob) => {
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = u;
+    a.download = `workout-${date}-${shareTheme}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 1000);
+  };
+  copyBtn?.addEventListener("click", async () => {
+    copyBtn.disabled = true;
+    setStatus("투명 PNG 이미지를 생성하는 중입니다.");
+    try {
+      const pngBlob = await renderShareSvgToPngBlob(getSvg());
+      if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+        setStatus("클립보드에 투명 PNG를 복사했습니다. 스토리나 메신저에 바로 붙여넣기하세요.");
+      } else {
+        triggerDownload(pngBlob);
+        setStatus("이 브라우저는 이미지 클립보드 복사를 지원하지 않아 PNG 파일로 다운로드했습니다.");
+      }
+    } catch {
+      try {
+        const pngBlob = await renderShareSvgToPngBlob(getSvg());
+        triggerDownload(pngBlob);
+        setStatus("클립보드 복사 권한이 없어 PNG 파일로 대신 다운로드했습니다.");
+      } catch {
+        setStatus("공유 이미지를 만들지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      }
+    } finally {
+      copyBtn.disabled = false;
+    }
+  });
+  dlBtn?.addEventListener("click", async () => {
+    dlBtn.disabled = true;
+    setStatus("투명 PNG를 준비하는 중입니다.");
+    try {
+      const pngBlob = await renderShareSvgToPngBlob(getSvg());
+      triggerDownload(pngBlob);
+      setStatus("투명 PNG 파일을 다운로드했습니다.");
+    } catch {
+      setStatus("PNG 다운로드에 실패했습니다.");
+    } finally {
+      dlBtn.disabled = false;
+    }
+  });
 }
 
 // ---------- 설정 탭: 신체 지표(체중·골격근량 추이) + 루틴 목록·보기/수정 폼 (2열 1:3) ----------
@@ -2636,8 +3010,18 @@ function routineTabHtml() {
         <input type="text" maxlength="40" data-workout-routine-name data-routine-id="${esc(editing.id)}" value="${esc(editing.name)}"></label>
       ${settingsHtml(editing, editing.id)}
       ${routineWeeklyStatsHtml(editing)}
-      <div class="workout-routine-day-seg">${segTabs(workoutDaysOf(editing).map((d) => ({ id: d.day, label: `DAY ${d.day}` })),
-        Math.min(editingDay, workoutDaysOf(editing).length), { dataAttr: "routine-edit-day", label: "수정할 DAY" })}</div>
+      <div class="workout-routine-day-bar">
+        <div class="workout-routine-day-seg">${segTabs(workoutDaysOf(editing).map((d) => ({ id: d.day, label: `DAY ${d.day}` })),
+          Math.min(editingDay, workoutDaysOf(editing).length), { dataAttr: "routine-edit-day", label: "수정할 DAY" })}</div>
+        <div class="workout-routine-day-actions">
+          <button type="button" class="btn" data-routine-day-add
+            ${workoutDaysOf(editing).length >= MAX_WORKOUT_CYCLE_DAYS ? "disabled" : ""}
+            title="최대 ${MAX_WORKOUT_CYCLE_DAYS}일까지 추가할 수 있습니다">+ DAY 추가</button>
+          <button type="button" class="btn btn-danger" data-routine-day-delete="${Math.min(editingDay, workoutDaysOf(editing).length)}"
+            ${workoutDaysOf(editing).length <= MIN_WORKOUT_CYCLE_DAYS ? "disabled" : ""}
+            title="최소 ${MIN_WORKOUT_CYCLE_DAYS}일은 유지해야 합니다">DAY ${Math.min(editingDay, workoutDaysOf(editing).length)} 삭제</button>
+        </div>
+      </div>
       ${exerciseCardsHtml({ day: workoutDaysOf(editing)[Math.min(editingDay, workoutDaysOf(editing).length) - 1], planArg: editing,
         routineId: editing.id, mode: "routine" })}
     </div>`;
@@ -3399,6 +3783,13 @@ function bind(el, monday) {
     if (expandAll) expandAll.disabled = openCount === cards.length;
     if (collapseAll) collapseAll.disabled = openCount === 0;
   };
+  el.querySelectorAll('input[name="workout-history-group"]').forEach((radio) =>
+    radio.addEventListener("change", () => {
+      historyGroup = radio.value;
+      draw(el, monday);
+    }));
+  el.querySelectorAll("[data-workout-history-share]").forEach((btn) =>
+    btn.addEventListener("click", () => openWorkoutShareModal(btn.dataset.workoutHistoryShare)));
   el.querySelectorAll("[data-workout-history-toggle]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const date = btn.dataset.workoutHistoryToggle;
@@ -3449,7 +3840,7 @@ function bind(el, monday) {
           : `${DOW[targetDow]}요일을 휴식일로 추가했습니다. DAY 순서는 그대로 이어집니다.`);
     }));
 
-  // 순서 밀기/당기기 (운동 순서는 유지, 할당만 하루 이동)
+  // 순서 밀기/당기기 (휴식일과 지난 날짜는 유지, 오늘 이후 배정만 하루 이동)
   el.querySelectorAll("[data-workout-shift]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const ctx = routineContext(btn);
@@ -3458,9 +3849,13 @@ function bind(el, monday) {
       if (ctx.isDraftEdit) flushDraftInputs();
       const base = ctx.isDraftEdit ? editingDraft : target;
       const delta = Number(btn.dataset.workoutShift);
-      applyRoutinePatch(ctx, { offset: (Number(base.offset) || 0) + delta },
-        delta > 0 ? "휴식일은 그대로 두고 운동을 하루 밀었습니다."
-          : "휴식일은 그대로 두고 운동을 하루 당겼습니다.");
+      const nextHistory = normalizeShiftHistory([
+        ...(base.shiftHistory || []),
+        { from: todayIso(), delta },
+      ]);
+      applyRoutinePatch(ctx, { shiftHistory: nextHistory },
+        delta > 0 ? "지난 날짜와 휴식일은 유지하고 오늘 이후 운동을 하루 밀었습니다."
+          : "지난 날짜와 휴식일은 유지하고 오늘 이후 운동을 하루 당겼습니다.");
     }));
 
   const trimWeightKey = (weightsIn, dayNo, exKey, maxLen) => {

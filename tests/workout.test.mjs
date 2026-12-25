@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
 import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -847,8 +847,18 @@ check("요약 카드 글자·바 배치 통일",
   r5 = await call("GET", "/api/workouts/plan");
   check("주5일 루틴 조회 보존", r5.data.plan.routines[0].cycleDays === 5);
   r5 = await call("PUT", "/api/workouts/plan", { ...five,
-    routines: [{ ...five.routines[0], cycleDays: 7 }] });
-  check("사이클 길이 7 거부", r5.status === 400);
+    routines: [{ ...five.routines[0], cycleDays: 7, dayTitles: ["상체", "하체", "밀기", "당기기", "하체", "코어", "유산소"],
+      extra: { "7": [{ name: "플랭크", sets: 3 }] } }] });
+  check("사이클 길이 7 및 DAY 7 저장 허용", r5.status === 200
+    && r5.data.plan.routines[0].cycleDays === 7
+    && r5.data.plan.routines[0].dayTitles[6] === "유산소"
+    && r5.data.plan.routines[0].extra["7"][0].name === "플랭크");
+  r5 = await call("PUT", "/api/workouts/plan", { ...five,
+    routines: [{ ...five.routines[0], cycleDays: 1 }] });
+  check("사이클 길이 1 거부(최소 2)", r5.status === 400);
+  r5 = await call("PUT", "/api/workouts/plan", { ...five,
+    routines: [{ ...five.routines[0], cycleDays: 8 }] });
+  check("사이클 길이 8 거부(최대 7)", r5.status === 400);
   r5 = await call("PUT", "/api/workouts/plan", { ...five,
     routines: [{ ...five.routines[0],
       extra: { "6": [{ name: "랫 풀다운", sets: 3 }] } }] });
@@ -1334,6 +1344,144 @@ check("요약 카드 글자·바 배치 통일",
     && workoutTabSrc.includes('if (current.todayOnly)')
     && workoutTabSrc.includes('if (btn.dataset.todayOnly === "1")')
     && workoutTabSrc.includes("루틴 자체는 수정되지 않습니다"));
+}
+
+// 2번: 밀기/당기기 오늘 이후(>= fromDate)만 적용, 과거 날짜 유지
+{
+  const basePlan = normalizeWorkoutPlan({
+    name: "푸시풀하체", activeRoutineId: "r-shift",
+    routines: [{
+      id: "r-shift", name: "푸시풀하체", rest: true, restDows: [1], offset: 0,
+      extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {},
+    }],
+  });
+  // 기본: 12-22 화 DAY1, 12-23 수 DAY2, 12-24 목 DAY3, 12-25 금 DAY4, 12-26 토 DAY5
+  const shifted = workoutPlanWithShiftFrom(basePlan, 1, "2026-12-25");
+  check("밀기(+1) 적용 시 어제까지는 고정·오늘 이후만 이동",
+    workoutRoutineForDate("2026-12-22", shifted)?.day === 1
+    && workoutRoutineForDate("2026-12-23", shifted)?.day === 2
+    && workoutRoutineForDate("2026-12-24", shifted)?.day === 3
+    && workoutRoutineForDate("2026-12-25", shifted)?.day === 3
+    && workoutRoutineForDate("2026-12-26", shifted)?.day === 4
+    && effectiveOffsetAt("2026-12-24", shifted) === 0
+    && effectiveOffsetAt("2026-12-25", shifted) === 1);
+  // 같은 날 밀기(+1) 후 당기기(-1) 하면 0으로 상쇄 정리
+  const cancelled = workoutPlanWithShiftFrom(shifted, -1, "2026-12-25");
+  check("같은 날 밀기·당기기 상쇄 정리",
+    cancelled.shiftHistory.length === 0
+    && workoutRoutineForDate("2026-12-25", cancelled)?.day === 4);
+  // 여러 날 누적 이력
+  const multi = workoutPlanWithShiftFrom(shifted, -2, "2026-12-26");
+  check("날짜별 shiftHistory 누적 계산",
+    effectiveOffsetAt("2026-12-24", multi) === 0
+    && effectiveOffsetAt("2026-12-25", multi) === 1
+    && effectiveOffsetAt("2026-12-26", multi) === -1);
+  // 서버 API 저장·조회·검증
+  let rs = await call("PUT", "/api/workouts/plan", {
+    name: "푸시풀하체", activeRoutineId: "r-shift",
+    routines: [{
+      id: "r-shift", name: "푸시풀하체", rest: true, restDows: [1], offset: 0,
+      shiftHistory: [{ from: "2026-12-25", delta: 1 }, { from: "2026-12-25", delta: 1 }, { from: "2026-12-26", delta: -1 }],
+    }],
+  });
+  check("서버 shiftHistory 저장·같은 날짜 병합",
+    rs.status === 200
+    && rs.data.plan.routines[0].shiftHistory.length === 2
+    && rs.data.plan.routines[0].shiftHistory[0].delta === 2
+    && rs.data.plan.routines[0].shiftHistory[1].delta === -1);
+  rs = await call("PUT", "/api/workouts/plan", {
+    name: "푸시풀하체", activeRoutineId: "r-shift",
+    routines: [{
+      id: "r-shift", name: "푸시풀하체", rest: true, restDows: [1], offset: 0,
+      shiftHistory: [{ from: "2026-02-30", delta: 1 }],
+    }],
+  });
+  check("서버 shiftHistory 잘못된 날짜 400", rs.status === 400);
+}
+
+// 3번: 기록 탭 주요 부위 필터 + 스트라바 스타일 투명 PNG 공유 SVG
+{
+  const pushDay = [
+    { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", reps: 8, done: 1 },
+    { exercise: "덤벨 레터럴 레이즈", exercise_id: "routine:덤벨 레터럴 레이즈", reps: 12, done: 1 },
+  ];
+  const topParts = workoutHistoryTopParts(pushDay, null, {});
+  const stim = workoutDayStimulatedParts(pushDay, null, {});
+  const lightSvg = buildWorkoutShareSvg({
+    date: "2026-12-25", partSummary: "가슴 47% · 어깨 35%",
+    volumeText: "4,800 kg", doneSets: 12, exerciseCount: 4, stimulated: stim, theme: "light",
+  });
+  const darkSvg = buildWorkoutShareSvg({
+    date: "2026-12-25", partSummary: "가슴 47% · 어깨 35%",
+    volumeText: "4,800 kg", doneSets: 12, exerciseCount: 4, stimulated: stim, theme: "dark",
+  });
+  check("기록 주요 부위 추출·미니 신체도 자극 강도·투명 공유 SVG(흰/검)",
+    topParts.map((p) => p.id).includes("chest")
+    && topParts.map((p) => p.id).includes("shoulders")
+    && !topParts.map((p) => p.id).includes("legs")
+    && stim.get("측면 삼각근") > 0 && stim.get("대흉근 중부") > 0
+    && lightSvg.startsWith("<svg") && !lightSvg.includes("<rect")
+    && lightSvg.includes('fill="#ffffff"') && lightSvg.includes('fill="#fc4c02"')
+    && lightSvg.includes("4,800 kg") && lightSvg.includes("12세트") && lightSvg.includes("4종목")
+    && darkSvg.includes('fill="#111111"'));
+  check("기록 탭 주요부위 필터·공유 버튼·투명 모달 UI",
+    workoutTabSrc.includes('name: "workout-history-group"')
+    && workoutTabSrc.includes("data-workout-history-share")
+    && workoutTabSrc.includes("openWorkoutShareModal")
+    && workoutTabSrc.includes("data-workout-share-copy")
+    && workoutTabSrc.includes("data-workout-share-download")
+    && workoutTabSrc.includes("data-workout-share-theme")
+    && styleCss.includes(".workout-share-stage.theme-light")
+    && styleCss.includes(".workout-share-stage.theme-dark"));
+}
+
+// 4번: 루틴 DAY 수(기본 2·최소 2·최대 7, 기존 6 유지 및 임의 DAY 삭제)
+{
+  const blank = emptyWorkoutRoutineFields();
+  check("새 빈 루틴 기본 2일(최소 2·최대 7)",
+    MIN_WORKOUT_CYCLE_DAYS === 2 && MAX_WORKOUT_CYCLE_DAYS === 7
+    && blank.cycleDays === 2 && blank.dayTitles.length === 2
+    && workoutDaysOf(blank).length === 2);
+  let cur = blank;
+  for (let i = 0; i < 10; i++) cur = routineDraftWithAddedDay(cur);
+  check("DAY 추가 최대 7일 상한", cur.cycleDays === 7 && workoutDaysOf(cur).length === 7
+    && workoutDaysOf(cur)[6].day === 7 && workoutDaysOf(cur)[6].title === "DAY 7");
+  // 임의 DAY 삭제 시 뒤 DAY 데이터(extra/targets/weights/order/dayTitles) 앞으로 당김
+  const withData = {
+    ...blank, cycleDays: 4, dayTitles: ["A", "B", "C", "D"],
+    extra: {
+      "1": [{ name: "종목1", sets: 3, target: "10", id: "custom:1", muscles: [] }],
+      "2": [{ name: "종목2", sets: 3, target: "10", id: "custom:2", muscles: [] }],
+      "3": [{ name: "종목3", sets: 4, target: "8", id: "custom:3", muscles: [] }],
+      "4": [{ name: "종목4", sets: 2, target: "12", id: "custom:4", muscles: [] }],
+    },
+    targets: { "1": { "종목1": "10" }, "2": { "종목2": "10" }, "3": { "종목3": "8" }, "4": { "종목4": "12" } },
+    weights: { "3": { "종목3": [50, 50] } },
+    order: { "3": ["종목3"] },
+  };
+  const afterDel2 = routineDraftWithDeletedDay(withData, 2);
+  check("DAY 2 삭제 시 DAY 3·4가 DAY 2·3으로 당겨짐",
+    afterDel2.cycleDays === 3
+    && afterDel2.dayTitles.join("/") === "A/C/D"
+    && afterDel2.extra["1"][0].name === "종목1"
+    && afterDel2.extra["2"][0].name === "종목3"
+    && afterDel2.extra["3"][0].name === "종목4"
+    && afterDel2.weights["2"]["종목3"][0] === 50
+    && !afterDel2.extra["4"]);
+  // 최소 2일 미만 삭제 차단
+  const atTwo = routineDraftWithDeletedDay(afterDel2, 1);
+  const blocked = routineDraftWithDeletedDay(atTwo, 1);
+  check("최소 2일 유지(더 이상 삭제 불가)", atTwo.cycleDays === 2 && blocked.cycleDays === 2);
+  // 기존 기본 6일 루틴(blank: false)에서 DAY 1 삭제해도 남은 DAY 2(풀) 종목이 새 DAY 1에 그대로 유지
+  const std6 = normalizeWorkoutPlan({ rest: true, restDows: [1], offset: 0 }).routines[0];
+  const stdAfterDel1 = routineDraftWithDeletedDay(std6, 1);
+  check("기존 6일 루틴 DAY 1 삭제 시 DAY 2(풀) 종목 유지·2일까지 축소 가능",
+    std6.cycleDays === 6
+    && stdAfterDel1.cycleDays === 5
+    && stdAfterDel1.dayTitles[0] === "풀"
+    && exercisesOfPlan(workoutDaysOf(stdAfterDel1)[0], stdAfterDel1)[0].name === "풀업"
+    && workoutTabSrc.includes("data-routine-day-add")
+    && workoutTabSrc.includes("data-routine-day-delete"));
 }
 
 finish();

@@ -2973,6 +2973,37 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   font-size: 11px; font-weight: 750; line-height: 1.3; background: var(--muted); color: var(--muted-foreground); }
 .workout-history-badge.done { background: color-mix(in srgb, var(--foreground) 10%, transparent); color: var(--foreground); }
 .workout-history-badge.failure { background: color-mix(in srgb, var(--up) 12%, transparent); color: var(--up); }
+.workout-history-filter { margin-bottom: var(--sp-3); }
+.workout-history-day-actions { display: inline-flex; align-items: center; gap: var(--sp-2); flex: none; margin-left: auto; }
+.workout-history-day-actions .btn { min-height: 36px; white-space: nowrap; }
+.workout-share-modal { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.workout-share-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.workout-share-badge { display: inline-flex; align-items: center; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: var(--muted-foreground); }
+.workout-share-stage { display: flex; align-items: center; justify-content: center; padding: var(--sp-3); border-radius: var(--radius); border: 1px solid var(--border); overflow: hidden; }
+.workout-share-stage.theme-light {
+  background-color: #2f2f2f;
+  background-image:
+    linear-gradient(45deg, #424242 25%, transparent 25%),
+    linear-gradient(-45deg, #424242 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #424242 75%),
+    linear-gradient(-45deg, transparent 75%, #424242 75%);
+  background-size: 24px 24px;
+  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+}
+.workout-share-stage.theme-dark {
+  background-color: #e9e9e9;
+  background-image:
+    linear-gradient(45deg, #d6d6d6 25%, transparent 25%),
+    linear-gradient(-45deg, #d6d6d6 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d6d6d6 75%),
+    linear-gradient(-45deg, transparent 75%, #d6d6d6 75%);
+  background-size: 24px 24px;
+  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+}
+.workout-share-preview { display: block; width: 100%; max-width: 340px; max-height: 430px; object-fit: contain; }
+.workout-share-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.workout-share-actions .btn { width: 100%; min-height: 42px; justify-content: center; }
+.workout-share-status { margin: 0; text-align: center; }
 .workout-routine-list { display: flex; flex-direction: column; gap: var(--sp-3); }
 .workout-routine-row { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
 .workout-routine-row.active { border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); }
@@ -3013,6 +3044,10 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-routine-add-actions { display: inline-flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; }
 .workout-routine-row.editing { background: var(--muted); border-color: var(--foreground); }
 .workout-routine-edit .workout-settings { margin-top: var(--sp-4); }
+.workout-routine-day-bar { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-4); flex-wrap: wrap; }
+.workout-routine-day-bar .workout-routine-day-seg { flex: 1 1 260px; margin-top: 0; min-width: 0; overflow-x: auto; }
+.workout-routine-day-actions { display: inline-flex; align-items: center; gap: var(--sp-2); flex: none; margin-left: auto; }
+.workout-routine-day-actions .btn { min-height: 36px; white-space: nowrap; font-size: 13px; }
 .workout-routine-day-seg { margin-top: var(--sp-4); overflow-x: auto; }
 .workout-set-head-routine, .workout-ex-card .workout-set-routine {
   grid-template-columns: 36px minmax(0, 1fr) 24px; }
@@ -3022,6 +3057,8 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-rest .workout-routine-add-actions { margin: var(--sp-4) auto 0; justify-content: center; }
 @media (max-width: 640px) {
   .workout-routine-add-actions { margin-left: 0; }
+  .workout-routine-day-actions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; }
+  .workout-routine-day-actions .btn { width: 100%; justify-content: center; }
   .workout-set-head-routine, .workout-ex-card .workout-set-routine {
     grid-template-columns: 32px minmax(0, 1fr) 20px; }
   .workout-set-head-routine-weighted, .workout-ex-card .workout-set-routine-weighted {
