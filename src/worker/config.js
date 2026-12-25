@@ -96,5 +96,12 @@ export const EVENT_FOCUSES = new Set(["집중", "여유"]);
 export const NOTE_KINDS = new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail", "admindoc"]);
 export const SETTING_KEY_RE = /^[a-z0-9_.-]{1,64}$/i;
 
+// 설정 키 정본 목록 (RULES.md). 범용 settings API는 아래 키만 쓴다.
+// 전용 API·서버 내부 키는 범용 API로 조회·변경·삭제할 수 없다 (우회 차단).
+export const PROTECTED_SETTING_KEYS = new Set([
+  "session_version", "assets_seeded", "workout_plan", "weather_places", "news_stocks", "file_refs_backfilled", "workout_logs_migrated",
+  "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled", "note_columns", "condition_reset_at",
+]);
+
 export const enc = new TextEncoder();
 export const dec = new TextDecoder();

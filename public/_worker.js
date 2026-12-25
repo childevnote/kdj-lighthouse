@@ -98,6 +98,20 @@ var EVENT_PRIORITIES = /* @__PURE__ */ new Set(["\uC911\uC694\uB3C41", "\uC911\u
 var EVENT_FOCUSES = /* @__PURE__ */ new Set(["\uC9D1\uC911", "\uC5EC\uC720"]);
 var NOTE_KINDS = /* @__PURE__ */ new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail", "admindoc"]);
 var SETTING_KEY_RE = /^[a-z0-9_.-]{1,64}$/i;
+var PROTECTED_SETTING_KEYS = /* @__PURE__ */ new Set([
+  "session_version",
+  "assets_seeded",
+  "workout_plan",
+  "weather_places",
+  "news_stocks",
+  "file_refs_backfilled",
+  "workout_logs_migrated",
+  "name_lock_backfilled",
+  "name_alias_backfilled",
+  "field_locks_backfilled",
+  "note_columns",
+  "condition_reset_at"
+]);
 var enc = new TextEncoder();
 var dec = new TextDecoder();
 
@@ -261,7 +275,103 @@ function timingSafeEq(a, b) {
   return diff === 0;
 }
 
-// src/worker/index.js
+// src/worker/lib/validate.js
+function isValidDateStr(v) {
+  if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
+  const [y, m, d] = v.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+function isValidDateTimeStr(v) {
+  if (typeof v !== "string" || !EVENT_DATE_RE.test(v)) return false;
+  if (!isValidDateStr(v.slice(0, 10))) return false;
+  if (v.length > 10) {
+    const hh = Number(v.slice(11, 13)), mm = Number(v.slice(14, 16));
+    const ss = v.length > 16 ? Number(v.slice(17, 19)) : 0;
+    if (hh > 23 || mm > 59 || ss > 59) return false;
+  }
+  return true;
+}
+var likePat = (q) => "%" + String(q).replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+function nextMonthIso(ym) {
+  const [y, m] = String(ym).split("-").map(Number);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+}
+function addDaysIsoStr(ymd, delta) {
+  const [y, m, d] = String(ymd).slice(0, 10).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+function nextMinuteIso(ymhm) {
+  const str = String(ymhm).slice(0, 16);
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})([T ])(\d{2}):(\d{2})$/);
+  if (!m) return str + "\uFFFF";
+  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[5], +m[6] + 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}${m[4]}${String(dt.getUTCHours()).padStart(2, "0")}:${String(dt.getUTCMinutes()).padStart(2, "0")}`;
+}
+var snippetSql = (col) => `CASE WHEN instr(lower(COALESCE(${col}, '')), lower(?)) > 0
+  THEN substr(${col}, max(1, instr(lower(${col}), lower(?)) - 40), 140)
+  ELSE substr(COALESCE(${col}, ''), 1, 140) END`;
+function validatePriorityFocus(b) {
+  if (b.priority != null && b.priority !== "" && !EVENT_PRIORITIES.has(b.priority)) {
+    return "\uC911\uC694\uB3C4(priority) \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  }
+  if (b.focus != null && b.focus !== "" && !EVENT_FOCUSES.has(b.focus)) {
+    return "\uC9D1\uC911(focus) \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  }
+  return null;
+}
+function validateEvent(b) {
+  if (!b || !b.title || !String(b.title).trim()) return "\uC81C\uBAA9\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
+  if (!isValidDateTimeStr(b.date || "")) return "\uC2DC\uC791 \uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (b.end_date && !isValidDateTimeStr(b.end_date)) return "\uC885\uB8CC \uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (b.end_date && b.end_date.slice(0, 10) < b.date.slice(0, 10)) return "\uC885\uB8CC\uC77C\uC774 \uC2DC\uC791\uC77C\uBCF4\uB2E4 \uBE60\uB985\uB2C8\uB2E4.";
+  return null;
+}
+var normalizeExpenseMemo = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
+function validateExpense(b) {
+  if (!b || !b.name || !String(b.name).trim()) return "\uC774\uB984\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
+  if (b.paid_at && !isValidDateTimeStr(String(b.paid_at).slice(0, 16))) {
+    return "\uACB0\uC81C\uC77C\uC2DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  }
+  for (const f of ["amount", "actual", "card_discount", "prime"]) {
+    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && !Number.isFinite(Number(b[f]))) {
+      return `${f} \uAC12\uC740 \uC22B\uC790\uC5EC\uC57C \uD569\uB2C8\uB2E4.`;
+    }
+    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && Number(b[f]) < 0) {
+      return `${f} \uAC12\uC740 0 \uC774\uC0C1\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.`;
+    }
+  }
+  if (b.memo !== null && b.memo !== void 0 && b.memo !== "") {
+    if (typeof b.memo !== "string") return "\uBA54\uBAA8\uB294 \uBB38\uC790\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.";
+    if ([...b.memo.trim()].length > 100) return "\uBA54\uBAA8\uB294 \uCD5C\uB300 100\uC790\uAE4C\uC9C0 \uC785\uB825\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.";
+  }
+  const benefit = (Number(b.card_discount) || 0) + (Number(b.prime) || 0);
+  const base = Math.max(Number(b.amount) || 0, Number(b.actual) || 0);
+  if (benefit > 0 && base > 0 && benefit > base) {
+    return "\uD560\uC778+\uC801\uB9BD \uD569\uACC4\uAC00 \uACB0\uC81C \uAE08\uC561\uC744 \uB118\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.";
+  }
+  return null;
+}
+function validateNote(b, isUpdate = false) {
+  if (!b || !b.title || !String(b.title).trim()) return "\uC81C\uBAA9\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
+  if (!isUpdate && !NOTE_KINDS.has(b.kind)) return "\uBB38\uC11C \uC885\uB958(kind)\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (b.date && !isValidDateStr(b.date)) return "\uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (b.body !== void 0 && b.body !== null && typeof b.body !== "string") {
+    return "\uBCF8\uBB38\uC740 \uBB38\uC790\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.";
+  }
+  if (typeof b.meta === "string" && b.meta.trim() !== "") {
+    try {
+      JSON.parse(b.meta);
+    } catch {
+      return "\uBA54\uD0C0\uB370\uC774\uD130(meta) JSON \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+    }
+  }
+  return null;
+}
+
+// src/worker/lib/db.js
 function uidOf(dbOrCtx) {
   const n = Number(dbOrCtx?.__userId);
   return Number.isSafeInteger(n) && n >= 1 ? n : DEFAULT_USER_ID;
@@ -280,23 +390,734 @@ function withUserDb(db, userId) {
     }
   });
 }
-function isValidDateStr(v) {
-  if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
-  const [y, m, d] = v.split("-").map(Number);
-  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+async function ensureOnce(doneSet, db, fn) {
+  const cacheKey = db.__historyKey || db;
+  if (doneSet.has(cacheKey)) return;
+  await fn();
+  doneSet.add(cacheKey);
 }
-function isValidDateTimeStr(v) {
-  if (typeof v !== "string" || !EVENT_DATE_RE.test(v)) return false;
-  if (!isValidDateStr(v.slice(0, 10))) return false;
-  if (v.length > 10) {
-    const hh = Number(v.slice(11, 13)), mm = Number(v.slice(14, 16));
-    const ss = v.length > 16 ? Number(v.slice(17, 19)) : 0;
-    if (hh > 23 || mm > 59 || ss > 59) return false;
+var isDuplicateColErr = (e) => /duplicate column/i.test(String(e?.message || e));
+var isMissingSchemaErr = (e) => /no such (?:column|table)/i.test(String(e?.message || e));
+async function readWithSchemaFallback(queryFn, ensureFn) {
+  try {
+    return await queryFn();
+  } catch (e) {
+    if (!isMissingSchemaErr(e)) throw e;
+    await ensureFn();
+    return queryFn();
   }
-  return true;
 }
+function trackedDb(db, usage) {
+  const note = (meta, fallbackRead = 0, fallbackWritten = 0) => {
+    usage.queries++;
+    usage.rows_read += meta?.rows_read ?? fallbackRead;
+    usage.rows_written += meta?.rows_written ?? fallbackWritten;
+    if (meta?.size_after) usage.db_size = meta.size_after;
+  };
+  const wrapStmt = (stmt) => ({
+    bind: (...a) => wrapStmt(stmt.bind(...a)),
+    async all() {
+      const r = await stmt.all();
+      note(r.meta, r.results?.length ?? 0);
+      return r;
+    },
+    async first() {
+      const r = await stmt.all();
+      note(r.meta, r.results?.length ?? 0);
+      return r.results?.[0] ?? null;
+    },
+    async run() {
+      const r = await stmt.run();
+      note(r.meta, 0, r.meta?.changes ?? 0);
+      return r;
+    }
+  });
+  return {
+    __historyKey: db,
+    prepare: (sql) => wrapStmt(db.prepare(sql)),
+    // 복원 원자 적용: {sql, binds} 목록을 D1 batch(트랜잭션)로 실행
+    async batch(descs) {
+      if (typeof db.batch !== "function") {
+        await db.prepare("BEGIN").run();
+        const out = [];
+        try {
+          for (const d of descs) out.push(await wrapStmt(db.prepare(d.sql)).bind(...d.binds).run());
+          await db.prepare("COMMIT").run();
+        } catch (e) {
+          try {
+            await db.prepare("ROLLBACK").run();
+          } catch {
+          }
+          throw e;
+        }
+        return out;
+      }
+      const stmts = descs.map((d) => db.prepare(d.sql).bind(...d.binds));
+      const results = await db.batch(stmts);
+      for (const r of results) note(r.meta, 0, r.meta?.changes ?? 0);
+      return results;
+    }
+  };
+}
+async function execBatch(db, descs) {
+  if (!descs.length) return [];
+  if (typeof db.batch === "function") {
+    return db.batch(descs);
+  }
+  await db.prepare("BEGIN").run();
+  const results = [];
+  try {
+    for (const d of descs) results.push(await db.prepare(d.sql).bind(...d.binds).run());
+    await db.prepare("COMMIT").run();
+  } catch (e) {
+    try {
+      await db.prepare("ROLLBACK").run();
+    } catch {
+    }
+    throw e;
+  }
+  return results;
+}
+var IDEMPOTENCY_DDL = `CREATE TABLE IF NOT EXISTS idempotency_keys (
+  user_id INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, key)
+)`;
+var idempotencyReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureIdempotency(db) {
+  return ensureOnce(idempotencyReadyByDb, db, () => db.prepare(IDEMPOTENCY_DDL).run());
+}
+function idempotencyKeyOf(request, b) {
+  const raw = request.headers.get("idempotency-key") || (b && typeof b.idempotency_key === "string" ? b.idempotency_key : "");
+  const key = String(raw || "").trim();
+  return key && key.length <= 128 ? key : null;
+}
+async function findIdempotent(db, key) {
+  if (!key) return null;
+  await ensureIdempotency(db);
+  return db.prepare(
+    "SELECT entity, entity_id FROM idempotency_keys WHERE user_id = ? AND key = ?"
+  ).bind(uidOf(db), key).first();
+}
+function idempotencyDesc(key, entity, entityId, { fromHistoryLastId = false, userId = DEFAULT_USER_ID } = {}) {
+  if (!key) return null;
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
+  if (fromHistoryLastId) {
+    return {
+      sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
+            VALUES (?, ?, ?, (SELECT entity_id FROM history WHERE id = last_insert_rowid()), ?)`,
+      binds: [uid, key, entity, (/* @__PURE__ */ new Date()).toISOString()]
+    };
+  }
+  return {
+    sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
+          VALUES (?, ?, ?, ?, ?)`,
+    binds: [
+      uid,
+      key,
+      entity,
+      entityId == null ? null : String(entityId),
+      (/* @__PURE__ */ new Date()).toISOString()
+    ]
+  };
+}
+async function fetchRowById(db, table, id) {
+  return db.prepare(`SELECT * FROM ${table} WHERE user_id = ? AND id = ?`).bind(uidOf(db), id).first();
+}
+var VERSIONED_TABLES = ["notes", "expenses", "events", "assets", "holdings"];
+var versionReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureVersionColumns(db) {
+  return ensureOnce(versionReadyByDb, db, async () => {
+    const infos = await Promise.all(VERSIONED_TABLES.map(
+      (t) => db.prepare(`PRAGMA table_info(${t})`).all().then((r) => [t, r.results])
+    ));
+    for (const [t, cols] of infos) {
+      if (cols.length && !cols.some((c) => c.name === "version")) {
+        try {
+          await db.prepare(`ALTER TABLE ${t} ADD COLUMN version INTEGER NOT NULL DEFAULT 1`).run();
+        } catch (e) {
+          if (!isDuplicateColErr(e)) throw e;
+        }
+      }
+    }
+    await db.prepare("DROP INDEX IF EXISTS idx_holdings_user_qty").run().catch(() => {
+    });
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_holdings_user_eval_pos ON holdings(user_id, eval_krw DESC) WHERE qty > 0").run().catch(() => {
+    });
+  });
+}
+var notePinReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureNotePins(db) {
+  return ensureOnce(notePinReadyByDb, db, async () => {
+    const cols = (await db.prepare("PRAGMA table_info(notes)").all()).results;
+    if (!cols.length) return;
+    if (!cols.some((c) => c.name === "pinned_at")) {
+      let added = true;
+      try {
+        await db.prepare("ALTER TABLE notes ADD COLUMN pinned_at TEXT").run();
+      } catch (e) {
+        if (isDuplicateColErr(e)) added = false;
+        else throw e;
+      }
+      if (added) {
+        await db.prepare(
+          `UPDATE notes SET pinned_at = datetime('now')
+           WHERE user_id = ? AND kind = 'worklog'
+             AND replace(title, ' ', '') = '\uC77C\uC77C\uC5C5\uBB34\uC77C\uC9C0'`
+        ).bind(uidOf(db)).run();
+      }
+    }
+    await db.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at)"
+    ).run();
+  });
+}
+function versionConflict(before, b) {
+  if (!before || b == null || !("expected_version" in b) || b.expected_version == null) return null;
+  const expected = Number(b.expected_version);
+  if (!Number.isInteger(expected) || expected < 1) return "expected_version \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (expected !== Number(before.version ?? 1)) {
+    return "\uB2E4\uB978 \uACF3\uC5D0\uC11C \uBA3C\uC800 \uC218\uC815\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.";
+  }
+  return null;
+}
+var versionGuardSql = (b) => b != null && "expected_version" in b && b.expected_version != null ? " AND version = ?" : "";
+var FILE_REFS_DDL = `CREATE TABLE IF NOT EXISTS file_refs (
+  user_id INTEGER NOT NULL,
+  file_id INTEGER NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id INTEGER NOT NULL,
+  PRIMARY KEY (user_id, file_id, entity, entity_id)
+) WITHOUT ROWID`;
+var fileRefsReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureFileRefs(db) {
+  return ensureOnce(fileRefsReadyByDb, db, async () => {
+    await db.prepare(FILE_REFS_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_file_refs_entity ON file_refs(user_id, entity, entity_id)").run();
+  });
+}
+var filesSchemaReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureFilesSchema(db) {
+  return ensureOnce(filesSchemaReadyByDb, db, async () => {
+    const cols = new Set((await db.prepare("PRAGMA table_info(files)").all()).results.map((c) => c.name));
+    if (!cols.has("r2_key")) {
+      try {
+        await db.prepare("ALTER TABLE files ADD COLUMN r2_key TEXT").run();
+      } catch {
+      }
+    }
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_files_user_created ON files(user_id, created_at DESC)").run();
+  });
+}
+function extractFileIds(body) {
+  if (!body) return [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const m of String(body).matchAll(/\/api\/files\/(\d+)/g)) {
+    const fid = Number(m[1]);
+    if (Number.isSafeInteger(fid) && fid > 0) seen.add(fid);
+  }
+  return [...seen];
+}
+function fileRefSyncDescs(userId, entity, entityId, body, { useLastInsertId = false, deleteOld = true } = {}) {
+  const fids = extractFileIds(body);
+  const descs = [];
+  if (deleteOld && !useLastInsertId && entityId != null) {
+    descs.push({
+      sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ? AND entity_id = ?",
+      binds: [userId, entity, Number(entityId)]
+    });
+  }
+  for (const fid of fids) {
+    if (useLastInsertId) {
+      descs.push({
+        sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) VALUES (?, ?, ?, last_insert_rowid())",
+        binds: [userId, fid, entity]
+      });
+    } else if (entityId != null) {
+      descs.push({
+        sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) VALUES (?, ?, ?, ?)",
+        binds: [userId, fid, entity, Number(entityId)]
+      });
+    }
+  }
+  return descs;
+}
+
+// src/worker/lib/history.js
+var HISTORY_DDL = `CREATE TABLE IF NOT EXISTS history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id TEXT,
+  menu TEXT NOT NULL,
+  title TEXT,
+  action TEXT NOT NULL,
+  summary TEXT,
+  before_json TEXT,
+  after_json TEXT,
+  batch_id TEXT,
+  restored_from INTEGER
+)`;
+var HISTORY_IDX_DDL = `CREATE INDEX IF NOT EXISTS idx_history_user_id ON history(user_id, id DESC)`;
+var HISTORY_BYTES_EXPR = "length(CAST(COALESCE(before_json, '') AS BLOB)) + length(CAST(COALESCE(after_json, '') AS BLOB)) + length(CAST(COALESCE(summary, '') AS BLOB)) + length(CAST(COALESCE(title, '') AS BLOB))";
+var historyReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureHistory(db) {
+  return ensureOnce(historyReadyByDb, db, async () => {
+    await db.prepare(HISTORY_DDL).run();
+    await db.prepare(HISTORY_IDX_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_created ON history(user_id, created_at DESC)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_created ON history(user_id, actor, created_at DESC)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_entity_created ON history(user_id, actor, entity, created_at DESC)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_menu ON history(user_id, menu)").run();
+  });
+}
+var NOTE_KIND_LABELS = {
+  qt: "\uB9E4\uC77C\uBB35\uC0C1",
+  sermon: "\uC124\uAD50\uB178\uD2B8",
+  resume: "\uC774\uB825\uC11C",
+  project: "\uD504\uB85C\uC81D\uD2B8",
+  worklog: "\uC5C5\uBB34",
+  briefing: "\uBCF4\uACE0",
+  mail: "\uBA54\uC77C"
+};
+var ENTITY_COLUMNS = {
+  notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "pinned_at", "created_at", "updated_at", "version"],
+  expenses: [
+    "id",
+    "user_id",
+    "name",
+    "paid_at",
+    "amount",
+    "actual",
+    "card_discount",
+    "prime",
+    "total_spend_cum",
+    "total_actual_cum",
+    "month_perf_cum",
+    "month_benefit_cum",
+    "category",
+    "method",
+    "io",
+    "month",
+    "notion_url",
+    "source",
+    "name_locked",
+    "name_aliases",
+    "locked_fields",
+    "memo",
+    "created_at",
+    "updated_at",
+    "version"
+  ],
+  events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url", "version"],
+  holdings: [
+    "id",
+    "user_id",
+    "name",
+    "ticker",
+    "market",
+    "account",
+    "qty",
+    "avg_price",
+    "currency",
+    "purchase_fx",
+    "target_weight",
+    "current_price",
+    "eval_krw",
+    "return_rate",
+    "updated_at",
+    "version"
+  ],
+  reports: [
+    "id",
+    "user_id",
+    "date",
+    "kind",
+    "total_eval_krw",
+    "principal_krw",
+    "return_rate",
+    "fx_rate",
+    "fx_pnl_krw",
+    "body",
+    "created_at"
+  ],
+  transactions: [
+    "id",
+    "user_id",
+    "date",
+    "section",
+    "type",
+    "name",
+    "code",
+    "fx",
+    "qty",
+    "amount_krw",
+    "settle_krw",
+    "price_krw",
+    "fee_krw",
+    "tax_krw",
+    "amount_usd",
+    "settle_usd",
+    "price_usd",
+    "fee_usd",
+    "tax_usd",
+    "balance_qty",
+    "balance_krw",
+    "balance_usd",
+    "row_hash"
+  ],
+  assets: [
+    "id",
+    "user_id",
+    "name",
+    "kind",
+    "balance",
+    "monthly",
+    "base_date",
+    "maturity",
+    "memo",
+    "sort",
+    "created_at",
+    "updated_at",
+    "version"
+  ],
+  workout_logs: [
+    "id",
+    "user_id",
+    "date",
+    "exercise",
+    "exercise_id",
+    "set_no",
+    "weight",
+    "reps",
+    "to_failure",
+    "done",
+    "created_at",
+    "updated_at"
+  ],
+  registry: [
+    "id",
+    "user_id",
+    "menu",
+    "name",
+    "data_desc",
+    "add_method",
+    "skill",
+    "skill_path",
+    "schedule",
+    "cron_id",
+    "content",
+    "status",
+    "created_at",
+    "updated_at",
+    "applied_at"
+  ]
+};
+var ENTITY_META = {
+  notes: { menu: (r) => NOTE_KIND_LABELS[r?.kind] || "\uB178\uD2B8", title: (r) => r?.title },
+  expenses: { menu: () => "\uC9C0\uCD9C", title: (r) => r?.name },
+  events: { menu: () => "\uC77C\uC815", title: (r) => r?.title },
+  holdings: { menu: () => "\uC8FC\uC2DD", title: (r) => r?.name },
+  reports: { menu: () => "\uB9AC\uD3EC\uD2B8", title: (r) => r ? `${r.date} ${r.kind}` : null },
+  transactions: {
+    menu: () => "\uAC70\uB798\uB0B4\uC5ED",
+    title: (r) => r ? `${r.date} ${r.type}${r.name ? " " + r.name : ""}` : null
+  },
+  settings: {
+    menu: (r) => r?.key === "layout" ? "\uCE74\uB4DC \uBC30\uCE58" : "\uAD00\uB9AC",
+    title: (r) => ({
+      layout: "\uCE74\uB4DC \uBC30\uCE58",
+      theme: "\uD14C\uB9C8",
+      fx_card_mode: "\uD658\uC728 \uCE74\uB4DC \uD45C\uC2DC",
+      month_budget: "\uC6D4 \uC608\uC0B0",
+      asset_goal_amount: "\uC790\uC0B0 \uBAA9\uD45C\uC561",
+      asset_goal_date: "\uC790\uC0B0 \uBAA9\uD45C\uC77C",
+      asset_checklist: "\uC790\uC0B0 \uCCB4\uD06C\uB9AC\uC2A4\uD2B8",
+      asset_prescriptions: "\uD3EC\uD2B8\uD3F4\uB9AC\uC624 \uCC98\uBC29 \uBA54\uBAA8"
+    })[r?.key] || r?.key
+  },
+  passkeys: { menu: () => "\uC778\uC99D", title: () => "\uD328\uC2A4\uD0A4" },
+  registry: { menu: () => "\uAD00\uB9AC", title: (r) => r ? `\uB808\uC9C0\uC2A4\uD2B8\uB9AC ${r.menu} \xB7 ${r.name}` : null },
+  workout_logs: { menu: () => "\uC6B4\uB3D9", title: (r) => r ? `${r.date} ${r.exercise} ${r.set_no}\uC138\uD2B8` : null },
+  assets: { menu: () => "\uC790\uC0B0", title: (r) => r?.name },
+  // 파일 삭제 기록: 데이터(base64)는 보관하지 않으므로 복원 불가 (용량 관리 목적)
+  files: { menu: () => "\uAD00\uB9AC", title: (r) => r?.name },
+  history: { menu: () => "\uAD00\uB9AC", title: () => "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC" }
+};
+var HISTORY_FIELD_LABELS = {
+  title: "\uC81C\uBAA9",
+  body: "\uBCF8\uBB38",
+  date: "\uB0A0\uC9DC",
+  end_date: "\uC885\uB8CC\uC77C",
+  meta: "\uBA54\uD0C0",
+  name: "\uC774\uB984",
+  paid_at: "\uACB0\uC81C\uC77C\uC2DC",
+  amount: "\uAE08\uC561",
+  actual: "\uC2E4\uC9C0\uCD9C",
+  card_discount: "\uD560\uC778",
+  prime: "\uC801\uB9BD",
+  category: "\uBD84\uB958",
+  method: "\uACB0\uC81C\uC218\uB2E8",
+  io: "\uC9C0\uCD9C/\uC218\uC775",
+  source: "\uAE30\uB85D \uCD9C\uCC98",
+  name_locked: "\uC774\uB984 \uC7A0\uAE08",
+  name_aliases: "\uC774\uB984 \uBCC4\uCE6D",
+  locked_fields: "\uC218\uB3D9 \uC218\uC815 \uC7A0\uAE08",
+  done: "\uC644\uB8CC",
+  priority: "\uC911\uC694\uB3C4",
+  focus: "\uC9D1\uC911",
+  qty: "\uC218\uB7C9",
+  avg_price: "\uD3C9\uADE0\uB9E4\uC218\uAC00",
+  current_price: "\uD604\uC7AC\uAC00",
+  eval_krw: "\uD3C9\uAC00\uAE08\uC561",
+  return_rate: "\uC218\uC775\uB960",
+  target_weight: "\uBAA9\uD45C\uBE44\uC911",
+  total_eval_krw: "\uCD1D\uD3C9\uAC00",
+  principal_krw: "\uC6D0\uAE08",
+  fx_rate: "\uD658\uC728",
+  fx_pnl_krw: "\uD658\uCC28\uC190\uC775",
+  value: "\uAC12",
+  notion_url: "\uB178\uC158 \uB9C1\uD06C",
+  schedule: "\uC8FC\uAE30",
+  content: "\uC2A4\uD0AC \uB0B4\uC6A9",
+  status: "\uC0C1\uD0DC",
+  skill: "\uB2F4\uB2F9 \uC2A4\uD0AC",
+  kind: "\uC885\uB958",
+  balance: "\uC794\uC561",
+  monthly: "\uC6D4 \uB0A9\uC785\uC561",
+  base_date: "\uC794\uC561 \uAE30\uC900\uC77C",
+  maturity: "\uB9CC\uAE30\uC77C",
+  memo: "\uBA54\uBAA8",
+  pinned_at: "\uACE0\uC815"
+};
+function changedFields(before, after) {
+  if (!before || !after) return [];
+  const keys = /* @__PURE__ */ new Set([...Object.keys(before), ...Object.keys(after)]);
+  keys.delete("updated_at");
+  keys.delete("version");
+  return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
+}
+function historyInsertDesc({ userId = DEFAULT_USER_ID, actor, entity, entityId, menu, title, action, summary, before, after, batchId, restoredFrom, guardChanges = false, useLastInsertId = false }) {
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
+  const cols = `user_id, created_at, actor, entity, entity_id, menu, title,
+            action, summary, before_json, after_json, batch_id, restored_from`;
+  if (useLastInsertId) {
+    const afterExpr = after == null ? "NULL" : "json_set(?, '$.id', last_insert_rowid())";
+    const binds = [
+      uid,
+      (/* @__PURE__ */ new Date()).toISOString(),
+      actor,
+      entity,
+      menu,
+      title || null,
+      action,
+      summary || null,
+      before == null ? null : JSON.stringify(before),
+      ...after == null ? [] : [JSON.stringify(after)],
+      batchId || null,
+      restoredFrom ?? null
+    ];
+    const vals = `?, ?, ?, ?, CAST(last_insert_rowid() AS TEXT), ?, ?, ?, ?, ?, ${afterExpr}, ?, ?`;
+    return {
+      sql: guardChanges ? `INSERT INTO history (${cols}) SELECT ${vals} WHERE changes() > 0` : `INSERT INTO history (${cols}) VALUES (${vals})`,
+      binds
+    };
+  }
+  return {
+    // guardChanges: 직전 쓰기가 실제로 행을 바꿨을 때만 기록한다.
+    // version 가드에 걸려 UPDATE가 0행이면 history도 남지 않는다.
+    sql: guardChanges ? `INSERT INTO history (${cols}) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0` : `INSERT INTO history (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    binds: [
+      uid,
+      (/* @__PURE__ */ new Date()).toISOString(),
+      actor,
+      entity,
+      entityId == null ? null : String(entityId),
+      menu,
+      title || null,
+      action,
+      summary || null,
+      before == null ? null : JSON.stringify(before),
+      after == null ? null : JSON.stringify(after),
+      batchId || null,
+      restoredFrom ?? null
+    ]
+  };
+}
+async function recordHistory(db, entry) {
+  await ensureHistory(db);
+  const d = historyInsertDesc({ userId: uidOf(db), ...entry });
+  await db.prepare(d.sql).bind(...d.binds).run();
+  await maybePruneHistory(db);
+}
+var HISTORY_RETENTION_DAYS = 90;
+var historyCutoffIso = () => new Date(Date.now() - HISTORY_RETENTION_DAYS * 864e5).toISOString();
+var lastHistoryPruneByUser = /* @__PURE__ */ new Map();
+function markHistoryPruned(uid, at = Date.now()) {
+  lastHistoryPruneByUser.set(uid, at);
+}
+async function maybePruneHistory(db) {
+  const uid = uidOf(db);
+  const now = Date.now();
+  if (now - (lastHistoryPruneByUser.get(uid) || 0) < 6 * 36e5) return;
+  lastHistoryPruneByUser.set(uid, now);
+  try {
+    const cutoff = historyCutoffIso();
+    await db.prepare(
+      `DELETE FROM history WHERE user_id = ? AND created_at < ?
+         AND id IN (SELECT id FROM history
+                    WHERE user_id = ? AND created_at < ? ORDER BY id LIMIT 500)`
+    ).bind(uid, cutoff, uid, cutoff).run();
+  } catch {
+  }
+}
+function rowChangeDesc(actor, entity, before, after, actionOverride = null, guardChanges = false, useLastInsertId = false, userId = null) {
+  if (!before && !after) return null;
+  const fields = changedFields(before, after);
+  if (before && after && !fields.length) return null;
+  const meta = ENTITY_META[entity];
+  const ref = after || before;
+  const uid = userId ?? ref?.user_id ?? DEFAULT_USER_ID;
+  const action = actionOverride || (!before ? "\uC0DD\uC131" : !after ? "\uC0AD\uC81C" : "\uC218\uC815");
+  const fieldText = fields.length ? " \xB7 " + fields.map((f) => HISTORY_FIELD_LABELS[f] || f).join(", ") + " \uBCC0\uACBD" : "";
+  return historyInsertDesc({
+    userId: uid,
+    actor,
+    entity,
+    entityId: entity === "settings" ? ref.key : ref.id,
+    menu: meta.menu(ref),
+    title: meta.title(ref),
+    action,
+    summary: action.startsWith("\uBC30\uCE58") ? `\uCE74\uB4DC ${action}` : `${meta.title(ref) || entity} ${action}${fieldText}`,
+    before,
+    after,
+    guardChanges,
+    useLastInsertId
+  });
+}
+async function atomicWrite(db, descs, historyDescs = []) {
+  await ensureHistory(db);
+  const all = [...descs.filter(Boolean), ...historyDescs.filter(Boolean)];
+  const results = await execBatch(db, all);
+  await maybePruneHistory(db);
+  return results;
+}
+var isUnrestorableSettingRow = (row) => {
+  if (row?.entity !== "settings") return false;
+  let before = null;
+  if (row.before_json) {
+    try {
+      before = JSON.parse(row.before_json);
+    } catch {
+      return true;
+    }
+  }
+  const key = before?.key ?? row.entity_id;
+  if (!key || typeof key !== "string" || PROTECTED_SETTING_KEYS.has(key)) return true;
+  return before != null && !("key" in before && "value" in before);
+};
+function inverseDescs(row, current, batchId, userId = DEFAULT_USER_ID) {
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
+  const before = row.before_json ? JSON.parse(row.before_json) : null;
+  const descs = [];
+  if (row.entity === "passkeys") {
+    throw new HttpError(400, "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+  }
+  if (row.entity === "files") {
+    throw new HttpError(400, "\uC0AD\uC81C\uB41C \uD30C\uC77C\uC740 \uB370\uC774\uD130\uAC00 \uBCF4\uAD00\uB418\uC9C0 \uC54A\uC544 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+  }
+  if (row.entity === "history") {
+    throw new HttpError(400, "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+  }
+  if (row.entity === "settings") {
+    if (isUnrestorableSettingRow(row)) {
+      throw new HttpError(400, "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+    }
+    if (!before) {
+      descs.push({ sql: "DELETE FROM settings WHERE user_id = ? AND key = ?", binds: [uid, row.entity_id] });
+    } else {
+      descs.push({
+        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
+              ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+        binds: [uid, before.key, before.value]
+      });
+    }
+  } else if (ENTITY_COLUMNS[row.entity]) {
+    if (!before) {
+      descs.push({
+        sql: `DELETE FROM ${row.entity} WHERE user_id = ? AND id = ?`,
+        binds: [uid, Number(row.entity_id)]
+      });
+    } else {
+      const cols = ENTITY_COLUMNS[row.entity].filter((c) => c in before);
+      const vals = { ...before };
+      if (row.entity === "expenses" && !("source" in before) && current?.source) {
+        cols.push("source");
+        vals.source = current.source;
+      }
+      if (row.entity === "expenses" && !("name_locked" in before) && current?.name_locked) {
+        cols.push("name_locked");
+        vals.name_locked = current.name_locked;
+      }
+      if (row.entity === "expenses" && !("name_aliases" in before) && current?.name_aliases) {
+        cols.push("name_aliases");
+        vals.name_aliases = current.name_aliases;
+      }
+      if (row.entity === "expenses" && !("locked_fields" in before) && current?.locked_fields) {
+        cols.push("locked_fields");
+        vals.locked_fields = current.locked_fields;
+      }
+      if (row.entity === "expenses" && !("memo" in before) && current?.memo) {
+        cols.push("memo");
+        vals.memo = current.memo;
+      }
+      if (row.entity === "notes" && !("pinned_at" in before) && current?.pinned_at) {
+        cols.push("pinned_at");
+        vals.pinned_at = current.pinned_at;
+      }
+      descs.push({
+        sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
+              VALUES (${cols.map(() => "?").join(", ")})`,
+        binds: cols.map((c) => vals[c] ?? null)
+      });
+    }
+  } else {
+    throw new HttpError(400, `\uBCF5\uC6D0\uD560 \uC218 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4: ${row.entity}`);
+  }
+  descs.push(historyInsertDesc({
+    userId: uid,
+    actor: "\uBCF5\uC6D0",
+    entity: row.entity,
+    entityId: row.entity_id,
+    menu: row.menu,
+    title: row.title,
+    action: "\uBCF5\uC6D0",
+    summary: `${row.title || row.entity} \uBCF5\uC6D0 (\uAE30\uB85D #${row.id} \uB418\uB3CC\uB9BC)`,
+    before: current,
+    after: before,
+    batchId,
+    restoredFrom: row.id
+  }));
+  if (row.entity === "notes" || row.entity === "reports") {
+    descs.push(...fileRefSyncDescs(uid, row.entity, Number(row.entity_id), before?.body || ""));
+  }
+  return descs;
+}
+async function currentStateOf(db, row) {
+  if (row.entity === "settings") {
+    return db.prepare("SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(uidOf(db), row.entity_id).first();
+  }
+  if (ENTITY_COLUMNS[row.entity]) return fetchRowById(db, row.entity, Number(row.entity_id));
+  return null;
+}
+var RESTORE_POINT_LIMIT = 1e3;
+
+// src/worker/index.js
 var hmacKeyCache = /* @__PURE__ */ new Map();
 async function getHmacKey(secret) {
   let key = hmacKeyCache.get(secret);
@@ -448,23 +1269,6 @@ var AUTH_ATTEMPTS_DDL = `CREATE TABLE IF NOT EXISTS auth_attempts (
   blocked_until INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 )`;
-async function ensureOnce(doneSet, db, fn) {
-  const cacheKey = db.__historyKey || db;
-  if (doneSet.has(cacheKey)) return;
-  await fn();
-  doneSet.add(cacheKey);
-}
-var isDuplicateColErr = (e) => /duplicate column/i.test(String(e?.message || e));
-var isMissingSchemaErr = (e) => /no such (?:column|table)/i.test(String(e?.message || e));
-async function readWithSchemaFallback(queryFn, ensureFn) {
-  try {
-    return await queryFn();
-  } catch (e) {
-    if (!isMissingSchemaErr(e)) throw e;
-    await ensureFn();
-    return queryFn();
-  }
-}
 var authAttemptsReadyByDb = /* @__PURE__ */ new WeakSet();
 function ensureAuthAttempts(db) {
   return ensureOnce(authAttemptsReadyByDb, db, async () => {
@@ -884,675 +1688,6 @@ async function authRoute(request, env, url) {
     return json({ error: "\uC778\uC99D \uCC98\uB9AC \uC911 \uC624\uB958\uAC00 \uBC1C\uC0DD\uD588\uC2B5\uB2C8\uB2E4." }, 500);
   }
 }
-var likePat = (q) => "%" + String(q).replace(/[\\%_]/g, (c) => "\\" + c) + "%";
-function nextMonthIso(ym) {
-  const [y, m] = String(ym).split("-").map(Number);
-  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
-}
-function addDaysIsoStr(ymd, delta) {
-  const [y, m, d] = String(ymd).slice(0, 10).split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + delta));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-}
-function nextMinuteIso(ymhm) {
-  const str = String(ymhm).slice(0, 16);
-  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})([T ])(\d{2}):(\d{2})$/);
-  if (!m) return str + "\uFFFF";
-  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[5], +m[6] + 1));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}${m[4]}${String(dt.getUTCHours()).padStart(2, "0")}:${String(dt.getUTCMinutes()).padStart(2, "0")}`;
-}
-var snippetSql = (col) => `CASE WHEN instr(lower(COALESCE(${col}, '')), lower(?)) > 0
-  THEN substr(${col}, max(1, instr(lower(${col}), lower(?)) - 40), 140)
-  ELSE substr(COALESCE(${col}, ''), 1, 140) END`;
-function validatePriorityFocus(b) {
-  if (b.priority != null && b.priority !== "" && !EVENT_PRIORITIES.has(b.priority)) {
-    return "\uC911\uC694\uB3C4(priority) \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  }
-  if (b.focus != null && b.focus !== "" && !EVENT_FOCUSES.has(b.focus)) {
-    return "\uC9D1\uC911(focus) \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  }
-  return null;
-}
-function validateEvent(b) {
-  if (!b || !b.title || !String(b.title).trim()) return "\uC81C\uBAA9\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
-  if (!isValidDateTimeStr(b.date || "")) return "\uC2DC\uC791 \uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (b.end_date && !isValidDateTimeStr(b.end_date)) return "\uC885\uB8CC \uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (b.end_date && b.end_date.slice(0, 10) < b.date.slice(0, 10)) return "\uC885\uB8CC\uC77C\uC774 \uC2DC\uC791\uC77C\uBCF4\uB2E4 \uBE60\uB985\uB2C8\uB2E4.";
-  return null;
-}
-var normalizeExpenseMemo = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
-function validateExpense(b) {
-  if (!b || !b.name || !String(b.name).trim()) return "\uC774\uB984\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
-  if (b.paid_at && !isValidDateTimeStr(String(b.paid_at).slice(0, 16))) {
-    return "\uACB0\uC81C\uC77C\uC2DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  }
-  for (const f of ["amount", "actual", "card_discount", "prime"]) {
-    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && !Number.isFinite(Number(b[f]))) {
-      return `${f} \uAC12\uC740 \uC22B\uC790\uC5EC\uC57C \uD569\uB2C8\uB2E4.`;
-    }
-    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && Number(b[f]) < 0) {
-      return `${f} \uAC12\uC740 0 \uC774\uC0C1\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.`;
-    }
-  }
-  if (b.memo !== null && b.memo !== void 0 && b.memo !== "") {
-    if (typeof b.memo !== "string") return "\uBA54\uBAA8\uB294 \uBB38\uC790\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.";
-    if ([...b.memo.trim()].length > 100) return "\uBA54\uBAA8\uB294 \uCD5C\uB300 100\uC790\uAE4C\uC9C0 \uC785\uB825\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.";
-  }
-  const benefit = (Number(b.card_discount) || 0) + (Number(b.prime) || 0);
-  const base = Math.max(Number(b.amount) || 0, Number(b.actual) || 0);
-  if (benefit > 0 && base > 0 && benefit > base) {
-    return "\uD560\uC778+\uC801\uB9BD \uD569\uACC4\uAC00 \uACB0\uC81C \uAE08\uC561\uC744 \uB118\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.";
-  }
-  return null;
-}
-function validateNote(b, isUpdate = false) {
-  if (!b || !b.title || !String(b.title).trim()) return "\uC81C\uBAA9\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
-  if (!isUpdate && !NOTE_KINDS.has(b.kind)) return "\uBB38\uC11C \uC885\uB958(kind)\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (b.date && !isValidDateStr(b.date)) return "\uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (b.body !== void 0 && b.body !== null && typeof b.body !== "string") {
-    return "\uBCF8\uBB38\uC740 \uBB38\uC790\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.";
-  }
-  if (typeof b.meta === "string" && b.meta.trim() !== "") {
-    try {
-      JSON.parse(b.meta);
-    } catch {
-      return "\uBA54\uD0C0\uB370\uC774\uD130(meta) JSON \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-    }
-  }
-  return null;
-}
-var HISTORY_DDL = `CREATE TABLE IF NOT EXISTS history (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  actor TEXT NOT NULL,
-  entity TEXT NOT NULL,
-  entity_id TEXT,
-  menu TEXT NOT NULL,
-  title TEXT,
-  action TEXT NOT NULL,
-  summary TEXT,
-  before_json TEXT,
-  after_json TEXT,
-  batch_id TEXT,
-  restored_from INTEGER
-)`;
-var HISTORY_IDX_DDL = `CREATE INDEX IF NOT EXISTS idx_history_user_id ON history(user_id, id DESC)`;
-var HISTORY_BYTES_EXPR = "length(CAST(COALESCE(before_json, '') AS BLOB)) + length(CAST(COALESCE(after_json, '') AS BLOB)) + length(CAST(COALESCE(summary, '') AS BLOB)) + length(CAST(COALESCE(title, '') AS BLOB))";
-var historyReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureHistory(db) {
-  return ensureOnce(historyReadyByDb, db, async () => {
-    await db.prepare(HISTORY_DDL).run();
-    await db.prepare(HISTORY_IDX_DDL).run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_created ON history(user_id, created_at DESC)").run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_created ON history(user_id, actor, created_at DESC)").run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_entity_created ON history(user_id, actor, entity, created_at DESC)").run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_menu ON history(user_id, menu)").run();
-  });
-}
-var NOTE_KIND_LABELS = {
-  qt: "\uB9E4\uC77C\uBB35\uC0C1",
-  sermon: "\uC124\uAD50\uB178\uD2B8",
-  resume: "\uC774\uB825\uC11C",
-  project: "\uD504\uB85C\uC81D\uD2B8",
-  worklog: "\uC5C5\uBB34",
-  briefing: "\uBCF4\uACE0",
-  mail: "\uBA54\uC77C"
-};
-var ENTITY_COLUMNS = {
-  notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "pinned_at", "created_at", "updated_at", "version"],
-  expenses: [
-    "id",
-    "user_id",
-    "name",
-    "paid_at",
-    "amount",
-    "actual",
-    "card_discount",
-    "prime",
-    "total_spend_cum",
-    "total_actual_cum",
-    "month_perf_cum",
-    "month_benefit_cum",
-    "category",
-    "method",
-    "io",
-    "month",
-    "notion_url",
-    "source",
-    "name_locked",
-    "name_aliases",
-    "locked_fields",
-    "memo",
-    "created_at",
-    "updated_at",
-    "version"
-  ],
-  events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url", "version"],
-  holdings: [
-    "id",
-    "user_id",
-    "name",
-    "ticker",
-    "market",
-    "account",
-    "qty",
-    "avg_price",
-    "currency",
-    "purchase_fx",
-    "target_weight",
-    "current_price",
-    "eval_krw",
-    "return_rate",
-    "updated_at",
-    "version"
-  ],
-  reports: [
-    "id",
-    "user_id",
-    "date",
-    "kind",
-    "total_eval_krw",
-    "principal_krw",
-    "return_rate",
-    "fx_rate",
-    "fx_pnl_krw",
-    "body",
-    "created_at"
-  ],
-  transactions: [
-    "id",
-    "user_id",
-    "date",
-    "section",
-    "type",
-    "name",
-    "code",
-    "fx",
-    "qty",
-    "amount_krw",
-    "settle_krw",
-    "price_krw",
-    "fee_krw",
-    "tax_krw",
-    "amount_usd",
-    "settle_usd",
-    "price_usd",
-    "fee_usd",
-    "tax_usd",
-    "balance_qty",
-    "balance_krw",
-    "balance_usd",
-    "row_hash"
-  ],
-  assets: [
-    "id",
-    "user_id",
-    "name",
-    "kind",
-    "balance",
-    "monthly",
-    "base_date",
-    "maturity",
-    "memo",
-    "sort",
-    "created_at",
-    "updated_at",
-    "version"
-  ],
-  workout_logs: [
-    "id",
-    "user_id",
-    "date",
-    "exercise",
-    "exercise_id",
-    "set_no",
-    "weight",
-    "reps",
-    "to_failure",
-    "done",
-    "created_at",
-    "updated_at"
-  ],
-  registry: [
-    "id",
-    "user_id",
-    "menu",
-    "name",
-    "data_desc",
-    "add_method",
-    "skill",
-    "skill_path",
-    "schedule",
-    "cron_id",
-    "content",
-    "status",
-    "created_at",
-    "updated_at",
-    "applied_at"
-  ]
-};
-var ENTITY_META = {
-  notes: { menu: (r) => NOTE_KIND_LABELS[r?.kind] || "\uB178\uD2B8", title: (r) => r?.title },
-  expenses: { menu: () => "\uC9C0\uCD9C", title: (r) => r?.name },
-  events: { menu: () => "\uC77C\uC815", title: (r) => r?.title },
-  holdings: { menu: () => "\uC8FC\uC2DD", title: (r) => r?.name },
-  reports: { menu: () => "\uB9AC\uD3EC\uD2B8", title: (r) => r ? `${r.date} ${r.kind}` : null },
-  transactions: {
-    menu: () => "\uAC70\uB798\uB0B4\uC5ED",
-    title: (r) => r ? `${r.date} ${r.type}${r.name ? " " + r.name : ""}` : null
-  },
-  settings: {
-    menu: (r) => r?.key === "layout" ? "\uCE74\uB4DC \uBC30\uCE58" : "\uAD00\uB9AC",
-    title: (r) => ({
-      layout: "\uCE74\uB4DC \uBC30\uCE58",
-      theme: "\uD14C\uB9C8",
-      fx_card_mode: "\uD658\uC728 \uCE74\uB4DC \uD45C\uC2DC",
-      month_budget: "\uC6D4 \uC608\uC0B0",
-      asset_goal_amount: "\uC790\uC0B0 \uBAA9\uD45C\uC561",
-      asset_goal_date: "\uC790\uC0B0 \uBAA9\uD45C\uC77C",
-      asset_checklist: "\uC790\uC0B0 \uCCB4\uD06C\uB9AC\uC2A4\uD2B8",
-      asset_prescriptions: "\uD3EC\uD2B8\uD3F4\uB9AC\uC624 \uCC98\uBC29 \uBA54\uBAA8"
-    })[r?.key] || r?.key
-  },
-  passkeys: { menu: () => "\uC778\uC99D", title: () => "\uD328\uC2A4\uD0A4" },
-  registry: { menu: () => "\uAD00\uB9AC", title: (r) => r ? `\uB808\uC9C0\uC2A4\uD2B8\uB9AC ${r.menu} \xB7 ${r.name}` : null },
-  workout_logs: { menu: () => "\uC6B4\uB3D9", title: (r) => r ? `${r.date} ${r.exercise} ${r.set_no}\uC138\uD2B8` : null },
-  assets: { menu: () => "\uC790\uC0B0", title: (r) => r?.name },
-  // 파일 삭제 기록: 데이터(base64)는 보관하지 않으므로 복원 불가 (용량 관리 목적)
-  files: { menu: () => "\uAD00\uB9AC", title: (r) => r?.name },
-  history: { menu: () => "\uAD00\uB9AC", title: () => "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC" }
-};
-var HISTORY_FIELD_LABELS = {
-  title: "\uC81C\uBAA9",
-  body: "\uBCF8\uBB38",
-  date: "\uB0A0\uC9DC",
-  end_date: "\uC885\uB8CC\uC77C",
-  meta: "\uBA54\uD0C0",
-  name: "\uC774\uB984",
-  paid_at: "\uACB0\uC81C\uC77C\uC2DC",
-  amount: "\uAE08\uC561",
-  actual: "\uC2E4\uC9C0\uCD9C",
-  card_discount: "\uD560\uC778",
-  prime: "\uC801\uB9BD",
-  category: "\uBD84\uB958",
-  method: "\uACB0\uC81C\uC218\uB2E8",
-  io: "\uC9C0\uCD9C/\uC218\uC775",
-  source: "\uAE30\uB85D \uCD9C\uCC98",
-  name_locked: "\uC774\uB984 \uC7A0\uAE08",
-  name_aliases: "\uC774\uB984 \uBCC4\uCE6D",
-  locked_fields: "\uC218\uB3D9 \uC218\uC815 \uC7A0\uAE08",
-  done: "\uC644\uB8CC",
-  priority: "\uC911\uC694\uB3C4",
-  focus: "\uC9D1\uC911",
-  qty: "\uC218\uB7C9",
-  avg_price: "\uD3C9\uADE0\uB9E4\uC218\uAC00",
-  current_price: "\uD604\uC7AC\uAC00",
-  eval_krw: "\uD3C9\uAC00\uAE08\uC561",
-  return_rate: "\uC218\uC775\uB960",
-  target_weight: "\uBAA9\uD45C\uBE44\uC911",
-  total_eval_krw: "\uCD1D\uD3C9\uAC00",
-  principal_krw: "\uC6D0\uAE08",
-  fx_rate: "\uD658\uC728",
-  fx_pnl_krw: "\uD658\uCC28\uC190\uC775",
-  value: "\uAC12",
-  notion_url: "\uB178\uC158 \uB9C1\uD06C",
-  schedule: "\uC8FC\uAE30",
-  content: "\uC2A4\uD0AC \uB0B4\uC6A9",
-  status: "\uC0C1\uD0DC",
-  skill: "\uB2F4\uB2F9 \uC2A4\uD0AC",
-  kind: "\uC885\uB958",
-  balance: "\uC794\uC561",
-  monthly: "\uC6D4 \uB0A9\uC785\uC561",
-  base_date: "\uC794\uC561 \uAE30\uC900\uC77C",
-  maturity: "\uB9CC\uAE30\uC77C",
-  memo: "\uBA54\uBAA8",
-  pinned_at: "\uACE0\uC815"
-};
-function changedFields(before, after) {
-  if (!before || !after) return [];
-  const keys = /* @__PURE__ */ new Set([...Object.keys(before), ...Object.keys(after)]);
-  keys.delete("updated_at");
-  keys.delete("version");
-  return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
-}
-function historyInsertDesc({ userId = DEFAULT_USER_ID, actor, entity, entityId, menu, title, action, summary, before, after, batchId, restoredFrom, guardChanges = false, useLastInsertId = false }) {
-  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
-  const cols = `user_id, created_at, actor, entity, entity_id, menu, title,
-            action, summary, before_json, after_json, batch_id, restored_from`;
-  if (useLastInsertId) {
-    const afterExpr = after == null ? "NULL" : "json_set(?, '$.id', last_insert_rowid())";
-    const binds = [
-      uid,
-      (/* @__PURE__ */ new Date()).toISOString(),
-      actor,
-      entity,
-      menu,
-      title || null,
-      action,
-      summary || null,
-      before == null ? null : JSON.stringify(before),
-      ...after == null ? [] : [JSON.stringify(after)],
-      batchId || null,
-      restoredFrom ?? null
-    ];
-    const vals = `?, ?, ?, ?, CAST(last_insert_rowid() AS TEXT), ?, ?, ?, ?, ?, ${afterExpr}, ?, ?`;
-    return {
-      sql: guardChanges ? `INSERT INTO history (${cols}) SELECT ${vals} WHERE changes() > 0` : `INSERT INTO history (${cols}) VALUES (${vals})`,
-      binds
-    };
-  }
-  return {
-    // guardChanges: 직전 쓰기가 실제로 행을 바꿨을 때만 기록한다.
-    // version 가드에 걸려 UPDATE가 0행이면 history도 남지 않는다.
-    sql: guardChanges ? `INSERT INTO history (${cols}) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0` : `INSERT INTO history (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    binds: [
-      uid,
-      (/* @__PURE__ */ new Date()).toISOString(),
-      actor,
-      entity,
-      entityId == null ? null : String(entityId),
-      menu,
-      title || null,
-      action,
-      summary || null,
-      before == null ? null : JSON.stringify(before),
-      after == null ? null : JSON.stringify(after),
-      batchId || null,
-      restoredFrom ?? null
-    ]
-  };
-}
-async function recordHistory(db, entry) {
-  await ensureHistory(db);
-  const d = historyInsertDesc({ userId: uidOf(db), ...entry });
-  await db.prepare(d.sql).bind(...d.binds).run();
-  await maybePruneHistory(db);
-}
-var HISTORY_RETENTION_DAYS = 90;
-var historyCutoffIso = () => new Date(Date.now() - HISTORY_RETENTION_DAYS * 864e5).toISOString();
-var lastHistoryPruneByUser = /* @__PURE__ */ new Map();
-async function maybePruneHistory(db) {
-  const uid = uidOf(db);
-  const now = Date.now();
-  if (now - (lastHistoryPruneByUser.get(uid) || 0) < 6 * 36e5) return;
-  lastHistoryPruneByUser.set(uid, now);
-  try {
-    const cutoff = historyCutoffIso();
-    await db.prepare(
-      `DELETE FROM history WHERE user_id = ? AND created_at < ?
-         AND id IN (SELECT id FROM history
-                    WHERE user_id = ? AND created_at < ? ORDER BY id LIMIT 500)`
-    ).bind(uid, cutoff, uid, cutoff).run();
-  } catch {
-  }
-}
-function rowChangeDesc(actor, entity, before, after, actionOverride = null, guardChanges = false, useLastInsertId = false, userId = null) {
-  if (!before && !after) return null;
-  const fields = changedFields(before, after);
-  if (before && after && !fields.length) return null;
-  const meta = ENTITY_META[entity];
-  const ref = after || before;
-  const uid = userId ?? ref?.user_id ?? DEFAULT_USER_ID;
-  const action = actionOverride || (!before ? "\uC0DD\uC131" : !after ? "\uC0AD\uC81C" : "\uC218\uC815");
-  const fieldText = fields.length ? " \xB7 " + fields.map((f) => HISTORY_FIELD_LABELS[f] || f).join(", ") + " \uBCC0\uACBD" : "";
-  return historyInsertDesc({
-    userId: uid,
-    actor,
-    entity,
-    entityId: entity === "settings" ? ref.key : ref.id,
-    menu: meta.menu(ref),
-    title: meta.title(ref),
-    action,
-    summary: action.startsWith("\uBC30\uCE58") ? `\uCE74\uB4DC ${action}` : `${meta.title(ref) || entity} ${action}${fieldText}`,
-    before,
-    after,
-    guardChanges,
-    useLastInsertId
-  });
-}
-async function atomicWrite(db, descs, historyDescs = []) {
-  await ensureHistory(db);
-  const all = [...descs.filter(Boolean), ...historyDescs.filter(Boolean)];
-  const results = await execBatch(db, all);
-  await maybePruneHistory(db);
-  return results;
-}
-var IDEMPOTENCY_DDL = `CREATE TABLE IF NOT EXISTS idempotency_keys (
-  user_id INTEGER NOT NULL,
-  key TEXT NOT NULL,
-  entity TEXT NOT NULL,
-  entity_id TEXT,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (user_id, key)
-)`;
-var idempotencyReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureIdempotency(db) {
-  return ensureOnce(idempotencyReadyByDb, db, () => db.prepare(IDEMPOTENCY_DDL).run());
-}
-function idempotencyKeyOf(request, b) {
-  const raw = request.headers.get("idempotency-key") || (b && typeof b.idempotency_key === "string" ? b.idempotency_key : "");
-  const key = String(raw || "").trim();
-  return key && key.length <= 128 ? key : null;
-}
-async function findIdempotent(db, key) {
-  if (!key) return null;
-  await ensureIdempotency(db);
-  return db.prepare(
-    "SELECT entity, entity_id FROM idempotency_keys WHERE user_id = ? AND key = ?"
-  ).bind(uidOf(db), key).first();
-}
-function idempotencyDesc(key, entity, entityId, { fromHistoryLastId = false, userId = DEFAULT_USER_ID } = {}) {
-  if (!key) return null;
-  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
-  if (fromHistoryLastId) {
-    return {
-      sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
-            VALUES (?, ?, ?, (SELECT entity_id FROM history WHERE id = last_insert_rowid()), ?)`,
-      binds: [uid, key, entity, (/* @__PURE__ */ new Date()).toISOString()]
-    };
-  }
-  return {
-    sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
-          VALUES (?, ?, ?, ?, ?)`,
-    binds: [
-      uid,
-      key,
-      entity,
-      entityId == null ? null : String(entityId),
-      (/* @__PURE__ */ new Date()).toISOString()
-    ]
-  };
-}
-async function fetchRowById(db, table, id) {
-  return db.prepare(`SELECT * FROM ${table} WHERE user_id = ? AND id = ?`).bind(uidOf(db), id).first();
-}
-var VERSIONED_TABLES = ["notes", "expenses", "events", "assets", "holdings"];
-var versionReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureVersionColumns(db) {
-  return ensureOnce(versionReadyByDb, db, async () => {
-    const infos = await Promise.all(VERSIONED_TABLES.map(
-      (t) => db.prepare(`PRAGMA table_info(${t})`).all().then((r) => [t, r.results])
-    ));
-    for (const [t, cols] of infos) {
-      if (cols.length && !cols.some((c) => c.name === "version")) {
-        try {
-          await db.prepare(`ALTER TABLE ${t} ADD COLUMN version INTEGER NOT NULL DEFAULT 1`).run();
-        } catch (e) {
-          if (!isDuplicateColErr(e)) throw e;
-        }
-      }
-    }
-    await db.prepare("DROP INDEX IF EXISTS idx_holdings_user_qty").run().catch(() => {
-    });
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_holdings_user_eval_pos ON holdings(user_id, eval_krw DESC) WHERE qty > 0").run().catch(() => {
-    });
-  });
-}
-var notePinReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureNotePins(db) {
-  return ensureOnce(notePinReadyByDb, db, async () => {
-    const cols = (await db.prepare("PRAGMA table_info(notes)").all()).results;
-    if (!cols.length) return;
-    if (!cols.some((c) => c.name === "pinned_at")) {
-      let added = true;
-      try {
-        await db.prepare("ALTER TABLE notes ADD COLUMN pinned_at TEXT").run();
-      } catch (e) {
-        if (isDuplicateColErr(e)) added = false;
-        else throw e;
-      }
-      if (added) {
-        await db.prepare(
-          `UPDATE notes SET pinned_at = datetime('now')
-           WHERE user_id = ? AND kind = 'worklog'
-             AND replace(title, ' ', '') = '\uC77C\uC77C\uC5C5\uBB34\uC77C\uC9C0'`
-        ).bind(uidOf(db)).run();
-      }
-    }
-    await db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at)"
-    ).run();
-  });
-}
-function versionConflict(before, b) {
-  if (!before || b == null || !("expected_version" in b) || b.expected_version == null) return null;
-  const expected = Number(b.expected_version);
-  if (!Number.isInteger(expected) || expected < 1) return "expected_version \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (expected !== Number(before.version ?? 1)) {
-    return "\uB2E4\uB978 \uACF3\uC5D0\uC11C \uBA3C\uC800 \uC218\uC815\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.";
-  }
-  return null;
-}
-var versionGuardSql = (b) => b != null && "expected_version" in b && b.expected_version != null ? " AND version = ?" : "";
-async function execBatch(db, descs) {
-  if (!descs.length) return [];
-  if (typeof db.batch === "function") {
-    return db.batch(descs);
-  }
-  await db.prepare("BEGIN").run();
-  const results = [];
-  try {
-    for (const d of descs) results.push(await db.prepare(d.sql).bind(...d.binds).run());
-    await db.prepare("COMMIT").run();
-  } catch (e) {
-    try {
-      await db.prepare("ROLLBACK").run();
-    } catch {
-    }
-    throw e;
-  }
-  return results;
-}
-var isUnrestorableSettingRow = (row) => {
-  if (row?.entity !== "settings") return false;
-  let before = null;
-  if (row.before_json) {
-    try {
-      before = JSON.parse(row.before_json);
-    } catch {
-      return true;
-    }
-  }
-  const key = before?.key ?? row.entity_id;
-  if (!key || typeof key !== "string" || PROTECTED_SETTING_KEYS.has(key)) return true;
-  return before != null && !("key" in before && "value" in before);
-};
-function inverseDescs(row, current, batchId, userId = DEFAULT_USER_ID) {
-  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
-  const before = row.before_json ? JSON.parse(row.before_json) : null;
-  const descs = [];
-  if (row.entity === "passkeys") {
-    throw new HttpError(400, "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
-  }
-  if (row.entity === "files") {
-    throw new HttpError(400, "\uC0AD\uC81C\uB41C \uD30C\uC77C\uC740 \uB370\uC774\uD130\uAC00 \uBCF4\uAD00\uB418\uC9C0 \uC54A\uC544 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
-  }
-  if (row.entity === "history") {
-    throw new HttpError(400, "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
-  }
-  if (row.entity === "settings") {
-    if (isUnrestorableSettingRow(row)) {
-      throw new HttpError(400, "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
-    }
-    if (!before) {
-      descs.push({ sql: "DELETE FROM settings WHERE user_id = ? AND key = ?", binds: [uid, row.entity_id] });
-    } else {
-      descs.push({
-        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
-              ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-        binds: [uid, before.key, before.value]
-      });
-    }
-  } else if (ENTITY_COLUMNS[row.entity]) {
-    if (!before) {
-      descs.push({
-        sql: `DELETE FROM ${row.entity} WHERE user_id = ? AND id = ?`,
-        binds: [uid, Number(row.entity_id)]
-      });
-    } else {
-      const cols = ENTITY_COLUMNS[row.entity].filter((c) => c in before);
-      const vals = { ...before };
-      if (row.entity === "expenses" && !("source" in before) && current?.source) {
-        cols.push("source");
-        vals.source = current.source;
-      }
-      if (row.entity === "expenses" && !("name_locked" in before) && current?.name_locked) {
-        cols.push("name_locked");
-        vals.name_locked = current.name_locked;
-      }
-      if (row.entity === "expenses" && !("name_aliases" in before) && current?.name_aliases) {
-        cols.push("name_aliases");
-        vals.name_aliases = current.name_aliases;
-      }
-      if (row.entity === "expenses" && !("locked_fields" in before) && current?.locked_fields) {
-        cols.push("locked_fields");
-        vals.locked_fields = current.locked_fields;
-      }
-      if (row.entity === "expenses" && !("memo" in before) && current?.memo) {
-        cols.push("memo");
-        vals.memo = current.memo;
-      }
-      if (row.entity === "notes" && !("pinned_at" in before) && current?.pinned_at) {
-        cols.push("pinned_at");
-        vals.pinned_at = current.pinned_at;
-      }
-      descs.push({
-        sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
-              VALUES (${cols.map(() => "?").join(", ")})`,
-        binds: cols.map((c) => vals[c] ?? null)
-      });
-    }
-  } else {
-    throw new HttpError(400, `\uBCF5\uC6D0\uD560 \uC218 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4: ${row.entity}`);
-  }
-  descs.push(historyInsertDesc({
-    userId: uid,
-    actor: "\uBCF5\uC6D0",
-    entity: row.entity,
-    entityId: row.entity_id,
-    menu: row.menu,
-    title: row.title,
-    action: "\uBCF5\uC6D0",
-    summary: `${row.title || row.entity} \uBCF5\uC6D0 (\uAE30\uB85D #${row.id} \uB418\uB3CC\uB9BC)`,
-    before: current,
-    after: before,
-    batchId,
-    restoredFrom: row.id
-  }));
-  if (row.entity === "notes" || row.entity === "reports") {
-    descs.push(...fileRefSyncDescs(uid, row.entity, Number(row.entity_id), before?.body || ""));
-  }
-  return descs;
-}
-async function currentStateOf(db, row) {
-  if (row.entity === "settings") {
-    return db.prepare("SELECT key, value FROM settings WHERE user_id = ? AND key = ?").bind(uidOf(db), row.entity_id).first();
-  }
-  if (ENTITY_COLUMNS[row.entity]) return fetchRowById(db, row.entity, Number(row.entity_id));
-  return null;
-}
-var RESTORE_POINT_LIMIT = 1e3;
 async function handleAdminHistory(request, env, db, url, segs) {
   if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
   await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
@@ -1611,7 +1746,7 @@ async function handleAdminHistory(request, env, db, url, segs) {
     const count = stat?.c ?? 0;
     if (count > 0) {
       await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?").bind(uidOf(db), cutoff).run();
-      lastHistoryPruneByUser.set(uidOf(db), Date.now());
+      markHistoryPruned(uidOf(db));
       await recordHistory(db, {
         actor: "\uC0AC\uC6A9\uC790",
         entity: "history",
@@ -6639,20 +6774,6 @@ async function handleAssets(request, db, segs, actor) {
   }
   return null;
 }
-var PROTECTED_SETTING_KEYS = /* @__PURE__ */ new Set([
-  "session_version",
-  "assets_seeded",
-  "workout_plan",
-  "weather_places",
-  "news_stocks",
-  "file_refs_backfilled",
-  "workout_logs_migrated",
-  "name_lock_backfilled",
-  "name_alias_backfilled",
-  "field_locks_backfilled",
-  "note_columns",
-  "condition_reset_at"
-]);
 var isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
 var numIn = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
 var SETTING_VALIDATORS = {
@@ -7697,66 +7818,6 @@ async function handleRegistry(request, env, db, segs, actor) {
   }
   return null;
 }
-var FILE_REFS_DDL = `CREATE TABLE IF NOT EXISTS file_refs (
-  user_id INTEGER NOT NULL,
-  file_id INTEGER NOT NULL,
-  entity TEXT NOT NULL,
-  entity_id INTEGER NOT NULL,
-  PRIMARY KEY (user_id, file_id, entity, entity_id)
-) WITHOUT ROWID`;
-var fileRefsReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureFileRefs(db) {
-  return ensureOnce(fileRefsReadyByDb, db, async () => {
-    await db.prepare(FILE_REFS_DDL).run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_file_refs_entity ON file_refs(user_id, entity, entity_id)").run();
-  });
-}
-var filesSchemaReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureFilesSchema(db) {
-  return ensureOnce(filesSchemaReadyByDb, db, async () => {
-    const cols = new Set((await db.prepare("PRAGMA table_info(files)").all()).results.map((c) => c.name));
-    if (!cols.has("r2_key")) {
-      try {
-        await db.prepare("ALTER TABLE files ADD COLUMN r2_key TEXT").run();
-      } catch {
-      }
-    }
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_files_user_created ON files(user_id, created_at DESC)").run();
-  });
-}
-function extractFileIds(body) {
-  if (!body) return [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const m of String(body).matchAll(/\/api\/files\/(\d+)/g)) {
-    const fid = Number(m[1]);
-    if (Number.isSafeInteger(fid) && fid > 0) seen.add(fid);
-  }
-  return [...seen];
-}
-function fileRefSyncDescs(userId, entity, entityId, body, { useLastInsertId = false, deleteOld = true } = {}) {
-  const fids = extractFileIds(body);
-  const descs = [];
-  if (deleteOld && !useLastInsertId && entityId != null) {
-    descs.push({
-      sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ? AND entity_id = ?",
-      binds: [userId, entity, Number(entityId)]
-    });
-  }
-  for (const fid of fids) {
-    if (useLastInsertId) {
-      descs.push({
-        sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) VALUES (?, ?, ?, last_insert_rowid())",
-        binds: [userId, fid, entity]
-      });
-    } else if (entityId != null) {
-      descs.push({
-        sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) VALUES (?, ?, ?, ?)",
-        binds: [userId, fid, entity, Number(entityId)]
-      });
-    }
-  }
-  return descs;
-}
 async function handleFileUpload(request, db, actor, env) {
   await ensureFilesSchema(db);
   const body = await parseJsonBody(request, 30 * 1024 * 1024);
@@ -8642,58 +8703,6 @@ async function ensureD1Usage(env) {
     d1UsageReady = true;
   } catch {
   }
-}
-function trackedDb(db, usage) {
-  const note = (meta, fallbackRead = 0, fallbackWritten = 0) => {
-    usage.queries++;
-    usage.rows_read += meta?.rows_read ?? fallbackRead;
-    usage.rows_written += meta?.rows_written ?? fallbackWritten;
-    if (meta?.size_after) usage.db_size = meta.size_after;
-  };
-  const wrapStmt = (stmt) => ({
-    bind: (...a) => wrapStmt(stmt.bind(...a)),
-    async all() {
-      const r = await stmt.all();
-      note(r.meta, r.results?.length ?? 0);
-      return r;
-    },
-    async first() {
-      const r = await stmt.all();
-      note(r.meta, r.results?.length ?? 0);
-      return r.results?.[0] ?? null;
-    },
-    async run() {
-      const r = await stmt.run();
-      note(r.meta, 0, r.meta?.changes ?? 0);
-      return r;
-    }
-  });
-  return {
-    __historyKey: db,
-    prepare: (sql) => wrapStmt(db.prepare(sql)),
-    // 복원 원자 적용: {sql, binds} 목록을 D1 batch(트랜잭션)로 실행
-    async batch(descs) {
-      if (typeof db.batch !== "function") {
-        await db.prepare("BEGIN").run();
-        const out = [];
-        try {
-          for (const d of descs) out.push(await wrapStmt(db.prepare(d.sql)).bind(...d.binds).run());
-          await db.prepare("COMMIT").run();
-        } catch (e) {
-          try {
-            await db.prepare("ROLLBACK").run();
-          } catch {
-          }
-          throw e;
-        }
-        return out;
-      }
-      const stmts = descs.map((d) => db.prepare(d.sql).bind(...d.binds));
-      const results = await db.batch(stmts);
-      for (const r of results) note(r.meta, 0, r.meta?.changes ?? 0);
-      return results;
-    }
-  };
 }
 var CF_LIMITS = {
   workers_requests_day: 1e5,

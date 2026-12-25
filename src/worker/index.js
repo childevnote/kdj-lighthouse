@@ -18,6 +18,7 @@ import {
   EVENT_FOCUSES,
   NOTE_KINDS,
   SETTING_KEY_RE,
+  PROTECTED_SETTING_KEYS,
   enc,
   dec,
 } from "./config.js";
@@ -38,45 +39,70 @@ import {
   b64uDecode,
   timingSafeEq,
 } from "./lib/http.js";
-
-function uidOf(dbOrCtx) {
-  const n = Number(dbOrCtx?.__userId);
-  return Number.isSafeInteger(n) && n >= 1 ? n : DEFAULT_USER_ID;
-}
-function withUserDb(db, userId) {
-  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
-    ? Number(userId) : DEFAULT_USER_ID;
-  if (!db) return db;
-  if (db.__userId === uid) return db;
-  if ("__historyKey" in db) return { ...db, __userId: uid };
-  return new Proxy(db, {
-    get(target, prop) {
-      if (prop === "__userId") return uid;
-      if (prop === "__historyKey") return target;
-      const val = Reflect.get(target, prop, target);
-      return typeof val === "function" ? val.bind(target) : val;
-    },
-  });
-}
-
-// 자릿수만이 아니라 실제 달력 날짜인지 검증한다 (2026-13-40, 2026-02-30 차단).
-function isValidDateStr(v) {
-  if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
-  const [y, m, d] = v.split("-").map(Number);
-  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-function isValidDateTimeStr(v) {
-  if (typeof v !== "string" || !EVENT_DATE_RE.test(v)) return false;
-  if (!isValidDateStr(v.slice(0, 10))) return false;
-  if (v.length > 10) {
-    const hh = Number(v.slice(11, 13)), mm = Number(v.slice(14, 16));
-    const ss = v.length > 16 ? Number(v.slice(17, 19)) : 0;
-    if (hh > 23 || mm > 59 || ss > 59) return false;
-  }
-  return true;
-}
+import {
+  isValidDateStr,
+  isValidDateTimeStr,
+  likePat,
+  nextMonthIso,
+  addDaysIsoStr,
+  nextMinuteIso,
+  snippetSql,
+  validatePriorityFocus,
+  validateEvent,
+  normalizeExpenseMemo,
+  validateExpense,
+  validateNote,
+} from "./lib/validate.js";
+import {
+  uidOf,
+  withUserDb,
+  ensureOnce,
+  isDuplicateColErr,
+  isMissingSchemaErr,
+  readWithSchemaFallback,
+  trackedDb,
+  execBatch,
+  IDEMPOTENCY_DDL,
+  ensureIdempotency,
+  idempotencyKeyOf,
+  findIdempotent,
+  idempotencyDesc,
+  fetchRowById,
+  VERSIONED_TABLES,
+  ensureVersionColumns,
+  ensureNotePins,
+  versionConflict,
+  versionGuardSql,
+  FILE_REFS_DDL,
+  ensureFileRefs,
+  ensureFilesSchema,
+  extractFileIds,
+  fileRefSyncDescs,
+} from "./lib/db.js";
+import {
+  HISTORY_DDL,
+  HISTORY_IDX_DDL,
+  HISTORY_BYTES_EXPR,
+  ensureHistory,
+  NOTE_KIND_LABELS,
+  ENTITY_COLUMNS,
+  ENTITY_META,
+  HISTORY_FIELD_LABELS,
+  changedFields,
+  historyInsertDesc,
+  recordHistory,
+  HISTORY_RETENTION_DAYS,
+  historyCutoffIso,
+  markHistoryPruned,
+  maybePruneHistory,
+  rowChangeDesc,
+  recordRowChange,
+  atomicWrite,
+  isUnrestorableSettingRow,
+  inverseDescs,
+  currentStateOf,
+  RESTORE_POINT_LIMIT,
+} from "./lib/history.js";
 
 // ============================================================================
 // Layer 2: Authentication · Session · WebAuthn (Passkey)
@@ -246,30 +272,6 @@ const AUTH_ATTEMPTS_DDL = `CREATE TABLE IF NOT EXISTS auth_attempts (
   blocked_until INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 )`;
-
-// Cloudflare Workers의 handle_cross_request_promise_resolution 호환:
-// 진행 중인 Promise를 모듈 전역 WeakMap/변수에 캐시하면 생성 요청이 끝난 뒤
-// 다른 요청이 await할 때 영구 오류("created by a request that has since ended")가 발생한다.
-// 완료된 사실(WeakSet)만 기록하고, 실행 중 Promise는 항상 현재 요청 내부에서만 생성한다.
-async function ensureOnce(doneSet, db, fn) {
-  const cacheKey = db.__historyKey || db;
-  if (doneSet.has(cacheKey)) return;
-  await fn();
-  doneSet.add(cacheKey);
-}
-const isDuplicateColErr = (e) => /duplicate column/i.test(String(e?.message || e));
-const isMissingSchemaErr = (e) => /no such (?:column|table)/i.test(String(e?.message || e));
-// 읽기(GET) 경로는 이미 존재하는 스키마를 전제로 PRAGMA/DDL 왕복 없이 바로 조회한다.
-// 구 스키마·빈 DB에서 컬럼/테이블 누락 오류가 난 경우에만 1회 ensure 후 재시도한다.
-async function readWithSchemaFallback(queryFn, ensureFn) {
-  try {
-    return await queryFn();
-  } catch (e) {
-    if (!isMissingSchemaErr(e)) throw e;
-    await ensureFn();
-    return queryFn();
-  }
-}
 
 const authAttemptsReadyByDb = new WeakSet();
 function ensureAuthAttempts(db) {
@@ -694,563 +696,6 @@ async function authRoute(request, env, url) {
   }
 }
 
-// ============================================================================
-// Layer 3: Validation & SQL Search Helpers
-// ============================================================================
-
-const likePat = (q) => "%" + String(q).replace(/[\\%_]/g, (c) => "\\" + c) + "%";
-// 인덱스 친화적 ISO 날짜 범위 경계 헬퍼 (substr/COALESCE 제거용)
-function nextMonthIso(ym) {
-  const [y, m] = String(ym).split("-").map(Number);
-  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
-}
-function addDaysIsoStr(ymd, delta) {
-  const [y, m, d] = String(ymd).slice(0, 10).split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + delta));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-}
-function nextMinuteIso(ymhm) {
-  const str = String(ymhm).slice(0, 16);
-  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})([T ])(\d{2}):(\d{2})$/);
-  if (!m) return str + "\uffff";
-  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[5], +m[6] + 1));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}${m[4]}${String(dt.getUTCHours()).padStart(2, "0")}:${String(dt.getUTCMinutes()).padStart(2, "0")}`;
-}
-
-const snippetSql = (col) => `CASE WHEN instr(lower(COALESCE(${col}, '')), lower(?)) > 0
-  THEN substr(${col}, max(1, instr(lower(${col}), lower(?)) - 40), 140)
-  ELSE substr(COALESCE(${col}, ''), 1, 140) END`;
-
-function validatePriorityFocus(b) {
-  if (b.priority != null && b.priority !== "" && !EVENT_PRIORITIES.has(b.priority)) {
-    return "중요도(priority) 값이 올바르지 않습니다.";
-  }
-  if (b.focus != null && b.focus !== "" && !EVENT_FOCUSES.has(b.focus)) {
-    return "집중(focus) 값이 올바르지 않습니다.";
-  }
-  return null;
-}
-
-function validateEvent(b) {
-  if (!b || !b.title || !String(b.title).trim()) return "제목을 입력해주세요.";
-  if (!isValidDateTimeStr(b.date || "")) return "시작 날짜 형식이 올바르지 않습니다.";
-  if (b.end_date && !isValidDateTimeStr(b.end_date)) return "종료 날짜 형식이 올바르지 않습니다.";
-  if (b.end_date && b.end_date.slice(0, 10) < b.date.slice(0, 10)) return "종료일이 시작일보다 빠릅니다.";
-  return null;
-}
-
-const normalizeExpenseMemo = (v) =>
-  typeof v === "string" && v.trim() ? v.trim() : null;
-
-function validateExpense(b) {
-  if (!b || !b.name || !String(b.name).trim()) return "이름을 입력해주세요.";
-  if (b.paid_at && !isValidDateTimeStr(String(b.paid_at).slice(0, 16))) {
-    return "결제일시 형식이 올바르지 않습니다.";
-  }
-  for (const f of ["amount", "actual", "card_discount", "prime"]) {
-    if (b[f] !== null && b[f] !== undefined && b[f] !== "" && !Number.isFinite(Number(b[f]))) {
-      return `${f} 값은 숫자여야 합니다.`;
-    }
-    if (b[f] !== null && b[f] !== undefined && b[f] !== "" && Number(b[f]) < 0) {
-      return `${f} 값은 0 이상이어야 합니다.`;
-    }
-  }
-  // 실지출 산식 보장: 할인+적립은 결제 금액(또는 혜택 차감 전 기준액)을
-  // 넘을 수 없다. 택시처럼 기준액(actual)이 0인 건은 amount 기준으로 본다.
-  if (b.memo !== null && b.memo !== undefined && b.memo !== "") {
-    if (typeof b.memo !== "string") return "메모는 문자열이어야 합니다.";
-    if ([...b.memo.trim()].length > 100) return "메모는 최대 100자까지 입력할 수 있습니다.";
-  }
-  const benefit = (Number(b.card_discount) || 0) + (Number(b.prime) || 0);
-  const base = Math.max(Number(b.amount) || 0, Number(b.actual) || 0);
-  if (benefit > 0 && base > 0 && benefit > base) {
-    return "할인+적립 합계가 결제 금액을 넘을 수 없습니다.";
-  }
-  return null;
-}
-
-function validateNote(b, isUpdate = false) {
-  if (!b || !b.title || !String(b.title).trim()) return "제목을 입력해주세요.";
-  if (!isUpdate && !NOTE_KINDS.has(b.kind)) return "문서 종류(kind)가 올바르지 않습니다.";
-  if (b.date && !isValidDateStr(b.date)) return "날짜 형식이 올바르지 않습니다.";
-  if (b.body !== undefined && b.body !== null && typeof b.body !== "string") {
-    return "본문은 문자열이어야 합니다.";
-  }
-  if (typeof b.meta === "string" && b.meta.trim() !== "") {
-    try { JSON.parse(b.meta); } catch { return "메타데이터(meta) JSON 형식이 올바르지 않습니다."; }
-  }
-  return null;
-}
-
-
-// ============================================================================
-// Layer 3.5: 변경 기록 (history) · 시점 복원
-// 모든 쓰기(사용자 UI + 스킬 API 토큰)는 변경 전/후 스냅샷을 history에 남긴다.
-// 복원은 역적용이며, 복원 자체도 새 history 행으로 기록돼 다시 되돌릴 수 있다.
-// 대량 시드 적재(SQL 직접 적용)는 API를 거치지 않으므로 기록 대상이 아니다.
-// ============================================================================
-
-const HISTORY_DDL = `CREATE TABLE IF NOT EXISTS history (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  actor TEXT NOT NULL,
-  entity TEXT NOT NULL,
-  entity_id TEXT,
-  menu TEXT NOT NULL,
-  title TEXT,
-  action TEXT NOT NULL,
-  summary TEXT,
-  before_json TEXT,
-  after_json TEXT,
-  batch_id TEXT,
-  restored_from INTEGER
-)`;
-const HISTORY_IDX_DDL = `CREATE INDEX IF NOT EXISTS idx_history_user_id ON history(user_id, id DESC)`;
-
-// history 행 추정 바이트 (스냅샷 JSON이 대부분)
-const HISTORY_BYTES_EXPR =
-  "length(CAST(COALESCE(before_json, '') AS BLOB))" +
-  " + length(CAST(COALESCE(after_json, '') AS BLOB))" +
-  " + length(CAST(COALESCE(summary, '') AS BLOB))" +
-  " + length(CAST(COALESCE(title, '') AS BLOB))";
-
-const historyReadyByDb = new WeakSet();
-function ensureHistory(db) {
-  return ensureOnce(historyReadyByDb, db, async () => {
-    await db.prepare(HISTORY_DDL).run();
-    await db.prepare(HISTORY_IDX_DDL).run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_created ON history(user_id, created_at DESC)").run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_created ON history(user_id, actor, created_at DESC)").run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_actor_entity_created ON history(user_id, actor, entity, created_at DESC)").run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_history_user_menu ON history(user_id, menu)").run();
-  });
-}
-
-const NOTE_KIND_LABELS = {
-  qt: "매일묵상", sermon: "설교노트", resume: "이력서", project: "프로젝트",
-  worklog: "업무", briefing: "보고", mail: "메일",
-};
-
-// 복원 시 INSERT OR REPLACE에 쓸 컬럼 화이트리스트 (스냅샷 키 주입 방지)
-const ENTITY_COLUMNS = {
-  notes: ["id", "user_id", "kind", "title", "date", "meta", "body", "notion_url", "pinned_at", "created_at", "updated_at", "version"],
-  expenses: ["id", "user_id", "name", "paid_at", "amount", "actual", "card_discount", "prime",
-    "total_spend_cum", "total_actual_cum", "month_perf_cum", "month_benefit_cum",
-    "category", "method", "io", "month", "notion_url", "source", "name_locked", "name_aliases", "locked_fields", "memo", "created_at", "updated_at", "version"],
-  events: ["id", "user_id", "title", "date", "end_date", "category", "priority", "focus", "done", "notion_url", "version"],
-  holdings: ["id", "user_id", "name", "ticker", "market", "account", "qty", "avg_price",
-    "currency", "purchase_fx", "target_weight", "current_price", "eval_krw", "return_rate", "updated_at", "version"],
-  reports: ["id", "user_id", "date", "kind", "total_eval_krw", "principal_krw", "return_rate",
-    "fx_rate", "fx_pnl_krw", "body", "created_at"],
-  transactions: ["id", "user_id", "date", "section", "type", "name", "code", "fx", "qty",
-    "amount_krw", "settle_krw", "price_krw", "fee_krw", "tax_krw",
-    "amount_usd", "settle_usd", "price_usd", "fee_usd", "tax_usd",
-    "balance_qty", "balance_krw", "balance_usd", "row_hash"],
-  assets: ["id", "user_id", "name", "kind", "balance", "monthly", "base_date",
-    "maturity", "memo", "sort", "created_at", "updated_at", "version"],
-  workout_logs: ["id", "user_id", "date", "exercise", "exercise_id", "set_no", "weight", "reps",
-    "to_failure", "done", "created_at", "updated_at"],
-  registry: ["id", "user_id", "menu", "name", "data_desc", "add_method", "skill",
-    "skill_path", "schedule", "cron_id", "content", "status", "created_at",
-    "updated_at", "applied_at"],
-};
-
-const ENTITY_META = {
-  notes: { menu: (r) => NOTE_KIND_LABELS[r?.kind] || "노트", title: (r) => r?.title },
-  expenses: { menu: () => "지출", title: (r) => r?.name },
-  events: { menu: () => "일정", title: (r) => r?.title },
-  holdings: { menu: () => "주식", title: (r) => r?.name },
-  reports: { menu: () => "리포트", title: (r) => (r ? `${r.date} ${r.kind}` : null) },
-  transactions: {
-    menu: () => "거래내역",
-    title: (r) => (r ? `${r.date} ${r.type}${r.name ? " " + r.name : ""}` : null),
-  },
-  settings: {
-    menu: (r) => (r?.key === "layout" ? "카드 배치" : "관리"),
-    title: (r) => ({
-      layout: "카드 배치", theme: "테마", fx_card_mode: "환율 카드 표시", month_budget: "월 예산",
-      asset_goal_amount: "자산 목표액", asset_goal_date: "자산 목표일",
-      asset_checklist: "자산 체크리스트", asset_prescriptions: "포트폴리오 처방 메모",
-    }[r?.key] || r?.key),
-  },
-  passkeys: { menu: () => "인증", title: () => "패스키" },
-  registry: { menu: () => "관리", title: (r) => (r ? `레지스트리 ${r.menu} · ${r.name}` : null) },
-  workout_logs: { menu: () => "운동", title: (r) => (r ? `${r.date} ${r.exercise} ${r.set_no}세트` : null) },
-  assets: { menu: () => "자산", title: (r) => r?.name },
-  // 파일 삭제 기록: 데이터(base64)는 보관하지 않으므로 복원 불가 (용량 관리 목적)
-  files: { menu: () => "관리", title: (r) => r?.name },
-  history: { menu: () => "관리", title: () => "변경 기록 정리" },
-};
-
-const HISTORY_FIELD_LABELS = {
-  title: "제목", body: "본문", date: "날짜", end_date: "종료일", meta: "메타",
-  name: "이름", paid_at: "결제일시", amount: "금액", actual: "실지출",
-  card_discount: "할인", prime: "적립", category: "분류",
-  method: "결제수단", io: "지출/수익", source: "기록 출처", name_locked: "이름 잠금", name_aliases: "이름 별칭", locked_fields: "수동 수정 잠금", done: "완료", priority: "중요도",
-  focus: "집중", qty: "수량", avg_price: "평균매수가", current_price: "현재가",
-  eval_krw: "평가금액", return_rate: "수익률", target_weight: "목표비중",
-  total_eval_krw: "총평가", principal_krw: "원금", fx_rate: "환율",
-  fx_pnl_krw: "환차손익", value: "값", notion_url: "노션 링크",
-  schedule: "주기", content: "스킬 내용", status: "상태", skill: "담당 스킬",
-  kind: "종류", balance: "잔액", monthly: "월 납입액", base_date: "잔액 기준일",
-  maturity: "만기일", memo: "메모", pinned_at: "고정",
-};
-
-function changedFields(before, after) {
-  if (!before || !after) return [];
-  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-  keys.delete("updated_at");
-  keys.delete("version");
-  return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
-}
-
-function historyInsertDesc({ userId = DEFAULT_USER_ID, actor, entity, entityId, menu, title, action, summary, before, after, batchId, restoredFrom, guardChanges = false, useLastInsertId = false }) {
-  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
-    ? Number(userId) : DEFAULT_USER_ID;
-  const cols = `user_id, created_at, actor, entity, entity_id, menu, title,
-            action, summary, before_json, after_json, batch_id, restored_from`;
-  if (useLastInsertId) {
-    const afterExpr = after == null ? "NULL" : "json_set(?, '$.id', last_insert_rowid())";
-    const binds = [
-      uid, new Date().toISOString(), actor, entity,
-      menu, title || null, action, summary || null,
-      before == null ? null : JSON.stringify(before),
-      ...(after == null ? [] : [JSON.stringify(after)]),
-      batchId || null, restoredFrom ?? null,
-    ];
-    const vals = `?, ?, ?, ?, CAST(last_insert_rowid() AS TEXT), ?, ?, ?, ?, ?, ${afterExpr}, ?, ?`;
-    return {
-      sql: guardChanges
-        ? `INSERT INTO history (${cols}) SELECT ${vals} WHERE changes() > 0`
-        : `INSERT INTO history (${cols}) VALUES (${vals})`,
-      binds,
-    };
-  }
-  return {
-    // guardChanges: 직전 쓰기가 실제로 행을 바꿨을 때만 기록한다.
-    // version 가드에 걸려 UPDATE가 0행이면 history도 남지 않는다.
-    sql: guardChanges
-      ? `INSERT INTO history (${cols}) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0`
-      : `INSERT INTO history (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    binds: [
-      uid, new Date().toISOString(), actor, entity,
-      entityId == null ? null : String(entityId), menu, title || null, action, summary || null,
-      before == null ? null : JSON.stringify(before),
-      after == null ? null : JSON.stringify(after),
-      batchId || null, restoredFrom ?? null,
-    ],
-  };
-}
-
-async function recordHistory(db, entry) {
-  await ensureHistory(db);
-  const d = historyInsertDesc({ userId: uidOf(db), ...entry });
-  await db.prepare(d.sql).bind(...d.binds).run();
-  await maybePruneHistory(db);
-}
-
-// 변경 기록 보관 정책: 최근 90일만 유지 (복원은 최근 90일 기록만 가능).
-// 쓰기 시점에 기회적으로 소량 정리한다 (isolate당 6시간에 1회, 1회 최대 500건).
-// 수동 전체 정리는 관리 페이지 버튼(POST /api/admin/history/prune).
-const HISTORY_RETENTION_DAYS = 90;
-const historyCutoffIso = () =>
-  new Date(Date.now() - HISTORY_RETENTION_DAYS * 86400000).toISOString();
-const lastHistoryPruneByUser = new Map();
-async function maybePruneHistory(db) {
-  const uid = uidOf(db);
-  const now = Date.now();
-  if (now - (lastHistoryPruneByUser.get(uid) || 0) < 6 * 3600000) return;
-  lastHistoryPruneByUser.set(uid, now);
-  try {
-    const cutoff = historyCutoffIso();
-    await db.prepare(
-      `DELETE FROM history WHERE user_id = ? AND created_at < ?
-         AND id IN (SELECT id FROM history
-                    WHERE user_id = ? AND created_at < ? ORDER BY id LIMIT 500)`
-    ).bind(uid, cutoff, uid, cutoff).run();
-  } catch { /* 정리 실패는 본 쓰기에 영향 주지 않음 */ }
-}
-
-// 행 단위 변경 기록 문장 생성. 실질 변경이 없으면( updated_at만) null.
-function rowChangeDesc(actor, entity, before, after, actionOverride = null, guardChanges = false, useLastInsertId = false, userId = null) {
-  if (!before && !after) return null;
-  const fields = changedFields(before, after);
-  if (before && after && !fields.length) return null;
-  const meta = ENTITY_META[entity];
-  const ref = after || before;
-  const uid = userId ?? ref?.user_id ?? DEFAULT_USER_ID;
-  const action = actionOverride || (!before ? "생성" : !after ? "삭제" : "수정");
-  const fieldText = fields.length
-    ? " · " + fields.map((f) => HISTORY_FIELD_LABELS[f] || f).join(", ") + " 변경"
-    : "";
-  return historyInsertDesc({
-    userId: uid,
-    actor, entity,
-    entityId: entity === "settings" ? ref.key : ref.id,
-    menu: meta.menu(ref), title: meta.title(ref),
-    action,
-    summary: action.startsWith("배치")
-      ? `카드 ${action}`
-      : `${meta.title(ref) || entity} ${action}${fieldText}`,
-    before, after, guardChanges, useLastInsertId,
-  });
-}
-
-async function recordRowChange(db, actor, entity, before, after, actionOverride = null) {
-  const desc = rowChangeDesc(actor, entity, before, after, actionOverride, false, false, uidOf(db));
-  if (!desc) return;
-  await ensureHistory(db);
-  await db.prepare(desc.sql).bind(...desc.binds).run();
-  await maybePruneHistory(db);
-}
-
-// 본문 쓰기와 history 기록을 한 batch(트랜잭션)로 묶는다.
-// history 기록이 실패하면 본문 쓰기도 함께 롤백된다 (반쪽 커밋 방지).
-// descs: 쓰기 문장 배열, historyDescs: rowChangeDesc 등 기록 문장 배열.
-async function atomicWrite(db, descs, historyDescs = []) {
-  await ensureHistory(db);
-  const all = [...descs.filter(Boolean), ...historyDescs.filter(Boolean)];
-  const results = await execBatch(db, all);
-  await maybePruneHistory(db);
-  return results;
-}
-
-// 생성 API 멱등 키: 같은 키 재전송은 새 행을 만들지 않고 기존 행 id를 돌려준다.
-// 키는 본문 쓰기와 같은 batch에 기록돼 원자적으로 확정된다.
-const IDEMPOTENCY_DDL = `CREATE TABLE IF NOT EXISTS idempotency_keys (
-  user_id INTEGER NOT NULL,
-  key TEXT NOT NULL,
-  entity TEXT NOT NULL,
-  entity_id TEXT,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (user_id, key)
-)`;
-const idempotencyReadyByDb = new WeakSet();
-function ensureIdempotency(db) {
-  return ensureOnce(idempotencyReadyByDb, db, () => db.prepare(IDEMPOTENCY_DDL).run());
-}
-function idempotencyKeyOf(request, b) {
-  const raw = request.headers.get("idempotency-key")
-    || (b && typeof b.idempotency_key === "string" ? b.idempotency_key : "");
-  const key = String(raw || "").trim();
-  return key && key.length <= 128 ? key : null;
-}
-async function findIdempotent(db, key) {
-  if (!key) return null;
-  await ensureIdempotency(db);
-  return db.prepare(
-    "SELECT entity, entity_id FROM idempotency_keys WHERE user_id = ? AND key = ?"
-  ).bind(uidOf(db), key).first();
-}
-function idempotencyDesc(key, entity, entityId, { fromHistoryLastId = false, userId = DEFAULT_USER_ID } = {}) {
-  if (!key) return null;
-  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
-    ? Number(userId) : DEFAULT_USER_ID;
-  if (fromHistoryLastId) {
-    return {
-      sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
-            VALUES (?, ?, ?, (SELECT entity_id FROM history WHERE id = last_insert_rowid()), ?)`,
-      binds: [uid, key, entity, new Date().toISOString()],
-    };
-  }
-  return {
-    sql: `INSERT INTO idempotency_keys (user_id, key, entity, entity_id, created_at)
-          VALUES (?, ?, ?, ?, ?)`,
-    binds: [uid, key, entity, entityId == null ? null : String(entityId),
-      new Date().toISOString()],
-  };
-}
-
-async function fetchRowById(db, table, id) {
-  return db.prepare(`SELECT * FROM ${table} WHERE user_id = ? AND id = ?`).bind(uidOf(db), id).first();
-}
-
-// 동시 수정 잠금(낙관적 잠금): 사용자 편집 대상 행은 version을 갖고,
-// 클라이언트가 expected_version을 보내면 일치할 때만 수정된다 (불일치 409).
-// expected_version을 보내지 않는 스킬·자동화 쓰기는 기존처럼 허용하되 version은 올린다.
-const VERSIONED_TABLES = ["notes", "expenses", "events", "assets", "holdings"];
-const versionReadyByDb = new WeakSet();
-function ensureVersionColumns(db) {
-  return ensureOnce(versionReadyByDb, db, async () => {
-    const infos = await Promise.all(VERSIONED_TABLES.map((t) =>
-      db.prepare(`PRAGMA table_info(${t})`).all().then((r) => [t, r.results])
-    ));
-    for (const [t, cols] of infos) {
-      if (cols.length && !cols.some((c) => c.name === "version")) {
-        try {
-          await db.prepare(`ALTER TABLE ${t} ADD COLUMN version INTEGER NOT NULL DEFAULT 1`).run();
-        } catch (e) { if (!isDuplicateColErr(e)) throw e; }
-      }
-    }
-    await db.prepare("DROP INDEX IF EXISTS idx_holdings_user_qty").run().catch(() => {});
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_holdings_user_eval_pos ON holdings(user_id, eval_krw DESC) WHERE qty > 0").run().catch(() => {});
-  });
-}
-// 노트 수동 고정: notes.pinned_at (NULL=고정 아님). 열을 새로 만들 때만
-// 기존 자동 고정 문서(일일 업무 일지)를 고정 상태로 승계한다. 이후 해제는
-// 수동 상태가 정본이라 다시 자동으로 고정하지 않는다.
-const notePinReadyByDb = new WeakSet();
-function ensureNotePins(db) {
-  return ensureOnce(notePinReadyByDb, db, async () => {
-    const cols = (await db.prepare("PRAGMA table_info(notes)").all()).results;
-    if (!cols.length) return;
-    if (!cols.some((c) => c.name === "pinned_at")) {
-      let added = true;
-      try {
-        await db.prepare("ALTER TABLE notes ADD COLUMN pinned_at TEXT").run();
-      } catch (e) {
-        if (isDuplicateColErr(e)) added = false;
-        else throw e;
-      }
-      if (added) {
-        await db.prepare(
-          `UPDATE notes SET pinned_at = datetime('now')
-           WHERE user_id = ? AND kind = 'worklog'
-             AND replace(title, ' ', '') = '일일업무일지'`
-        ).bind(uidOf(db)).run();
-      }
-    }
-    await db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at)"
-    ).run();
-  });
-}
-function versionConflict(before, b) {
-  if (!before || b == null || !("expected_version" in b) || b.expected_version == null) return null;
-  const expected = Number(b.expected_version);
-  if (!Number.isInteger(expected) || expected < 1) return "expected_version 값이 올바르지 않습니다.";
-  if (expected !== Number(before.version ?? 1)) {
-    return "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.";
-  }
-  return null;
-}
-const versionGuardSql = (b) =>
-  b != null && "expected_version" in b && b.expected_version != null
-    ? " AND version = ?" : "";
-
-// 복원 등 다중 문장을 원자적으로 실행. D1 batch(트랜잭션) 우선,
-// batch 없는 환경(테스트 에뮬레이터)은 BEGIN/COMMIT으로 대체.
-async function execBatch(db, descs) {
-  if (!descs.length) return [];
-  if (typeof db.batch === "function") {
-    // D1 batch는 {sql, binds}를 prepared statement로 바꿔 넘긴다.
-    // trackedDb 래퍼가 batch를 제공하면 그쪽이 변환한다.
-    return db.batch(descs);
-  }
-  await db.prepare("BEGIN").run();
-  const results = [];
-  try {
-    for (const d of descs) results.push(await db.prepare(d.sql).bind(...d.binds).run());
-    await db.prepare("COMMIT").run();
-  } catch (e) {
-    try { await db.prepare("ROLLBACK").run(); } catch { /* 무시 */ }
-    throw e;
-  }
-  return results;
-}
-
-const isUnrestorableSettingRow = (row) => {
-  if (row?.entity !== "settings") return false;
-  let before = null;
-  if (row.before_json) { try { before = JSON.parse(row.before_json); } catch { return true; } }
-  const key = before?.key ?? row.entity_id;
-  if (!key || typeof key !== "string" || PROTECTED_SETTING_KEYS.has(key)) return true;
-  return before != null && !("key" in before && "value" in before);
-};
-
-// history 행 1건의 역적용 문장 + 복원 기록 문장 생성
-function inverseDescs(row, current, batchId, userId = DEFAULT_USER_ID) {
-  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1
-    ? Number(userId) : DEFAULT_USER_ID;
-  const before = row.before_json ? JSON.parse(row.before_json) : null;
-  const descs = [];
-  if (row.entity === "passkeys") {
-    throw new HttpError(400, "패스키 등록 기록은 복원할 수 없습니다.");
-  }
-  if (row.entity === "files") {
-    throw new HttpError(400, "삭제된 파일은 데이터가 보관되지 않아 복원할 수 없습니다.");
-  }
-  if (row.entity === "history") {
-    throw new HttpError(400, "변경 기록 정리 기록은 복원할 수 없습니다.");
-  }
-  if (row.entity === "settings") {
-    if (isUnrestorableSettingRow(row)) {
-      throw new HttpError(400, "보안·전용 설정 기록은 복원할 수 없습니다.");
-    }
-    if (!before) {
-      descs.push({ sql: "DELETE FROM settings WHERE user_id = ? AND key = ?", binds: [uid, row.entity_id] });
-    } else {
-      descs.push({
-        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
-              ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-        binds: [uid, before.key, before.value],
-      });
-    }
-  } else if (ENTITY_COLUMNS[row.entity]) {
-    if (!before) {
-      descs.push({
-        sql: `DELETE FROM ${row.entity} WHERE user_id = ? AND id = ?`,
-        binds: [uid, Number(row.entity_id)],
-      });
-    } else {
-      const cols = ENTITY_COLUMNS[row.entity].filter((c) => c in before);
-      const vals = { ...before };
-      // 출처 도입 전 스냅샷 복원 시 현재 행의 기록 출처를 유지한다
-      if (row.entity === "expenses" && !("source" in before) && current?.source) {
-        cols.push("source"); vals.source = current.source;
-      }
-      // 이름 잠금 도입 전 스냅샷 복원 시 현재 행의 잠금을 유지한다
-      if (row.entity === "expenses" && !("name_locked" in before) && current?.name_locked) {
-        cols.push("name_locked"); vals.name_locked = current.name_locked;
-      }
-      if (row.entity === "expenses" && !("name_aliases" in before) && current?.name_aliases) {
-        cols.push("name_aliases"); vals.name_aliases = current.name_aliases;
-      }
-      if (row.entity === "expenses" && !("locked_fields" in before) && current?.locked_fields) {
-        cols.push("locked_fields"); vals.locked_fields = current.locked_fields;
-      }
-      // 메모 도입 전 스냅샷 복원 시 현재 행의 메모를 유지한다
-      if (row.entity === "expenses" && !("memo" in before) && current?.memo) {
-        cols.push("memo"); vals.memo = current.memo;
-      }
-      // 고정 도입 전 스냅샷 복원 시 현재 행의 고정 상태를 유지한다
-      if (row.entity === "notes" && !("pinned_at" in before) && current?.pinned_at) {
-        cols.push("pinned_at"); vals.pinned_at = current.pinned_at;
-      }
-      descs.push({
-        sql: `INSERT OR REPLACE INTO ${row.entity} (${cols.join(", ")})
-              VALUES (${cols.map(() => "?").join(", ")})`,
-        binds: cols.map((c) => vals[c] ?? null),
-      });
-    }
-  } else {
-    throw new HttpError(400, `복원할 수 없는 기록입니다: ${row.entity}`);
-  }
-  descs.push(historyInsertDesc({
-    userId: uid,
-    actor: "복원", entity: row.entity, entityId: row.entity_id,
-    menu: row.menu, title: row.title, action: "복원",
-    summary: `${row.title || row.entity} 복원 (기록 #${row.id} 되돌림)`,
-    before: current, after: before, batchId, restoredFrom: row.id,
-  }));
-  if (row.entity === "notes" || row.entity === "reports") {
-    descs.push(...fileRefSyncDescs(uid, row.entity, Number(row.entity_id), before?.body || ""));
-  }
-  return descs;
-}
-
-async function currentStateOf(db, row) {
-  if (row.entity === "settings") {
-    return db.prepare("SELECT key, value FROM settings WHERE user_id = ? AND key = ?")
-      .bind(uidOf(db), row.entity_id).first();
-  }
-  if (ENTITY_COLUMNS[row.entity]) return fetchRowById(db, row.entity, Number(row.entity_id));
-  return null;
-}
-
-const RESTORE_POINT_LIMIT = 1000;
-
 async function handleAdminHistory(request, env, db, url, segs) {
   // 관리 기록/복원은 로그인 세션 전용 (API 토큰 단독 접근 차단)
   if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
@@ -1304,7 +749,7 @@ async function handleAdminHistory(request, env, db, url, segs) {
     if (count > 0) {
       await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?")
         .bind(uidOf(db), cutoff).run();
-      lastHistoryPruneByUser.set(uidOf(db), Date.now());
+      markHistoryPruned(uidOf(db));
       await recordHistory(db, {
         actor: "사용자", entity: "history", entityId: null,
         menu: "관리", title: "변경 기록 정리", action: "삭제",
@@ -6304,12 +5749,7 @@ async function handleAssets(request, db, segs, actor) {
 
 // ---- Settings ----
 
-// 설정 키 정본 목록 (RULES.md). 범용 settings API는 아래 키만 쓴다.
-// 전용 API·서버 내부 키는 범용 API로 조회·변경·삭제할 수 없다 (우회 차단).
-const PROTECTED_SETTING_KEYS = new Set([
-  "session_version", "assets_seeded", "workout_plan", "weather_places", "news_stocks", "file_refs_backfilled", "workout_logs_migrated",
-  "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled", "note_columns", "condition_reset_at",
-]);
+
 const isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
 const numIn = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
 const SETTING_VALIDATORS = {
@@ -7257,68 +6697,6 @@ async function handleRegistry(request, env, db, segs, actor) {
   return null;
 }
 
-// ---- Files & file_refs (R2 듀얼 모드 + 참조 테이블) ----
-const FILE_REFS_DDL = `CREATE TABLE IF NOT EXISTS file_refs (
-  user_id INTEGER NOT NULL,
-  file_id INTEGER NOT NULL,
-  entity TEXT NOT NULL,
-  entity_id INTEGER NOT NULL,
-  PRIMARY KEY (user_id, file_id, entity, entity_id)
-) WITHOUT ROWID`;
-const fileRefsReadyByDb = new WeakSet();
-function ensureFileRefs(db) {
-  return ensureOnce(fileRefsReadyByDb, db, async () => {
-    await db.prepare(FILE_REFS_DDL).run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_file_refs_entity ON file_refs(user_id, entity, entity_id)").run();
-  });
-}
-
-const filesSchemaReadyByDb = new WeakSet();
-function ensureFilesSchema(db) {
-  return ensureOnce(filesSchemaReadyByDb, db, async () => {
-    const cols = new Set((await db.prepare("PRAGMA table_info(files)").all()).results.map((c) => c.name));
-    if (!cols.has("r2_key")) {
-      try { await db.prepare("ALTER TABLE files ADD COLUMN r2_key TEXT").run(); }
-      catch { /* 이미 있음 */ }
-    }
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_files_user_created ON files(user_id, created_at DESC)").run();
-  });
-}
-
-function extractFileIds(body) {
-  if (!body) return [];
-  const seen = new Set();
-  for (const m of String(body).matchAll(/\/api\/files\/(\d+)/g)) {
-    const fid = Number(m[1]);
-    if (Number.isSafeInteger(fid) && fid > 0) seen.add(fid);
-  }
-  return [...seen];
-}
-
-function fileRefSyncDescs(userId, entity, entityId, body, { useLastInsertId = false, deleteOld = true } = {}) {
-  const fids = extractFileIds(body);
-  const descs = [];
-  if (deleteOld && !useLastInsertId && entityId != null) {
-    descs.push({
-      sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ? AND entity_id = ?",
-      binds: [userId, entity, Number(entityId)],
-    });
-  }
-  for (const fid of fids) {
-    if (useLastInsertId) {
-      descs.push({
-        sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) VALUES (?, ?, ?, last_insert_rowid())",
-        binds: [userId, fid, entity],
-      });
-    } else if (entityId != null) {
-      descs.push({
-        sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) VALUES (?, ?, ?, ?)",
-        binds: [userId, fid, entity, Number(entityId)],
-      });
-    }
-  }
-  return descs;
-}
 
 // ---- Files (노션 이관 파일 서빙 · 편집기 미디어 업로드) ----
 // 업로드는 세션 전용 (files는 토큰 허용 목록에 없음). 원본 그대로 저장하되
@@ -8162,58 +7540,6 @@ async function ensureD1Usage(env) {
   } catch { /* 다음 요청에서 재시도 */ }
 }
 
-// 모든 쿼리의 meta.rows_read/rows_written을 요청 단위로 집계한다.
-// first()는 meta가 없어 all()로 실행해 meta를 확보한다.
-function trackedDb(db, usage) {
-  const note = (meta, fallbackRead = 0, fallbackWritten = 0) => {
-    usage.queries++;
-    usage.rows_read += meta?.rows_read ?? fallbackRead;
-    usage.rows_written += meta?.rows_written ?? fallbackWritten;
-    if (meta?.size_after) usage.db_size = meta.size_after;
-  };
-  const wrapStmt = (stmt) => ({
-    bind: (...a) => wrapStmt(stmt.bind(...a)),
-    async all() {
-      const r = await stmt.all();
-      note(r.meta, r.results?.length ?? 0);
-      return r;
-    },
-    async first() {
-      const r = await stmt.all();
-      note(r.meta, r.results?.length ?? 0);
-      return r.results?.[0] ?? null;
-    },
-    async run() {
-      const r = await stmt.run();
-      note(r.meta, 0, r.meta?.changes ?? 0);
-      return r;
-    },
-  });
-  return {
-    __historyKey: db,
-    prepare: (sql) => wrapStmt(db.prepare(sql)),
-    // 복원 원자 적용: {sql, binds} 목록을 D1 batch(트랜잭션)로 실행
-    async batch(descs) {
-      if (typeof db.batch !== "function") {
-        // batch 없는 환경(테스트 에뮬레이터)은 BEGIN/COMMIT으로 원자성을 맞춘다.
-        await db.prepare("BEGIN").run();
-        const out = [];
-        try {
-          for (const d of descs) out.push(await wrapStmt(db.prepare(d.sql)).bind(...d.binds).run());
-          await db.prepare("COMMIT").run();
-        } catch (e) {
-          try { await db.prepare("ROLLBACK").run(); } catch { /* 무시 */ }
-          throw e;
-        }
-        return out;
-      }
-      const stmts = descs.map((d) => db.prepare(d.sql).bind(...d.binds));
-      const results = await db.batch(stmts);
-      for (const r of results) note(r.meta, 0, r.meta?.changes ?? 0);
-      return results;
-    },
-  };
-}
 
 
 // Cloudflare Workers Free 플랜 한도 (공식 문서 기준, 2026-12 확인)
