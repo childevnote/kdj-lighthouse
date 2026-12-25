@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_RULES, WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetLoad, workoutSetVolume, workoutSetStimulus, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, isMeaningful1RMExercise, estimateExerciseE1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareExercises, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf, workoutCalcSummaryRows } from "../public/js/views/workout.js";
+import { WORKOUT_RULES, WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetLoad, workoutSetVolume, workoutSetStimulus, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, isSingleDumbbellExercise, isDualDumbbellExercise, dumbbellMultiplier, estimateSet1RM, isMeaningful1RMExercise, estimateExerciseE1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareExercises, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf, workoutCalcSummaryRows } from "../public/js/views/workout.js";
 import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -950,8 +950,31 @@ check("요약 카드 글자·바 배치 통일",
     && workoutTabSrc.includes('dumbbell ? "한쪽 무게" : "kg"')
     && workoutTabSrc.includes("formatRoutineWeightSummary(ex.weights, assisted, dumbbell)"));
 
-  check("1RM 구간별 추정식(Brzycki 1~6 · Epley 7~14 · O'Conner 15+ · Nuzzo 보정)",
+  check("원암·단일 덤벨 종목은 ×2 제외·일반 kg 라벨·1RM 단일 무게 계산",
+    [
+      "원 암 덤벨 로우", "원암 덤벨 로우", "원 암 덤벨 컬", "원 암 덤벨 숄더 프레스",
+      "원 암 덤벨 사이드 레터럴 레이즈", "원 암 덤벨 킥백", "원 암 덤벨 슈러그",
+      "싱글 암 덤벨 로우", "한팔 덤벨 로우", "One-Arm Dumbbell Row",
+      "덤벨 컨센트레이션 컬", "덤벨 리버스 컨센트레이션 컬", "리닝 덤벨 레터럴 레이즈",
+      "덤벨 풀오버", "덤벨 스벤드 프레스", "덤벨 웨이터 컬",
+      "덤벨 오버헤드 트라이셉스 익스텐션", "디클라인 덤벨 트위스트",
+    ].every((n) => isSingleDumbbellExercise(n) && !isDualDumbbellExercise(n) && dumbbellMultiplier(n) === 1)
+    && isDualDumbbellExercise("덤벨 벤치프레스")
+    && isDualDumbbellExercise("덤벨 컬")
+    && isDualDumbbellExercise("해머 컬")
+    && isDualDumbbellExercise("아놀드 프레스")
+    && workoutSetLoad({ exercise: "원 암 덤벨 로우", weight: 30 }, 75) === 30
+    && workoutSetVolume({ exercise: "원 암 덤벨 로우", weight: 30, reps: 10 }, 75) === 300
+    && workoutSetLoadLabel({ exercise: "원 암 덤벨 로우", weight: 30 }) === "30kg"
+    && workoutSetLoadLabel({ exercise: "덤벨 풀오버", weight: 24 }) === "24kg"
+    && estimateExerciseE1RM([{ set_no: 1, weight: 30, reps: 10, done: 1 }], "원 암 덤벨 로우") === 40
+    && estimateExerciseE1RM([{ set_no: 1, weight: 24, reps: 10, done: 1 }], "덤벨 풀오버") === 32);
+
+  check("1RM 구간별 추정식(Brzycki 1~6 · Epley 7~14 · O'Conner 15+ · Nuzzo·분모 방어)",
     estimateSet1RM(100, 1) === 100
+    && estimateSet1RM(100, 1.4, { repScale: 0.68 }) === 100
+    && Number.isFinite(WORKOUT_RULES.oneRm.tiers[0].calc(100, 37))
+    && WORKOUT_RULES.oneRm.tiers[0].calc(100, 37) === 3600
     && Math.round(estimateSet1RM(100, 5)) === 113
     && Math.round(estimateSet1RM(100, 6)) === 116
     && Math.round(estimateSet1RM(100, 7)) === 123
@@ -962,11 +985,20 @@ check("요약 카드 글자·바 배치 통일",
     && estimateSet1RM(200, 10, { repScale: 0.68 }) < estimateSet1RM(200, 10)
     && estimateSet1RM(0, 10) === 0);
 
-  check("종목별 e1RM 판별·계산(무의미 종목 제외·덤벨 양손 합계×2)",
+  // 맨몸 푸시업·딥스: 개별 종목 e1RM에서는 제외되되, 3대 운동 예측에서는 체중 기반으로 벤치 보조 추정에 활용
+  const bwBenchPushup = estimateBig3(
+    [{ date: "2026-12-20", exercise: "푸시업", weight: null, reps: 15, done: 1 }],
+    { bodyWeightKg: 75 }, null, "2026-12-22");
+  const bwBenchDips = estimateBig3(
+    [{ date: "2026-12-20", exercise: "딥스", weight: null, reps: 10, done: 1 }],
+    { bodyWeightKg: 75 }, null, "2026-12-22");
+  check("종목별 e1RM 판별·계산(무의미 종목 제외·덤벨 양손×2·원암×1·맨몸 3대 분리·규칙 순서)",
     isMeaningful1RMExercise("바벨 벤치프레스")
     && isMeaningful1RMExercise("덤벨 벤치프레스")
+    && isMeaningful1RMExercise("원 암 덤벨 로우")
     && isMeaningful1RMExercise("랫 풀다운")
     && !isMeaningful1RMExercise("푸시업")
+    && !isMeaningful1RMExercise("딥스")
     && !isMeaningful1RMExercise("풀업")
     && !isMeaningful1RMExercise("어시스트 딥스")
     && !isMeaningful1RMExercise("플랭크")
@@ -974,6 +1006,13 @@ check("요약 카드 글자·바 배치 통일",
     && !isMeaningful1RMExercise("AB 슬라이드 (롤아웃)")
     && !isMeaningful1RMExercise("천국의 계단")
     && !isMeaningful1RMExercise("트레드밀")
+    && !isMeaningful1RMExercise("점핑 스쿼트")
+    && !isMeaningful1RMExercise("점핑 런지")
+    && bodyweightLoadFactor("벤치딥") === 0.65
+    && bodyweightLoadFactor("딥스") === 0.95
+    && bodyweightLoadFactor("무릎 푸시업") === 0.49
+    && bodyweightLoadFactor("점핑 스쿼트") === 0.88
+    && bodyweightLoadFactor("점핑 런지") === 0.88
     && estimateExerciseE1RM([
       { set_no: 1, weight: 80, reps: 10, done: 1 }, // Epley: 106.67 -> 107
       { set_no: 2, weight: 90, reps: 5, done: 1 },  // Brzycki: 101.25 -> 101
@@ -983,8 +1022,11 @@ check("요약 카드 글자·바 배치 통일",
       { set_no: 1, weight: 30, reps: 10, done: 1 }, // 덤벨 한쪽 30 -> 양손 60 × (1+10/30) = 80
     ], "덤벨 벤치프레스") === 80
     && estimateExerciseE1RM([{ set_no: 1, weight: null, reps: 20, done: 1 }], "푸시업") === null
+    && estimateExerciseE1RM([{ set_no: 1, weight: null, reps: 10, done: 1 }], "딥스") === null
     && estimateExerciseE1RM([{ set_no: 1, weight: 20, reps: 10, done: 1 }], "어시스트 풀업") === null
-    && estimateExerciseE1RM([{ set_no: 1, weight: 10, reps: 15, done: 1 }], "플랭크") === null);
+    && estimateExerciseE1RM([{ set_no: 1, weight: 10, reps: 15, done: 1 }], "플랭크") === null
+    && bwBenchPushup.bench !== null && bwBenchPushup.bench.kg > 50
+    && bwBenchDips.bench !== null && bwBenchDips.bench.kg > 60);
 
   // 직접 바벨 3대 기록 (5회 → Brzycki: 100→113, 80→90, 120→135)
   const directLogs = [

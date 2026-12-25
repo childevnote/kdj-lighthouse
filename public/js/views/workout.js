@@ -9,7 +9,8 @@ import { barChart, bindTips, sparkline, openInfoModal } from "../ui.js";
 import {
   WORKOUT_RULES, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
   FATIGUE_TYPE_I, fatigueRecoveryOf, bodyweightLoadFactor, isAssistedExercise,
-  isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, workoutSetLoad,
+  isBodyweightExercise, isDumbbellExercise, isSingleDumbbellExercise, isDualDumbbellExercise,
+  dumbbellMultiplier, workoutSetLoad,
   workoutSetVolume, workoutSetLoadLabel, workoutSetEffectiveIntensity, workoutSetRepFactor,
   workoutSetLoadFactor, workoutSetStimulus, estimateSet1RM, isMeaningful1RMExercise,
   estimateExerciseE1RM, workoutCalcSummaryRows,
@@ -17,7 +18,8 @@ import {
 export {
   WORKOUT_RULES, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
   FATIGUE_TYPE_I, fatigueRecoveryOf, bodyweightLoadFactor, isAssistedExercise,
-  isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, workoutSetLoad,
+  isBodyweightExercise, isDumbbellExercise, isSingleDumbbellExercise, isDualDumbbellExercise,
+  dumbbellMultiplier, workoutSetLoad,
   workoutSetVolume, workoutSetLoadLabel, workoutSetEffectiveIntensity, workoutSetRepFactor,
   workoutSetLoadFactor, workoutSetStimulus, estimateSet1RM, isMeaningful1RMExercise,
   estimateExerciseE1RM, workoutCalcSummaryRows,
@@ -1110,7 +1112,7 @@ export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = 
     if (!Number.isFinite(load) || load <= 0) continue;
     const raw1rm = estimateSet1RM(load, reps);
     if (!Number.isFinite(raw1rm) || raw1rm <= 0) continue;
-    const isDb = isDumbbellExercise(l.exercise);
+    const isDb = isDualDumbbellExercise(l.exercise);
     const isMachineOrCable = /머신|machine|케이블|cable|스미스|smith/.test(rawName);
     for (const lift of ["squat", "bench", "deadlift"]) {
       const { cosSim, primaryShare } = big3MuscleSimilarity(muscles, lift);
@@ -2348,7 +2350,7 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
     const prev = mode === "home" ? prevSummary(exercise, selectedDate) : "";
     const assisted = isAssistedExercise(name);
     const bodyweight = !assisted && isBodyweightExercise(name);
-    const dumbbell = !assisted && !bodyweight && isDumbbellExercise(name);
+    const dumbbell = isDualDumbbellExercise(name);
     const weightColLabel = assisted ? "보조 무게(kg)" : dumbbell ? "한쪽 무게(kg)" : "무게(kg)";
     const weightPlaceholder = assisted ? "-kg" : dumbbell ? "한쪽 무게" : "kg";
     const weightSummary = !bodyweight ? formatRoutineWeightSummary(weights, assisted, dumbbell) : "";
@@ -3653,7 +3655,7 @@ function bind(el, monday) {
     const trimmed = String(ex.target ?? "").trim();
     const assisted = isAssistedExercise(ex.name);
     const bodyweight = !assisted && isBodyweightExercise(ex.name);
-    const dumbbell = !assisted && !bodyweight && isDumbbellExercise(ex.name);
+    const dumbbell = isDualDumbbellExercise(ex.name);
     const weightSummary = !bodyweight ? formatRoutineWeightSummary(ex.weights, assisted, dumbbell) : "";
     targetText.textContent = `${ex.sets}세트${trimmed ? ` × ${trimmed}회` : " · 목표 횟수 없음"}${weightSummary ? ` · ${weightSummary}` : ""}`;
   };

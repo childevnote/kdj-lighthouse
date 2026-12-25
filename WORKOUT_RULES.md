@@ -16,30 +16,32 @@ KDJ Lighthouse 운동 메뉴의 계산 공식·계수·데이터 규칙 정본.
 
 - **세트 부하 (`workoutSetLoad`)**
   - 일반 중량 종목: `입력 무게(kg)`
-  - **덤벨 종목** (`WORKOUT_RULES.dumbbell`): 입력·표시는 **한쪽 무게(kg)** (`한쪽 20kg`)로 하고, 볼륨·1RM·자극 총량 등 합계 계산 시 `× 2` (양손 합계)를 적용한다.
-    - 대상: 이름에 `덤벨`·`dumbbell`·`DB` 포함, 또는 케이블/머신/로프/바벨 표기가 없는 `해머 컬`·`아놀드 프레스`.
-    - 맨몸·어시스트 종목에는 `× 2`를 적용하지 않는다.
+  - **양손 덤벨 종목** (`isDualDumbbellExercise`, `WORKOUT_RULES.dumbbell`): 입력·표시는 **한쪽 무게(kg)** (`한쪽 20kg`)로 하고, 볼륨·1RM·자극 총량 등 합계 계산 시 `× 2` (양손 합계)를 적용한다.
+    - 덤벨 판별(`isDumbbellExercise`): `includePattern`(`덤벨`·`dumbbell`·`DB`) → `excludePattern`(`케이블`·`머신`·`로프`·`바벨`) → `bareIncludePattern`(`해머 컬`·`아놀드 프레스`) 순으로 판별한다.
+    - **원암·단일 덤벨 제외 (`isSingleDumbbellExercise`, `singleDumbbellPattern`)**: 한 팔로 수행하거나 덤벨 1개만 사용하는 종목(`원 암`·`원암`·`싱글 암`·`한 팔`·`한 손`·`편측`·`컨센트레이션`·`리닝`·`풀오버`·`스벤드 프레스`·`웨이터 컬`·`고블릿`·`트위스트`·`백 익스텐션`·`오버헤드 익스텐션` 등)은 `dumbbellMultiplier = 1`로 고정하며(`× 2` 미적용), 입력·기록 라벨도 일반 `kg`로 표시한다.
+    - 맨몸·어시스트 종목에도 `× 2`를 적용하지 않는다.
   - **맨몸 종목** (`WORKOUT_RULES.bodyweight.rules`): `체중(kg) × 종목별 체중 비율`
-    - 근거: 푸시업 계열(일반 0.64·무릎 0.49·손 올림 0.55·발 올림 0.70)은 Ebben et al. 2011 실측, 그 외(풀업/딥스 0.95·벤치딥 0.65·스쿼트/런지/버피 0.88·한쪽 다리 0.94·카프 레이즈 0.97·인버티드 로우 0.55·크런치/싯업 0.35·행잉 레그 레이즈 0.32)는 de Leva 1996 분절 질량 기준.
+    - 근거: 푸시업 계열(일반 0.64·무릎 0.49·손 올림 0.55·발 올림 0.70)은 Ebben et al. 2011 실측, 그 외(풀업/딥스 0.95·벤치딥 0.65·스쿼트/런지/점핑 스쿼트/버피 0.88·한쪽 다리 0.94·카프 레이즈 0.97·인버티드 로우 0.55·크런치/싯업 0.35·행잉 레그 레이즈 0.32)는 de Leva 1996 분절 질량 기준.
+    - 규칙표 매칭 순서: 특수 변형(`knee_pushup`·`incline_pushup`·`decline_pushup`, `bench_dip`, `single_leg_squat`)을 상위 일반 패턴(`pushup`, `dips`, `bodyweight_squat_lunge`)보다 앞에 둔다.
     - 설정 탭 체중 미입력 시 맨몸·어시스트 부하는 `0`으로 처리한다.
   - **어시스트 종목**: `max(0, 체중 × 비율 − 보조 무게)` (보조 무게는 `보조 -Nkg`로 표시).
 - **세트 볼륨 (`workoutSetVolume`)**: 완료 세트(`done`)만 대상으로 `세트 부하(kg) × 횟수`.
 
 ## 2. 반복 구간별 1RM 추정 공식 (`WORKOUT_RULES.oneRm`)
 
-종목별 예상 1RM(`e1RM`)과 3대 운동 예측(`estimateBig3`) 모두 동일한 `estimateSet1RM`을 사용한다. 1회는 해당 무게 그대로 반환한다.
+종목별 예상 1RM(`e1RM`)과 3대 운동 예측(`estimateBig3`) 모두 동일한 `estimateSet1RM`을 사용한다. 1회(`rawReps === 1` 또는 보정 후 `effReps <= 1`)는 해당 무게 그대로 반환한다.
 
 | 반복 구간 | 공식명 | 수식 |
 |---|---|---|
-| 저반복 (1~6회) | Brzycki (1993) | `W × 36 ÷ (37 − R)` |
+| 저반복 (1~6회) | Brzycki (1993) | `W × 36 ÷ max(1, 37 − R)` |
 | 중반복 (7~14회) | Epley (1985) | `W × (1 + R ÷ 30)` |
 | 고반복 (15회 이상) | O'Conner (1989) | `W × (1 + R ÷ 40)` |
 
 - **종목별 e1RM (`estimateExerciseE1RM`)**
   - 완료 세트 중 유효 부하(`> 0`)·횟수(`>= 1`)가 있는 세트들의 최고 1RM을 반올림(kg)해 표시한다.
-  - 덤벨 종목은 한쪽 무게 `× 2` (양손 합계)를 `W`로 사용한다.
+  - 양손 덤벨 종목은 한쪽 무게 `× 2` (양손 합계)를 `W`로 사용하고, 원암·단일 덤벨 종목은 입력 무게 그대로(`× 1`) 계산한다.
   - **1RM 무의미 종목 자동 제외** (`isMeaningful1RMExercise`):
-    - 맨몸·어시스트 종목 전부 제외
+    - 맨몸·어시스트 종목 전부 제외 (단, 3대 운동 예측 `estimateBig3`는 `estimateExerciseE1RM`이 아닌 `estimateSet1RM`을 직접 호출해 체중 입력 시 딥스·푸시업의 벤치 보조 추정(`dipsToBench`·`pushupToBench`)을 별도로 유지한다)
     - `WORKOUT_RULES.oneRm.excludedCategories` 4개 범주 제외: 유산소(`cardio`), 등척성 홀드(`isometric`: 플랭크·데드행·월싯·데드버그 등), 맨몸 코어(`bodyweightCore`: 레그 레이즈·AB 슬라이드·러시안 트위스트 등), 모빌리티/스트레칭(`mobility`).
 
 ## 3. 3대 운동 예측 (`WORKOUT_RULES.big3`)

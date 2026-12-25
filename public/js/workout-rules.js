@@ -24,6 +24,8 @@ export const WORKOUT_RULES = deepFreeze({
     includePattern: /덤벨|dumbbell|\bdb\b/i,
     excludePattern: /케이블|머신|로프|바벨|cable|machine|rope|barbell/i,
     bareIncludePattern: /해머\s*컬|hammer\s*curl|아놀드\s*프레스|arnold\s*press/i,
+    // 원암(한 팔) 또는 덤벨 1개만 들고 수행하는 종목은 ×2(양손 합계)를 적용하지 않는다.
+    singleDumbbellPattern: /원\s*암|싱글\s*암|한\s*팔|한\s*손|편측|one\s*-?\s*arm|single\s*-?\s*arm|one\s*-?\s*hand|single\s*-?\s*hand|unilateral|컨센트레이션|concentration|리닝|leaning|풀오버|pullover|스벤드\s*프레스|svend|웨이터\s*컬|waiter|고블릿|goblet|트위스트|twist|백\s*익스텐션|back\s*extension|하이퍼\s*익스텐션|hyper\s*extension|오버헤드\s*(?:트라이셉스\s*)?익스텐션/i,
   },
   // 체중 비율 근거: 푸시업 계열은 Ebben et al. 2011(J Strength Cond Res) 실측,
   // 그 외는 de Leva 1996(J Biomechanics) 신체 분절 질량 기준.
@@ -40,7 +42,7 @@ export const WORKOUT_RULES = deepFreeze({
       { id: "hanging_leg_raise", pattern: /행잉.*레그레이즈|hanginglegraise/i, factor: 0.32 },
       { id: "single_leg_squat", pattern: /불가리안|피스톨|한쪽.*스쿼트|스텝업|step-?up/i, factor: 0.94 },
       { id: "calf_raise", pattern: /카프레이즈|calfraise/i, factor: 0.97 },
-      { id: "bodyweight_squat_lunge", pattern: /맨몸.*(스쿼트|런지)|에어스쿼트|워킹런지|런지|lunge/i, factor: 0.88 },
+      { id: "bodyweight_squat_lunge", pattern: /(?:맨몸|점핑|점프).*(?:스쿼트|런지)|에어스쿼트|워킹런지|런지|jumpsquat|lunge/i, factor: 0.88 },
       { id: "crunch_situp", pattern: /크런치|싯업|sit-?up|crunch/i, factor: 0.35 },
       { id: "burpee", pattern: /버피|burpee/i, factor: 0.88 },
       { id: "inverted_row", pattern: /인버티드로우|invertedrow/i, factor: 0.55 },
@@ -57,7 +59,7 @@ export const WORKOUT_RULES = deepFreeze({
         maxReps: 6,
         rangeLabel: "1~6회",
         formulaLabel: "W × 36 ÷ (37 − R)",
-        calc: (w, r) => (w * 36) / (37 - r),
+        calc: (w, r) => (w * 36) / Math.max(1, 37 - r),
       },
       {
         id: "epley",
@@ -228,7 +230,8 @@ export function isBodyweightExercise(name) {
   return bodyweightLoadFactor(name) != null;
 }
 
-// 덤벨 종목은 한쪽 무게(kg)로 입력·표시하고, 볼륨·1RM·자극 총량 등 합계 계산 시 ×2(양손 합계)를 적용한다.
+// 양손 덤벨 종목은 한쪽 무게(kg)로 입력·표시하고, 볼륨·1RM·자극 총량 등 합계 계산 시 ×2(양손 합계)를 적용한다.
+// 원암(한 팔) 또는 덤벨 1개만 사용하는 종목(컨센트레이션·풀오버·리닝 등)은 ×2를 적용하지 않는다.
 export function isDumbbellExercise(name) {
   const s = String(name || "");
   if (WORKOUT_RULES.dumbbell.includePattern.test(s)) return true;
@@ -236,10 +239,19 @@ export function isDumbbellExercise(name) {
   return WORKOUT_RULES.dumbbell.bareIncludePattern.test(s);
 }
 
+export function isSingleDumbbellExercise(name) {
+  return WORKOUT_RULES.dumbbell.singleDumbbellPattern.test(String(name || ""));
+}
+
+export function isDualDumbbellExercise(name) {
+  return !isAssistedExercise(name)
+    && !isBodyweightExercise(name)
+    && isDumbbellExercise(name)
+    && !isSingleDumbbellExercise(name);
+}
+
 export function dumbbellMultiplier(name) {
-  return !isAssistedExercise(name) && !isBodyweightExercise(name) && isDumbbellExercise(name)
-    ? WORKOUT_RULES.dumbbell.multiplier
-    : 1;
+  return isDualDumbbellExercise(name) ? WORKOUT_RULES.dumbbell.multiplier : 1;
 }
 
 export function workoutSetLoad(log, bodyWeightKg) {
@@ -257,14 +269,14 @@ export function workoutSetVolume(log, bodyWeightKg) {
   return workoutSetLoad(log, bodyWeightKg) * reps;
 }
 
-// 기록 표시: 맨몸은 무게 없이, 어시스트는 보조 무게를 -로, 덤벨은 한쪽 무게로 표시한다.
+// 기록 표시: 맨몸은 무게 없이, 어시스트는 보조 무게를 -로, 양손 덤벨만 한쪽 무게로 표시한다(원암·단일 덤벨은 그대로 kg).
 export function workoutSetLoadLabel(log) {
   if (isAssistedExercise(log?.exercise)) {
     return log?.weight != null ? `보조 -${log.weight}kg` : "보조 없음";
   }
   if (isBodyweightExercise(log?.exercise)) return "맨몸";
   if (log?.weight == null) return "맨몸";
-  if (isDumbbellExercise(log?.exercise)) return `한쪽 ${log.weight}kg`;
+  if (isDualDumbbellExercise(log?.exercise)) return `한쪽 ${log.weight}kg`;
   return `${log.weight}kg`;
 }
 
@@ -341,7 +353,7 @@ export function workoutCalcSummaryRows() {
   const soleusHalf = fatigueRecoveryOf("가자미근").halfLifeDays.toFixed(1);
   const triLatHalf = fatigueRecoveryOf("삼두근 외측두").halfLifeDays.toFixed(1);
   return [
-    ["운동 볼륨", `완료한 세트만 부하(kg) × 횟수를 합산한다. 덤벨 종목은 한쪽 무게(kg)로 입력하고 볼륨·합계 계산 시 ×${dumbbell.multiplier}(양손 합계)를 적용하며, 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계다.`],
+    ["운동 볼륨", `완료한 세트만 부하(kg) × 횟수를 합산한다. 양손 덤벨 종목은 한쪽 무게(kg)로 입력하고 볼륨·합계 계산 시 ×${dumbbell.multiplier}(양손 합계)를 적용하며(원암·단일 덤벨 종목은 제외), 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계다.`],
     ["맨몸·어시스트", "맨몸 부하는 체중 × 종목별 체중 비율이다(푸시업 0.64·풀업/딥스 0.95·스쿼트/런지 0.88·행잉 레그 레이즈 0.32 등, Ebben et al. 2011 실측과 de Leva 1996 분절 질량 기준). 설정 탭에서 체중을 입력하지 않으면 맨몸 볼륨은 제외된다. 어시스트 종목은 (체중 × 비율 − 보조 무게) × 횟수로, 보조 무게만큼 빠진다."],
     ["3대 운동 예측(1RM)", `최근 ${big3.recentDays}일 완료 세트(없으면 전체 기록)로 추정 1RM을 계산한다. 반복 구간에 따라 ${tierDesc} 공식을 쓴다. 직접 바벨 기록이 있으면 그 값을 최우선으로 쓰고, 없을 때 같은 기능 근육군을 쓰는 기록 종목들을 코사인 유사도 제곱(tier 가중 × sim²)으로 가중 평균한다. 비중이 적은 보조·고립 종목은 반영 강도가 크게 줄고 무관 종목은 제외된다. 주요 환산 비율은 덤벨(한쪽 입력 ×${dumbbell.multiplier} = 양손 합계) ÷ ${big3.dumbbellRatio}(Saeterbakken et al. 2011), 인클라인 ÷ ${c.incline}(Rodríguez-Ridao et al. 2020), 클로즈그립 ÷ ${c.closeGrip}(Wagner et al. 1992), 스미스 벤치 ÷ ${c.smithBench}·스미스 스쿼트 × ${c.smithSquat}(Cotterman et al. 2005), 프론트 스쿼트 ÷ ${c.frontSquat}(Gullett et al. 2009), 레그 프레스는 반복-강도 보정(×${c.legPressRepScale}, Nuzzo et al. 2024) 후 (LP−${c.legPressIntercept})÷${c.legPressSlope}(Wong et al. 2010), 트랩바 ÷ ${c.trapBar}(Swinton et al. 2011), RDL ÷ ${c.rdl}, 스쿼트↔데드리프트 교차 추정은 ${big3.squatToDeadliftRatio} 비율을 쓴다(Ebben et al. 2008).`],
     ["루틴 주간 볼륨·반복주기", `루틴의 주 운동일(7 − 휴식일) ÷ 사이클 길이로 주당 사이클 수를 구해 총 세트와 큰 부위 8종(가슴·등·어깨·팔·하체·복근·전완·종아리)별 주간 유효세트·비중(%)·주간 반복 횟수·평균 간격(일)을 계산한다. 세트/볼륨 토글로 볼륨 기준(설정 무게 × 목표 횟수, 덤벨은 한쪽 입력 ×${dumbbell.multiplier}, 맨몸·어시스트는 체중 반영) 비중으로도 전환해 볼 수 있다.`],
