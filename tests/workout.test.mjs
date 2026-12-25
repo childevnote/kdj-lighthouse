@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, isMeaningful1RMExercise, estimateExerciseE1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareExercises, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetLoad, workoutSetVolume, workoutSetStimulus, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, isMeaningful1RMExercise, estimateExerciseE1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareExercises, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
 import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -509,14 +509,32 @@ check("서버 체중 명시적 null 삭제", r.status === 200 && r.data.plan.bod
 const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
-check("기록 탭 날짜별 부위 설명·기본 접힘·전체 펼치기/접기", (() => {
-  const pushDay = [
+check("기록 탭 날짜별 부위 설명(자극 총량 기준)·기본 접힘·전체 펼치기/접기", (() => {
+  // 무게 반영: 벤치 80kg×8(×1.414) + 80kg×7(×1.414) vs 사레레 한쪽 10kg(양손 20kg, ×0.707)×12
+  const weightedPush = [
+    { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", weight: 80, reps: 8, done: 1 },
+    { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", weight: 80, reps: 7, done: 1 },
+    { exercise: "덤벨 레터럴 레이즈", exercise_id: "routine:덤벨 레터럴 레이즈", weight: 10, reps: 12, done: 1 },
+    { exercise: "바벨 스쿼트", exercise_id: "routine:바벨 스쿼트", weight: 120, reps: 10, done: 0 }, // 미완료 제외
+    { exercise: "횟수 없는 세트", exercise_id: "custom:x", reps: 0, done: 1 },
+  ];
+  // 무중량 폴백(loadFactor=1.0): 횟수계수(0.8+0.7=1.5 vs 1.2) 반영
+  const unweightedPush = [
     { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", reps: 8, done: 1 },
     { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", reps: 7, done: 1 },
     { exercise: "덤벨 레터럴 레이즈", exercise_id: "routine:덤벨 레터럴 레이즈", reps: 12, done: 1 },
-    { exercise: "횟수 없는 세트", exercise_id: "custom:x", reps: 0, done: 1 },
   ];
-  return workoutHistoryPartSummary(pushDay, null, {}) === "가슴 47% · 어깨 35% · 팔 13%"
+  const sBase = workoutSetStimulus({ exercise: "바벨 벤치프레스", weight: 40, reps: 10, to_failure: 0 }, 75);
+  const sHeavy = workoutSetStimulus({ exercise: "바벨 벤치프레스", weight: 80, reps: 10, to_failure: 0 }, 75);
+  const sFail = workoutSetStimulus({ exercise: "바벨 벤치프레스", weight: 80, reps: 10, to_failure: 1 }, 75);
+  const sDb = workoutSetStimulus({ exercise: "덤벨 벤치프레스", weight: 40, reps: 10, to_failure: 0 }, 75); // 양손 80kg
+  return Math.abs(sBase - 1.0) < 0.001
+    && sHeavy > sBase
+    && Math.abs(sFail - sHeavy * 1.25) < 0.001
+    && Math.abs(sDb - sHeavy) < 0.001
+    && workoutSetLoad({ exercise: "덤벨 벤치프레스", weight: 20 }, 75) === 40
+    && workoutHistoryPartSummary(weightedPush, { bodyWeightKg: 75 }, {}) === "가슴 50% · 어깨 31% · 팔 14%"
+    && workoutHistoryPartSummary(unweightedPush, null, {}) === "어깨 43% · 가슴 39% · 팔 11%"
     && workoutHistoryPartSummary([{ exercise: "모르는 종목", exercise_id: "custom:y", reps: 10 }], null, {})
       === "부위 정보 없음"
     && workoutTabSrc.includes("주요 부위 ${esc(workoutHistoryPartSummary(dayRows, plan, targetMuscles))}")

@@ -705,18 +705,23 @@ export function exerciseGroupShare(muscles, groupId) {
 }
 export const muscleGroupOfPart = (part) =>
   WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part))?.id || null;
-// 기록 탭 날짜별 주요 부위(상위 3개, 5% 이상): 필터·요약·공유 카드 공통 정본.
+// 기록 탭 날짜별 주요 부위(상위 3개, 5% 이상): 완료 세트의 자극 총량 기준(필터·요약·공유 카드 공통 정본).
+// 완료 세트가 하나도 없는 날짜는 기록된 세트로 폴백한다.
 export function workoutHistoryTopParts(logRows, planArg, targets) {
+  const recorded = (logRows || []).filter((l) => isWorkoutSetRecorded(l));
+  const doneOnly = recorded.filter((l) => l.done);
+  const pool = doneOnly.length ? doneOnly : recorded;
   const totals = new Map();
   let mapped = 0;
-  for (const l of logRows || []) {
-    if (!isWorkoutSetRecorded(l)) continue;
+  for (const l of pool) {
+    const stim = workoutSetStimulus(l, planArg?.bodyWeightKg);
     for (const [part, pct] of expandMuscleParts(
       exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
       const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part));
       if (!group) continue;
-      totals.set(group.id, (totals.get(group.id) || 0) + pct);
-      mapped += pct;
+      const val = (pct / 100) * stim;
+      totals.set(group.id, (totals.get(group.id) || 0) + val);
+      mapped += val;
     }
   }
   if (!mapped) return [];
@@ -734,14 +739,17 @@ export function workoutHistoryPartSummary(logRows, planArg, targets) {
   if (!shown.length) return "부위 정보 없음";
   return shown.map((r) => `${r.label} ${Math.round(r.share)}%`).join(" · ");
 }
-// 공유 카드 미니 신체도용: 그날 자극받은 세부 근육별 상대 강도(0~1)를 계산한다.
+// 공유 카드 미니 신체도용: 그날 자극받은 세부 근육별 상대 자극 총량(0~1)을 계산한다.
 export function workoutDayStimulatedParts(logRows, planArg, targets) {
+  const recorded = (logRows || []).filter((l) => isWorkoutSetRecorded(l));
+  const doneOnly = recorded.filter((l) => l.done);
+  const pool = doneOnly.length ? doneOnly : recorded;
   const totals = new Map();
-  for (const l of logRows || []) {
-    if (!isWorkoutSetRecorded(l)) continue;
+  for (const l of pool) {
+    const stim = workoutSetStimulus(l, planArg?.bodyWeightKg);
     for (const [part, pct] of expandMuscleParts(
       exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
-      totals.set(part, (totals.get(part) || 0) + pct);
+      totals.set(part, (totals.get(part) || 0) + (pct / 100) * stim);
     }
   }
   const maxVal = Math.max(0, ...totals.values());
@@ -875,15 +883,27 @@ export function isDumbbellExercise(name) {
 export function dumbbellMultiplier(name) {
   return !isAssistedExercise(name) && !isBodyweightExercise(name) && isDumbbellExercise(name) ? 2 : 1;
 }
-export function workoutSetVolume(log, bodyWeightKg) {
-  const reps = Number(log?.reps) || 0;
+export function workoutSetLoad(log, bodyWeightKg) {
   const weight = Number(log?.weight) || 0;
   const factor = bodyweightLoadFactor(log?.exercise);
-  if (factor == null) return weight * dumbbellMultiplier(log?.exercise) * reps;
+  if (factor == null) return Math.max(0, weight * dumbbellMultiplier(log?.exercise));
   const bw = Number(bodyWeightKg);
   if (!Number.isFinite(bw) || bw <= 0) return 0;
   const assist = isAssistedExercise(log?.exercise) ? weight : 0;
-  return Math.max(0, bw * factor - assist) * reps;
+  return Math.max(0, bw * factor - assist);
+}
+export function workoutSetVolume(log, bodyWeightKg) {
+  const reps = Number(log?.reps) || 0;
+  return workoutSetLoad(log, bodyWeightKg) * reps;
+}
+// 세트 자극 총량 = 강도계수(실패지점 1.25 / 일반 1.0) × 횟수계수(0.7~1.3) × 중량계수(√(부하÷40), 0.6~2.0; 무중량 1.0).
+// 부하(kg)와 횟수를 중복 곱셈 없이 각각 반영하고, 고중량 다관절 종목이 소근육 고립 종목을 과도하게 압도하지 않게 제곱근 압축을 적용한다.
+export function workoutSetStimulus(log, bodyWeightKg) {
+  const intensity = log?.to_failure ? 1.25 : 1.0;
+  const repFactor = Math.min(1.3, Math.max(0.7, (Number(log?.reps) || 10) / 10));
+  const load = workoutSetLoad(log, bodyWeightKg);
+  const loadFactor = load > 0 ? Math.min(2.0, Math.max(0.6, Math.sqrt(load / 40))) : 1.0;
+  return intensity * repFactor * loadFactor;
 }
 // 기록 표시: 맨몸은 무게 없이, 어시스트는 보조 무게를 -로, 덤벨은 한쪽 무게로 표시한다.
 export function workoutSetLoadLabel(log) {
@@ -2627,7 +2647,7 @@ function workoutCalcSummaryHtml() {
     ["루틴 주간 볼륨·반복주기", "루틴의 주 운동일(7 − 휴식일) ÷ 사이클 길이로 주당 사이클 수를 구해 총 세트와 큰 부위 8종(가슴·등·어깨·팔·하체·복근·전완·종아리)별 주간 유효세트·비중(%)·주간 반복 횟수·평균 간격(일)을 계산한다. 세트/볼륨 토글로 볼륨 기준(설정 무게 × 목표 횟수, 덤벨은 한쪽 입력 ×2, 맨몸·어시스트는 체중 반영) 비중으로도 전환해 볼 수 있다."],
     ["부위별 피로도", "완료 세트마다 자극 비율 × 강도계수(실패지점 1.25배, 그 외 1.0) × 횟수계수(10회 기준 0.7~1.3)를 유효세트로 환산해 세부 부위 44종에 나눠 쌓고, 잔여 유효세트 8개를 피로도 100%로 표시한다."],
     ["부위별 회복 속도", "잔여 피로는 exp(−경과일 ÷ τ)로 줄고, τ = (2.8 − 1.8 × 지근 비율) × 손상 민감도 보정이다. 지근이 많은 가자미근(81%)은 반감기 약 0.8일, 속근이 많은 삼두근 외측두(지근 33%)는 약 1.8일로, 부위 목록에서 지근 비율과 반감기를 확인할 수 있다. 근거는 Johnson et al. 1973의 근육별 지근 분포, Schiaffino & Reggiani 2011의 섬유형 생리학, Chen et al. 2011의 부위별 손상 비교를 결합한 추정 모델이다."],
-    ["날짜별 주요 부위", "그날 기록한 세트의 자극 비율을 큰 부위(가슴·등·어깨·팔·하체·복근·전완·종아리)로 합산해 비중 높은 순 상위 3개를 표시한다."],
+    ["날짜별 주요 부위", "완료 세트의 자극 총량을 큰 부위(가슴·등·어깨·팔·하체·복근·전완·종아리)별로 합산해 비중 높은 순 상위 3개를 표시한다. 세트당 자극 총량은 근육 자극 비율(%) × 강도계수(실패지점 1.25배, 일반 1.0) × 횟수계수(10회 기준 0.7~1.3) × 중량계수(√(부하 ÷ 40), 0.6~2.0 범위·덤벨 양손 합계·맨몸/어시스트 체중 반영·무중량 1.0)로 계산한다."],
     ["연속 운동주", "월요일부터 일요일까지 한 주에 완료 세트가 1개라도 있으면 운동한 주로 센다. 이번 주 기록이 아직 없으면 지난주까지의 연속을 유지한다."],
     ["참고 문서", "Johnson MA et al. (1973) Data on the distribution of fibre types in thirty-six human muscles. J Neurol Sci 18(1):111–129. DOI 10.1016/0022-510X(73)90023-3 · Schiaffino S, Reggiani C (2011) Fiber types in mammalian skeletal muscles. Physiol Rev 91(4):1447–1531 · Chen TC et al. (2011) Comparison in eccentric exercise-induced muscle damage among four limb muscles. Eur J Appl Physiol 111(2):211–223 · Jamurtas AZ et al. (2005) Comparison between leg and arm eccentric exercises of the same relative intensity on indices of muscle damage. Eur J Appl Physiol 95:179–185 · Ebben WP et al. (2011) 푸시업 지면반력 실측, J Strength Cond Res · de Leva P (1996) Adjustments to Zatsiorsky-Seluyanov's segment inertia parameters. J Biomech 29(9):1223–1230 · Schoenfeld BJ et al. (2021) IUSCA 근비대 포지션 스탠드 · Brzycki M (1993) Strength testing—Predicting a one-rep max from reps-to-fatigue, JOPERD · Epley B (1985) Poundage Chart · O'Conner B et al. (1989) Weight Training Today · LeSuer DA et al. (1997) The accuracy of prediction equations for estimating 1-RM performance in the bench press, squat, and deadlift. J Strength Cond Res 11(4):211–213 · Nuzzo JL et al. (2024) Number of repetitions to failure across relative loads. Sports Med 54:303–321 · Saeterbakken AH et al. (2011) A comparison of muscle activity and 1-RM strength of three chest-press exercises. J Sports Sci 29(5):533–538 · Rodríguez-Ridao D et al. (2020) Effect of five bench inclinations on the EMG activity. IJERPH 17(19):7339 · Cotterman ML et al. (2005) Comparison of muscle force production using the Smith machine and free weights for bench press and squat. J Strength Cond Res 19(1):169–173 · Gullett JC et al. (2009) A biomechanical comparison of back and front squats. J Strength Cond Res 23(1):284–292 · Swinton PA et al. (2011) A biomechanical analysis of straight and hexagonal barbell deadlifts. J Strength Cond Res 25(7):2000–2009 · Ebben WP et al. (2008) / Wong DP et al. (2010) 하체·3대 운동 1RM 상관·회귀 추정, J Strength Cond Res. 부위별 회복 반감기를 직접 측정한 표는 문헌에 없어, 지근 분포와 손상 비교를 결합한 추정 모델이다."],
     ["기록 규칙", "기록은 오늘 날짜만 저장되고, 횟수가 0이거나 비어 있는 세트는 기록하지 않는다. 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외된다."],
