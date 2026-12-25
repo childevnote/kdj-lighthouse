@@ -1117,7 +1117,7 @@ async function currentStateOf(db, row) {
 }
 var RESTORE_POINT_LIMIT = 1e3;
 
-// src/worker/index.js
+// src/worker/lib/auth.js
 var hmacKeyCache = /* @__PURE__ */ new Map();
 async function getHmacKey(secret) {
   let key = hmacKeyCache.get(secret);
@@ -1203,6 +1203,9 @@ function cookieVal(request, name) {
   return null;
 }
 var sessionVerCache = /* @__PURE__ */ new Map();
+function setSessionVersionCache(uid, ver, at = Date.now()) {
+  sessionVerCache.set(uid, { ver, at });
+}
 async function currentSessionVersion(env, userId = DEFAULT_USER_ID) {
   const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
   const cached = sessionVerCache.get(uid);
@@ -1688,6 +1691,8 @@ async function authRoute(request, env, url) {
     return json({ error: "\uC778\uC99D \uCC98\uB9AC \uC911 \uC624\uB958\uAC00 \uBC1C\uC0DD\uD588\uC2B5\uB2C8\uB2E4." }, 500);
   }
 }
+
+// src/worker/index.js
 async function handleAdminHistory(request, env, db, url, segs) {
   if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
   await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
@@ -8187,7 +8192,7 @@ async function handleLogoutAll(env, db) {
     `INSERT INTO settings (user_id, key, value) VALUES (?, 'session_version', ?)
      ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
   ).bind(uid, JSON.stringify(next)).run();
-  sessionVerCache.set(uid, { ver: next, at: Date.now() });
+  setSessionVersionCache(uid, next);
   await recordHistory(db, {
     userId: uid,
     actor: "\uC0AC\uC6A9\uC790",
