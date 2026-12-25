@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetLoad, workoutSetVolume, workoutSetStimulus, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, isMeaningful1RMExercise, estimateExerciseE1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareExercises, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
+import { WORKOUT_RULES, WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetLoad, workoutSetVolume, workoutSetStimulus, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, isMeaningful1RMExercise, estimateExerciseE1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareExercises, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf, workoutCalcSummaryRows } from "../public/js/views/workout.js";
 import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -551,11 +551,13 @@ check("기록 탭 날짜별 부위 설명(자극 총량 기준)·기본 접힘·
     && styleCss.includes(".workout-history-body[hidden] { display: none; }")
     && skeletonHtml("workout", { workoutTab: "history" }).includes("skel-card");
 })());
+const calcSummaryRowsText = workoutCalcSummaryRows().map(([k, v]) => `${k} ${v}`).join("\n");
 check("기록 탭 최하단 계산 방법 총정리 카드", workoutSrc.includes("계산 방법 총정리")
   && workoutSrc.includes("workout-calc-summary")
-  && workoutSrc.includes("부위별 회복 속도")
-  && workoutSrc.includes("연속 운동주")
-  && workoutSrc.includes("참고 문서") && workoutSrc.includes("10.1016/0022-510X(73)90023-3")
+  && workoutSrc.includes("workoutCalcSummaryRows()")
+  && calcSummaryRowsText.includes("부위별 회복 속도")
+  && calcSummaryRowsText.includes("연속 운동주")
+  && calcSummaryRowsText.includes("참고 문서") && calcSummaryRowsText.includes("10.1016/0022-510X(73)90023-3")
   && workoutSrc.lastIndexOf("workoutCalcSummaryHtml()") > workoutSrc.indexOf("data-workout-history-day"));
 check("종목 탭 DB 목록", workoutTabSrc.includes("종목 DB") && workoutTabSrc.includes("data-workout-catalog-search"));
 check("종목 탭 신체도 동일 기능 + 큰 부위 라디오 선택",
@@ -1098,15 +1100,16 @@ check("요약 카드 글자·바 배치 통일",
     overviewSlice.includes('data-workout-shift="-1"')
     && overviewSlice.includes('data-workout-shift="1"')
     && !settingsSlice.includes("data-workout-shift"));
+  const summaryText = workoutCalcSummaryRows().map(([k, v]) => `${k} ${v}`).join("\n");
   check("설정 탭 보기/닫기/수정완료 전환 및 주간 볼륨·반복주기 카드",
     workoutTabSrc.includes('isEditing ? (rowDirty ? "수정완료" : "닫기") : "보기"')
     && workoutTabSrc.includes("syncRoutineEditButton")
     && workoutTabSrc.includes("routineWeeklyStatsHtml(editing)")
     && workoutTabSrc.includes("workout-routine-stats-grid")
-    && workoutTabSrc.includes("3대 운동 예측(1RM)")
-    && workoutTabSrc.includes("LeSuer DA et al. (1997)")
-    && workoutTabSrc.includes("Saeterbakken AH et al. (2011)")
-    && workoutTabSrc.includes("Nuzzo JL et al. (2024)")
+    && summaryText.includes("3대 운동 예측(1RM)")
+    && summaryText.includes("LeSuer DA et al. (1997)")
+    && summaryText.includes("Saeterbakken AH et al. (2011)")
+    && summaryText.includes("Nuzzo JL et al. (2024)")
     && skeletonHtml("workout", { workoutTab: "routine" }).includes("workout-routine-sidebar")
     && skeletonHtml("workout", { workoutTab: "settings" }).includes("workout-routine-sidebar"));
 }
@@ -1246,10 +1249,16 @@ check("요약 카드 글자·바 배치 통일",
     workoutTabSrc.indexOf("function workoutCalcSummaryHtml()"),
     workoutTabSrc.indexOf("function historyTabHtml()"),
   );
-  check("계산 방법 총정리 설명 문체(~이다/~한다) 통일",
+  const calcBody = workoutCalcSummaryRows().map(([k, v]) => `${k} ${v}`).join("\n");
+  check("계산 방법 총정리 설명 문체(~이다/~한다) 통일 및 WORKOUT_RULES 연동",
     !/합니다|입니다|습니다/.test(calcSlice)
-    && calcSlice.includes("코사인 유사도")
-    && calcSlice.includes("세트/볼륨 토글"));
+    && !/합니다|입니다|습니다/.test(calcBody)
+    && calcBody.includes("코사인 유사도")
+    && calcBody.includes("세트/볼륨 토글")
+    && calcBody.includes("Brzycki")
+    && calcBody.includes("Epley")
+    && calcBody.includes("O'Conner")
+    && calcBody.includes(`√(부하 ÷ ${WORKOUT_RULES.stimulus.loadRefKg})`));
   check("기록 카드 종목별 총볼륨·세트 칩 UI",
     workoutTabSrc.includes("workout-history-item")
     && workoutTabSrc.includes("workout-history-vol")

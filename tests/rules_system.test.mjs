@@ -134,6 +134,31 @@ check("관리 탭별 스켈레톤", skeletonHtml("admin", { adminTab: "data" }) 
 check("칸반 스켈레톤", skeletonHtml("calendar", { calMode: "kanban" }).includes("kb-board")
   && !skeletonHtml("calendar").includes("kb-board"));
 check("운동 피로도 스켈레톤", skeletonHtml("workout").includes("workout-body-grid"));
-check("RULES.md 존재", read("RULES.md").includes("동시 수정 잠금"));
+check("RULES.md 존재 및 WORKOUT_RULES.md 연결",
+  read("RULES.md").includes("동시 수정 잠금") && read("RULES.md").includes("WORKOUT_RULES.md"));
+
+// --- 운동 공식·규칙 정본 체계 (WORKOUT_RULES.md + public/js/workout-rules.js) ---
+const { WORKOUT_RULES } = await import("../public/js/workout-rules.js");
+const workoutRulesDoc = read("WORKOUT_RULES.md");
+const workoutViewSrc = read("public/js/views/workout.js");
+check("WORKOUT_RULES.md 정본 문서 및 핵심 공식 기재",
+  workoutRulesDoc.includes("public/js/workout-rules.js")
+  && workoutRulesDoc.includes("Brzycki")
+  && workoutRulesDoc.includes("Epley")
+  && workoutRulesDoc.includes("O'Conner")
+  && workoutRulesDoc.includes("workoutSetStimulus"));
+check("WORKOUT_RULES 정본 객체 동결·구간별 1RM·자극 총량·피로도 구성",
+  Object.isFrozen(WORKOUT_RULES)
+  && Object.isFrozen(WORKOUT_RULES.oneRm.tiers)
+  && WORKOUT_RULES.oneRm.tiers.map((t) => t.id).join("/") === "brzycki/epley/oconner"
+  && WORKOUT_RULES.stimulus.loadRefKg > 0
+  && WORKOUT_RULES.routine.minCycleDays === 2
+  && WORKOUT_RULES.routine.maxCycleDays === 7);
+check("workout.js는 workout-rules.js 정본을 참조하고 공식을 중복 하드코딩하지 않음",
+  workoutViewSrc.includes('from "../workout-rules.js"')
+  && workoutViewSrc.includes("workoutCalcSummaryRows()")
+  && !workoutViewSrc.includes("export function estimateSet1RM(")
+  && !workoutViewSrc.includes("export function workoutSetStimulus(")
+  && !workoutViewSrc.includes("export const FATIGUE_TYPE_I ="));
 
 finish();

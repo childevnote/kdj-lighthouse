@@ -1,10 +1,27 @@
-// 운동 루틴 체크 — DAY 1~6 순서 유지, 휴식일 편집·삭제, 순서 밀기/당기기,
-// 종목 추가, 세트별 무게·횟수·실패지점 기록. 설정(plan)은 DB settings.workout_plan.
+// 운동 루틴 체크 — DAY 2~7 가변 사이클, 휴식일 편집·삭제, 미래 전용 순서 밀기/당기기,
+// 오늘만 종목 추가, 세트별 무게·횟수·실패지점 기록. 설정(plan)은 DB settings.workout_plan.
+// 계산 공식·계수 정본은 ../workout-rules.js (문서: WORKOUT_RULES.md).
 import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMessage, navigateTo, colorOf } from "../core.js";
 import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState, skeletonHtml, filterChips } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
 import { syncIndicatorNow } from "../motion.js";
 import { barChart, bindTips, sparkline, openInfoModal } from "../ui.js";
+import {
+  WORKOUT_RULES, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
+  FATIGUE_TYPE_I, fatigueRecoveryOf, bodyweightLoadFactor, isAssistedExercise,
+  isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, workoutSetLoad,
+  workoutSetVolume, workoutSetLoadLabel, workoutSetEffectiveIntensity, workoutSetRepFactor,
+  workoutSetLoadFactor, workoutSetStimulus, estimateSet1RM, isMeaningful1RMExercise,
+  estimateExerciseE1RM, workoutCalcSummaryRows,
+} from "../workout-rules.js";
+export {
+  WORKOUT_RULES, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
+  FATIGUE_TYPE_I, fatigueRecoveryOf, bodyweightLoadFactor, isAssistedExercise,
+  isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, workoutSetLoad,
+  workoutSetVolume, workoutSetLoadLabel, workoutSetEffectiveIntensity, workoutSetRepFactor,
+  workoutSetLoadFactor, workoutSetStimulus, estimateSet1RM, isMeaningful1RMExercise,
+  estimateExerciseE1RM, workoutCalcSummaryRows,
+};
 
 // 부위 자극 비율: 세부 근육 기준, 합계 100% 분석값 (주동근·협응근 비중)
 const ex = (name, sets, target, muscles) => ({ name, sets, target, muscles });
@@ -65,17 +82,14 @@ export const WORKOUT_DAYS = [
   ] },
 ];
 
-export const MAX_WORKOUT_REST_DAYS = 4;
-export const MIN_WORKOUT_CYCLE_DAYS = 2;
-export const MAX_WORKOUT_CYCLE_DAYS = 7;
-// 루틴별 DAY 사이클 길이(2~7, 기존 기본 루틴 6·새 빈 루틴 기본 2)와 DAY 제목(dayTitles).
+// 루틴별 DAY 사이클 길이(WORKOUT_RULES.routine 정본 기반)와 DAY 제목(dayTitles).
 // 사이클 길이만큼 DAY 1~cycleDays가 돌고, 제목도 루틴마다 다르게 표시한다.
 export const DEFAULT_DAY_TITLES = [...WORKOUT_DAYS.map((d) => d.title), "DAY 7"];
-export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, shiftHistory: [], extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: false, cycleDays: 6, dayTitles: DEFAULT_DAY_TITLES.slice(0, 6) };
-// 빈 루틴: 기본 DAY 종목 없이 2일 사이클로 시작한다. 종목이 하나도 없어도 그대로 저장된다.
+export const DEFAULT_WORKOUT_PLAN = { rest: true, restDow: 1, restDows: [1], offset: 0, shiftHistory: [], extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: false, cycleDays: WORKOUT_RULES.routine.defaultLegacyCycleDays, dayTitles: DEFAULT_DAY_TITLES.slice(0, WORKOUT_RULES.routine.defaultLegacyCycleDays) };
+// 빈 루틴: 기본 DAY 종목 없이 기본 사이클 길이로 시작한다. 종목이 하나도 없어도 그대로 저장된다.
 export const emptyWorkoutRoutineFields = () => ({ rest: true, restDow: 1, restDows: [1],
   offset: 0, shiftHistory: [], extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, blank: true,
-  cycleDays: MIN_WORKOUT_CYCLE_DAYS, dayTitles: DEFAULT_DAY_TITLES.slice(0, MIN_WORKOUT_CYCLE_DAYS) });
+  cycleDays: WORKOUT_RULES.routine.defaultBlankCycleDays, dayTitles: DEFAULT_DAY_TITLES.slice(0, WORKOUT_RULES.routine.defaultBlankCycleDays) });
 export function normalizeWeightsMap(weightsIn) {
   const weights = {};
   if (!weightsIn || typeof weightsIn !== "object" || Array.isArray(weightsIn)) return weights;
@@ -555,42 +569,7 @@ export const FATIGUE_BACK_GROUPS = [
 ];
 const FATIGUE_PARTS = [...new Set([...FATIGUE_FRONT_GROUPS, ...FATIGUE_BACK_GROUPS]
   .flatMap(([, parts]) => parts))];
-// 세부 부위별 지근(Type I) 비율 대표값과 손상 민감도 보정 (근거는 위 주석).
-export const FATIGUE_TYPE_I = {
-  "전면 삼각근": 0.57, "측면 삼각근": 0.57, "후면 삼각근": 0.60,
-  "대흉근 상부": 0.45, "대흉근 중부": 0.45, "대흉근 하부": 0.45,
-  "이두근": 0.46, "상완근": 0.66,
-  "전완 굴곡근": 0.55, "전완 신전근": 0.50,
-  "상복근": 0.46, "중복근": 0.46, "하복근": 0.46,
-  "외복사근": 0.55, "내복사근": 0.55,
-  "대퇴직근": 0.38, "외측광근": 0.46, "내측광근": 0.53,
-  "박근": 0.66, "장내전근": 0.58,
-  "장요근": 0.45, "대퇴근막장근": 0.55,
-  "전경골근": 0.74, "장지신근": 0.65,
-  "승모근 상부": 0.54, "승모근 중부": 0.54, "승모근 하부": 0.54,
-  "광배근 상부": 0.51, "광배근 하부": 0.51,
-  "능형근": 0.45, "대원근": 0.50, "소원근": 0.55,
-  "삼두근 장두": 0.40, "삼두근 외측두": 0.33, "삼두근 내측두": 0.35,
-  "척추기립근": 0.61, "대둔근": 0.52, "중둔근": 0.60,
-  "대퇴이두근": 0.54, "반건양근": 0.48, "반막양근": 0.49,
-  "비복근 내측두": 0.44, "비복근 외측두": 0.51, "가자미근": 0.81,
-};
-const FATIGUE_SUSCEPTIBILITY = {
-  "이두근": 1.15, "상완근": 1.15,
-  "삼두근 장두": 1.15, "삼두근 외측두": 1.15, "삼두근 내측두": 1.15,
-  "대퇴이두근": 1.15, "반건양근": 1.15, "반막양근": 1.15,
-  "척추기립근": 1.20,
-  "대흉근 상부": 1.05, "대흉근 중부": 1.05, "대흉근 하부": 1.05,
-  "광배근 상부": 1.05, "광배근 하부": 1.05, "대둔근": 1.05,
-  "대퇴직근": 0.95, "외측광근": 0.95, "내측광근": 0.95,
-  "가자미근": 0.90, "전경골근": 0.90,
-};
-// 부위별 회복 시간상수 τ와 반감기(일). 지근 비율이 높을수록 τ가 짧다.
-export function fatigueRecoveryOf(part) {
-  const typeI = FATIGUE_TYPE_I[part] ?? 0.50;
-  const tauDays = (2.8 - 1.8 * typeI) * (FATIGUE_SUSCEPTIBILITY[part] ?? 1);
-  return { typeI, tauDays, halfLifeDays: tauDays * Math.LN2 };
-}
+// 세부 부위별 지근 비율·손상 민감도·회복 시간상수 τ는 ../workout-rules.js (WORKOUT_RULES.fatigue)에서 관리한다.
 // 구 대분류 자극(추가 종목·기존 저장분)은 세부 부위로 나눠 매핑한다 (합계 100%).
 const COARSE_PART_SPLIT = {
   "가슴": [["대흉근 상부", 25], ["대흉근 중부", 50], ["대흉근 하부", 25]],
@@ -732,7 +711,8 @@ export function workoutHistoryTopParts(logRows, planArg, targets) {
       share: value / mapped * 100,
     }))
     .sort((a, b) => b.share - a.share);
-  return ranked.filter((r, i) => i === 0 || r.share >= 5).slice(0, 3);
+  const { minSharePct, maxCount } = WORKOUT_RULES.historyTopParts;
+  return ranked.filter((r, i) => i === 0 || r.share >= minSharePct).slice(0, maxCount);
 }
 export function workoutHistoryPartSummary(logRows, planArg, targets) {
   const shown = workoutHistoryTopParts(logRows, planArg, targets);
@@ -796,14 +776,15 @@ export function exerciseMuscles(name, planArg, targets, exerciseId) {
 // 횟수가 0이거나 비어 있는 세트는 기록이 아니다 (저장·계산·표시 전부 제외)
 export const isWorkoutSetRecorded = (l) => Number(l?.reps) > 0;
 export function muscleFatigue(logRows, planArg, asOfDate, targets) {
+  const { windowDays, fullEffectiveSets } = WORKOUT_RULES.fatigue;
   const acc = new Map(FATIGUE_PARTS.map((part) => [part, { part, residual: 0, lastDate: null }]));
   for (const l of logRows || []) {
     if (!l.done || !isWorkoutSetRecorded(l) || l.date > asOfDate) continue;
     const ageDays = Math.max(0, Math.round(
       (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(l.date + "T00:00:00Z")) / 86400000));
-    if (ageDays > 14) continue;
-    const intensity = l.to_failure ? 1.25 : 1.0;
-    const repFactor = Math.min(1.3, Math.max(0.7, (Number(l.reps) || 10) / 10));
+    if (ageDays > windowDays) continue;
+    const intensity = workoutSetEffectiveIntensity(l);
+    const repFactor = workoutSetRepFactor(l);
     for (const [part, pct] of expandMuscleParts(exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
       const row = acc.get(part);
       if (!row) continue;
@@ -815,7 +796,7 @@ export function muscleFatigue(logRows, planArg, asOfDate, targets) {
   return [...acc.values()].map((row) => ({
     ...row,
     ...fatigueRecoveryOf(row.part),
-    fatigue: Math.min(100, Math.round(row.residual / 8 * 100)),
+    fatigue: Math.min(100, Math.round(row.residual / fullEffectiveSets * 100)),
     daysAgo: row.lastDate ? Math.max(0, Math.round(
       (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(row.lastDate + "T00:00:00Z")) / 86400000)) : null,
   }));
@@ -838,144 +819,12 @@ export function routineTargetParts(routine, planArg, targets, dateIso = null) {
   return new Set([...acc].filter(([, v]) => v / total >= 0.02).map(([part]) => part));
 }
 
-// ---------- 운동 볼륨·연속 운동주 ----------
-// 볼륨 = 완료 세트의 부하(kg) × 횟수 합계.
-// 맨몸 부하 = 체중 × 체중 비율. 맨몸 종목은 무게를 입력하지 않는다.
-// 어시스트 종목만 보조 무게를 입력하고, 그만큼 부하에서 뺀다(0 아래로는 안 감).
-// 체중을 입력하지 않으면 맨몸·어시스트 볼륨은 넣지 않는다.
-// 체중 비율 근거: 푸시업 계열은 Ebben et al. 2011(J Strength Cond Res)
-// 포스플레이트 실측(일반 0.64·무릎 0.49·손 올림 0.55·발 올림 0.70),
-// 그 외는 de Leva 1996(J Biomechanics) 신체 분절 질량에서 바닥·바에 고정된
-// 분절을 뺀 값이다 (풀업·딥스: 손·전완 제외 0.95, 스쿼트·런지: 하퇴·발
-// 제외 0.88, 한쪽 다리: 지지 하퇴·발 제외 0.94, 카프 레이즈: 발 제외 0.97,
-// 행잉 레그 레이즈: 양다리 전체 0.32). 키는 비율에 거의 영향을 주지 않아 쓰지 않는다.
-export function bodyweightLoadFactor(name) {
-  const n = String(name || "").replace(/\s+/g, "");
-  if (/무릎.*(푸시업|팔굽혀펴기)|니푸시업/.test(n)) return 0.49;
-  if (/(인클라인|손올린).*(푸시업|팔굽혀펴기)/.test(n)) return 0.55;
-  if (/(디클라인|발올린).*(푸시업|팔굽혀펴기)/.test(n)) return 0.70;
-  if (/푸시업|팔굽혀펴기|push-?up/i.test(n)) return 0.64;
-  if (/풀업|친업|턱걸이|pull-?up|chin-?up/i.test(n)) return 0.95;
-  if (/벤치딥|체어딥|chairdip/i.test(n)) return 0.65;
-  if (/딥스|딥\b|dips?\b/i.test(n)) return 0.95;
-  if (/행잉.*레그레이즈|hanginglegraise/i.test(n)) return 0.32;
-  if (/불가리안|피스톨|한쪽.*스쿼트|스텝업|step-?up/i.test(n)) return 0.94;
-  if (/카프레이즈|calfraise/i.test(n)) return 0.97;
-  if (/맨몸.*(스쿼트|런지)|에어스쿼트|워킹런지|런지|lunge/i.test(n)) return 0.88;
-  if (/크런치|싯업|sit-?up|crunch/i.test(n)) return 0.35;
-  if (/버피|burpee/i.test(n)) return 0.88;
-  if (/인버티드로우|invertedrow/i.test(n)) return 0.55;
-  return null;
-}
-export function isAssistedExercise(name) {
-  return /어시스트|어시스티드|보조|assisted/i.test(String(name || ""));
-}
-export function isBodyweightExercise(name) {
-  return bodyweightLoadFactor(name) != null;
-}
-// 덤벨 종목은 한쪽 무게(kg)로 입력·표시하고, 볼륨·1RM 등 합계 계산 시 ×2(양손 합계)를 적용한다. 바벨 1RM 환산 시 양손 합계 ÷0.85를 적용한다.
-export function isDumbbellExercise(name) {
-  const s = String(name || "");
-  if (/덤벨|dumbbell|\bdb\b/i.test(s)) return true;
-  if (/케이블|머신|로프|바벨|cable|machine|rope|barbell/i.test(s)) return false;
-  return /해머\s*컬|hammer\s*curl|아놀드\s*프레스|arnold\s*press/i.test(s);
-}
-export function dumbbellMultiplier(name) {
-  return !isAssistedExercise(name) && !isBodyweightExercise(name) && isDumbbellExercise(name) ? 2 : 1;
-}
-export function workoutSetLoad(log, bodyWeightKg) {
-  const weight = Number(log?.weight) || 0;
-  const factor = bodyweightLoadFactor(log?.exercise);
-  if (factor == null) return Math.max(0, weight * dumbbellMultiplier(log?.exercise));
-  const bw = Number(bodyWeightKg);
-  if (!Number.isFinite(bw) || bw <= 0) return 0;
-  const assist = isAssistedExercise(log?.exercise) ? weight : 0;
-  return Math.max(0, bw * factor - assist);
-}
-export function workoutSetVolume(log, bodyWeightKg) {
-  const reps = Number(log?.reps) || 0;
-  return workoutSetLoad(log, bodyWeightKg) * reps;
-}
-// 세트 자극 총량 = 강도계수(실패지점 1.25 / 일반 1.0) × 횟수계수(0.7~1.3) × 중량계수(√(부하÷40), 0.6~2.0; 무중량 1.0).
-// 부하(kg)와 횟수를 중복 곱셈 없이 각각 반영하고, 고중량 다관절 종목이 소근육 고립 종목을 과도하게 압도하지 않게 제곱근 압축을 적용한다.
-export function workoutSetStimulus(log, bodyWeightKg) {
-  const intensity = log?.to_failure ? 1.25 : 1.0;
-  const repFactor = Math.min(1.3, Math.max(0.7, (Number(log?.reps) || 10) / 10));
-  const load = workoutSetLoad(log, bodyWeightKg);
-  const loadFactor = load > 0 ? Math.min(2.0, Math.max(0.6, Math.sqrt(load / 40))) : 1.0;
-  return intensity * repFactor * loadFactor;
-}
-// 기록 표시: 맨몸은 무게 없이, 어시스트는 보조 무게를 -로, 덤벨은 한쪽 무게로 표시한다.
-export function workoutSetLoadLabel(log) {
-  if (isAssistedExercise(log?.exercise)) {
-    return log?.weight != null ? `보조 -${log.weight}kg` : "보조 없음";
-  }
-  if (isBodyweightExercise(log?.exercise)) return "맨몸";
-  if (log?.weight == null) return "맨몸";
-  if (isDumbbellExercise(log?.exercise)) return `한쪽 ${log.weight}kg`;
-  return `${log.weight}kg`;
-}
-
-// ---------- 3대 운동(스쿼트·벤치프레스·데드리프트) 1RM 예측 & 종목별 e1RM ----------
-// 근거:
-// - 1RM 추정식(반복 구간별 공식 적용):
-//   * 저반복(1~6회): Brzycki(1993) — W × 36 ÷ (37 − R)
-//   * 중반복(7~14회): Epley(1985) — W × (1 + R ÷ 30)
-//   * 고반복(15회 이상): O'Conner(1989) — W × (1 + R ÷ 40)
-// - 레그 프레스 반복-강도 보정: Nuzzo et al. 2024 (Sports Med 54:303–321, 269편 메타회귀) —
-//   80% 1RM에서 레그 프레스는 벤치프레스 대비 약 1.48배 많은 반복이 가능하므로 유효 반복수에 0.68 보정.
-// - 근육군 유사도 기반 가중 블렌딩: 직접 바벨 기록(Tier 1)이 없을 때, 같은 기능 근육군을
-//   사용하는 모든 기록 종목을 코사인 유사도(sim)로 비교해 tierWeight × sim² 비중으로 합산한다.
-//   비중이 적은 보조·고립 종목은 sim²로 반영 강도가 크게 줄고, 무관 종목(sim = 0)은 제외된다.
-// - 유사 종목→바벨 환산:
-//   * 덤벨(한쪽 입력 ×2 = 양손 합계) → 바벨: 양손 합계 ÷ 0.85 (사용자 기준 · Saeterbakken et al. 2011, J Sports Sci)
-//   * 인클라인 프레스 → 플랫 벤치: ÷ 0.83 (Rodríguez-Ridao et al. 2020, IJERPH)
-//   * 클로즈그립 벤치: ÷ 0.90 (Wagner et al. 1992) · 스미스 벤치: ÷ 0.97 / 스미스 스쿼트: × 0.92 (Cotterman et al. 2005)
-//   * 프론트 스쿼트 → 백 스쿼트: ÷ 0.80 (Gullett et al. 2009, JSCR)
-//   * 레그 프레스 → 백 스쿼트: (LP - 16.1) / 1.66 (Wong et al. 2010, JSCR)
-//   * 트랩바 → 컨벤셔널 데드: ÷ 1.08 (Swinton et al. 2011, JSCR) · RDL/SLDL: ÷ 0.75
-//   * 스쿼트↔데드리프트 교차 추정: 1.15 비율 (Ebben et al. 2008 / Wong et al. 2010)
-export function estimateSet1RM(weight, reps, { repScale = 1 } = {}) {
-  const w = Number(weight);
-  const rawReps = Number(reps);
-  if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(rawReps) || rawReps < 1) return 0;
-  if (rawReps === 1) return w;
-  const effReps = rawReps * repScale;
-  if (!Number.isFinite(effReps) || effReps <= 1) return w;
-  if (effReps <= 6) return (w * 36) / (37 - effReps); // Brzycki (저반복 1~6회)
-  if (effReps <= 14) return w * (1 + effReps / 30); // Epley (중반복 7~14회)
-  return w * (1 + effReps / 40); // O'Conner (고반복 15회 이상)
-}
-
-// 중량 기반 1RM 추정이 의미 없는 종목(맨몸·어시스트·유산소·등척성 홀드·코어·스트레칭) 판별
-const NON_1RM_EXERCISE_RE = /트레드밀|러닝|런닝|달리기|조깅|걷기|인클라인\s*워킹|사이클|싸이클|자전거|스핀|스텝밀|천국의\s*계단|일립티컬|로잉\s*머신|에르고|에어\s*바이크|줄넘기|점핑|유산소|인터벌|hiit|cardio|treadmill|running|cycling|stair|elliptical|rowing\s*machine|jump\s*rope|ski\s*erg|플랭크|plank|데드\s*행|dead\s*hang|매달리기|월\s*싯|wall\s*sit|할로우|hollow|엘\s*싯|l-?sit|버드\s*독|bird\s*dog|데드\s*버그|dead\s*bug|슈퍼맨|superman|스태틱|홀드|hold|버티기|파머스\s*워크|farmer|레그\s*레이즈|leg\s*raise|ab\s*슬라이드|ab\s*wheel|ab\s*roller|롤\s*아웃|rollout|러시안\s*트위스트|russian\s*twist|마운틴\s*클라이머|mountain\s*climber|바이시클|bicycle|v-?\s*업|브이\s*업|니\s*(업|레이즈)|knee\s*(up|raise)|토\s*투\s*바|toes?\s*to\s*bar|플러터\s*킥|flutter\s*kick|시저스|scissor|힐\s*터치|팔로프|pallof|스트레칭|stretch|폼롤러|foam\s*roll|모빌리티|mobility|워밍업|warm\s*up|쿨다운|cool\s*down|밴드\s*풀\s*어파트|band\s*pull|외회전|내회전|로테이터|회전근개/i;
-export function isMeaningful1RMExercise(name) {
-  const raw = String(name || "").trim();
-  if (!raw) return false;
-  if (isBodyweightExercise(raw) || isAssistedExercise(raw)) return false;
-  if (NON_1RM_EXERCISE_RE.test(raw)) return false;
-  return true;
-}
-
-// 단일 종목의 완료 세트 중 구간별 1RM 공식(Brzycki·Epley·O'Conner) 최고 예상 1RM(kg). 중량·1RM이 무의미한 종목은 null.
-export function estimateExerciseE1RM(sets, name) {
-  if (!isMeaningful1RMExercise(name)) return null;
-  const mult = dumbbellMultiplier(name);
-  let best = 0;
-  for (const l of sets || []) {
-    if (!l?.done) continue;
-    const w = Number(l.weight);
-    const reps = Number(l.reps);
-    if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(reps) || reps < 1) continue;
-    const est = estimateSet1RM(w * mult, reps);
-    if (est > best) best = est;
-  }
-  return best > 0 ? Math.round(best) : null;
-}
-
-const BIG3_DUMBBELL_RATIO = 0.85;
-const BIG3_TIER_WEIGHT = { 2: 1.0, 3: 0.55, 4: 0.25 };
-const BIG3_CROSS_WEIGHT = { 1: 0.10, 2: 0.12, 3: 0.06 };
+// ---------- 3대 운동(스쿼트·벤치프레스·데드리프트) 1RM 예측 ----------
+// 볼륨·맨몸·덤벨·자극 총량·구간별 1RM 공식과 환산 계수는 ../workout-rules.js (WORKOUT_RULES)가 정본이다.
+const BIG3_DUMBBELL_RATIO = WORKOUT_RULES.big3.dumbbellRatio;
+const BIG3_TIER_WEIGHT = WORKOUT_RULES.big3.tierWeight;
+const BIG3_CROSS_WEIGHT = WORKOUT_RULES.big3.crossWeight;
+const BIG3_CONV = WORKOUT_RULES.big3.conversions;
 const BIG3_PROFILES = {
   squat: { quads: 0.50, glutes: 0.30, hamstrings: 0.10, erectors: 0.05, other: 0.05 },
   bench: { chest: 0.70, triceps: 0.20, frontDelt: 0.10 },
@@ -1050,34 +899,39 @@ function classifyBig3Exercise(name) {
     if (isSumo && !isDb && !isSmith && !isMachine) {
       return { lift: "deadlift", tier: 2, convert: (v) => v };
     }
-    if (isTrap) return { lift: "deadlift", tier: 2, convert: (v) => v / 1.08 };
+    if (isTrap) return { lift: "deadlift", tier: 2, convert: (v) => v / BIG3_CONV.trapBar };
     if (isRdl) {
-      if (isDb) return { lift: "deadlift", tier: 2, convert: (v) => v / (0.75 * BIG3_DUMBBELL_RATIO) };
-      if (isSmith) return { lift: "deadlift", tier: 2, convert: (v) => (v * 0.92) / 0.75 };
-      if (!isMachine && !/브이|vsquat/.test(n)) return { lift: "deadlift", tier: 2, convert: (v) => v / 0.75 };
-      return { lift: "deadlift", tier: 3, convert: (v) => (v * 0.85) / 0.75 };
+      if (isDb) return { lift: "deadlift", tier: 2, convert: (v) => v / (BIG3_CONV.rdl * BIG3_DUMBBELL_RATIO) };
+      if (isSmith) return { lift: "deadlift", tier: 2, convert: (v) => (v * BIG3_CONV.smithSquat) / BIG3_CONV.rdl };
+      if (!isMachine && !/브이|vsquat/.test(n)) return { lift: "deadlift", tier: 2, convert: (v) => v / BIG3_CONV.rdl };
+      return { lift: "deadlift", tier: 3, convert: (v) => (v * BIG3_CONV.machine) / BIG3_CONV.rdl };
     }
     if (isDb) return { lift: "deadlift", tier: 2, convert: (v) => v / BIG3_DUMBBELL_RATIO };
-    if (isSmith) return { lift: "deadlift", tier: 2, convert: (v) => v * 0.92 };
-    if (isHalf) return { lift: "deadlift", tier: 2, convert: (v) => v * 0.85 };
-    if (isMachine) return { lift: "deadlift", tier: 3, convert: (v) => v * 0.85 };
+    if (isSmith) return { lift: "deadlift", tier: 2, convert: (v) => v * BIG3_CONV.smithSquat };
+    if (isHalf) return { lift: "deadlift", tier: 2, convert: (v) => v * BIG3_CONV.halfDeadlift };
+    if (isMachine) return { lift: "deadlift", tier: 3, convert: (v) => v * BIG3_CONV.machine };
     return null;
   }
   if (/힙스러스트|힙쓰러스트|hipthrust/.test(n) && !isSingle) {
-    return { lift: "deadlift", tier: 3, convert: (v) => v * 0.80 };
+    return { lift: "deadlift", tier: 3, convert: (v) => v * BIG3_CONV.hipThrust };
   }
 
   // 2) 스쿼트 · 레그 프레스 계열
   if (/레그프레스|legpress/.test(n)) {
-    const lpToSquat = (lp) => (lp > 32 ? (lp - 16.1) / 1.66 : lp * 0.50);
+    const lpToSquat = (lp) => (lp > BIG3_CONV.legPressLowThreshold
+      ? (lp - BIG3_CONV.legPressIntercept) / BIG3_CONV.legPressSlope
+      : lp * BIG3_CONV.legPressLowFallback);
     if (isSingle) {
-      return { lift: "squat", tier: 3, repScale: 0.68, convert: (v) => lpToSquat(v * 2 * 0.90) };
+      return {
+        lift: "squat", tier: 3, repScale: BIG3_CONV.legPressRepScale,
+        convert: (v) => lpToSquat(v * 2 * BIG3_CONV.singleLegPressEfficiency),
+      };
     }
-    return { lift: "squat", tier: 3, repScale: 0.68, convert: lpToSquat };
+    return { lift: "squat", tier: 3, repScale: BIG3_CONV.legPressRepScale, convert: lpToSquat };
   }
   if (/스쿼트|squat/.test(n)) {
     if (/불가리안|스플릿|bulgarian|splitsquat/.test(n)) {
-      return { lift: "squat", tier: 4, useBodyweight: true, bwFallback: 0.94, convert: (v) => v / 0.75 };
+      return { lift: "squat", tier: 4, useBodyweight: true, bwFallback: 0.94, convert: (v) => v / BIG3_CONV.bulgarianLunge };
     }
     if (isSingle || /맨몸|에어|점프|피스톨|쉬림프|코삭|씨씨|sissy|오버헤드|overhead|밴드|band|카프|calf/.test(n)) {
       return null;
@@ -1091,49 +945,49 @@ function classifyBig3Exercise(name) {
     }
     if (isFront) {
       return isSmith
-        ? { lift: "squat", tier: 2, convert: (v) => (v * 0.92) / 0.80 }
-        : { lift: "squat", tier: 2, convert: (v) => v / 0.80 };
+        ? { lift: "squat", tier: 2, convert: (v) => (v * BIG3_CONV.smithSquat) / BIG3_CONV.frontSquat }
+        : { lift: "squat", tier: 2, convert: (v) => v / BIG3_CONV.frontSquat };
     }
-    if (isZercher) return { lift: "squat", tier: 2, convert: (v) => v / 0.82 };
-    if (isSmith) return { lift: "squat", tier: 2, convert: (v) => v * 0.92 };
+    if (isZercher) return { lift: "squat", tier: 2, convert: (v) => v / BIG3_CONV.zercherSquat };
+    if (isSmith) return { lift: "squat", tier: 2, convert: (v) => v * BIG3_CONV.smithSquat };
     if (isDb) return { lift: "squat", tier: 2, convert: (v) => v / BIG3_DUMBBELL_RATIO };
-    if (isGoblet) return { lift: "squat", tier: 2, convert: (v) => v / 0.65 };
-    if (isGuided && !/리버스|reverse/.test(n)) return { lift: "squat", tier: 2, convert: (v) => v * 0.83 };
+    if (isGoblet) return { lift: "squat", tier: 2, convert: (v) => v / BIG3_CONV.gobletSquat };
+    if (isGuided && !/리버스|reverse/.test(n)) return { lift: "squat", tier: 2, convert: (v) => v * BIG3_CONV.guidedSquat };
     return null;
   }
 
   // 3) Tier 4 보조·고립 종목 (부위 유사도 sim² 가중 반영)
   if (/펙덱|pecdeck/.test(n)) {
-    return { lift: "bench", tier: 4, convert: (v) => v / 0.87 };
+    return { lift: "bench", tier: 4, convert: (v) => v / BIG3_CONV.pecDeck };
   }
   if (/플라이|fly|크로스오버|crossover/.test(n) && !/리어|리버스|후면|rear|reverse/.test(n)) {
-    return { lift: "bench", tier: 4, convert: (v) => v / (isDb ? 0.48 : 0.50) };
+    return { lift: "bench", tier: 4, convert: (v) => v / (isDb ? BIG3_CONV.dbFly : BIG3_CONV.cableFly) };
   }
   if (/오버헤드프레스|숄더프레스|밀리터리프레스|아놀드프레스|overheadpress|shoulderpress|militarypress|arnoldpress/.test(n) && !isSingle) {
-    return { lift: "bench", tier: 4, convert: (v) => (isDb ? v / BIG3_DUMBBELL_RATIO : v) / 0.65 };
+    return { lift: "bench", tier: 4, convert: (v) => (isDb ? v / BIG3_DUMBBELL_RATIO : v) / BIG3_CONV.overheadPress };
   }
   if (/트라이셉|삼두|푸시다운|pushdown|스컬크러셔|skullcrusher|라잉트라이셉|클로즈그립푸시/.test(n)
     || (/익스텐션|extension/.test(n) && !/레그|leg|백|back|허리|하이퍼|hyper|힙|hip/.test(n))) {
     if (isSingle) return null;
-    return { lift: "bench", tier: 4, convert: (v) => v / 0.52 };
+    return { lift: "bench", tier: 4, convert: (v) => v / BIG3_CONV.tricepsIsolation };
   }
   if (/런지|스텝업|lunge|step-?up/.test(n)) {
-    return { lift: "squat", tier: 4, useBodyweight: true, convert: (v) => v / 0.75 };
+    return { lift: "squat", tier: 4, useBodyweight: true, convert: (v) => v / BIG3_CONV.bulgarianLunge };
   }
   if (/레그익스텐션|legextension/.test(n) && !isSingle) {
-    return { lift: "squat", tier: 4, repScale: 0.85, convert: (v) => v / 0.72 };
+    return { lift: "squat", tier: 4, repScale: BIG3_CONV.legExtensionRepScale, convert: (v) => v / BIG3_CONV.legExtension };
   }
   if (/레그컬|legcurl/.test(n) && !isSingle) {
-    return { lift: "deadlift", tier: 4, repScale: 0.85, convert: (v) => v / 0.52 };
+    return { lift: "deadlift", tier: 4, repScale: BIG3_CONV.legCurlRepScale, convert: (v) => v / BIG3_CONV.legCurl };
   }
   if (/굿모닝|goodmorning/.test(n)) {
-    return { lift: "deadlift", tier: 4, convert: (v) => v / 0.55 };
+    return { lift: "deadlift", tier: 4, convert: (v) => v / BIG3_CONV.goodMorning };
   }
   if (/백익스텐션|하이퍼익스텐션|backextension|hyperextension/.test(n)) {
-    return { lift: "deadlift", tier: 4, useBodyweight: true, bwFallback: 0.55, convert: (v) => v / 0.45 };
+    return { lift: "deadlift", tier: 4, useBodyweight: true, bwFallback: 0.55, convert: (v) => v / BIG3_CONV.backExtension };
   }
   if (/바벨로우|티바로우|펜들레이로우|barbellrow|t-?barrow|pendlayrow/.test(n)) {
-    return { lift: "deadlift", tier: 4, convert: (v) => v / 0.58 };
+    return { lift: "deadlift", tier: 4, convert: (v) => v / BIG3_CONV.barbellRow };
   }
 
   // 4) 벤치프레스 · 가슴 프레스 계열
@@ -1142,38 +996,37 @@ function classifyBig3Exercise(name) {
   }
   if (/벤치프레스|benchpress|체스트프레스|chestpress|인클라인.*프레스|디클라인.*프레스|가슴프레스/.test(n)) {
     if (isSingle || /케이블|cable|플로어|floor/.test(n)) return null;
+    const benchMod = isIncline ? BIG3_CONV.incline : isDecline ? BIG3_CONV.decline : 1;
     if (isMachine || /체스트프레스|chestpress/.test(n)) {
       if (isDb) {
-        const mod = isIncline ? 0.83 : isDecline ? 1.05 : 1;
-        return { lift: "bench", tier: 2, convert: (v) => v / (BIG3_DUMBBELL_RATIO * mod) };
+        return { lift: "bench", tier: 2, convert: (v) => v / (BIG3_DUMBBELL_RATIO * benchMod) };
       }
-      const mod = isIncline ? 0.83 : isDecline ? 1.05 : 1;
-      return { lift: "bench", tier: 3, convert: (v) => (v * 0.85) / mod };
+      return { lift: "bench", tier: 3, convert: (v) => (v * BIG3_CONV.machine) / benchMod };
     }
     if (isDb) {
-      const mod = isIncline ? 0.83 : isDecline ? 1.05 : 1;
-      return { lift: "bench", tier: 2, convert: (v) => v / (BIG3_DUMBBELL_RATIO * mod) };
+      return { lift: "bench", tier: 2, convert: (v) => v / (BIG3_DUMBBELL_RATIO * benchMod) };
     }
     if (isSmith) {
-      const mod = isIncline ? 0.83 : isDecline ? 1.05 : isClose ? 0.90 : 1;
-      return { lift: "bench", tier: 2, convert: (v) => v / (0.97 * mod) };
+      const mod = isIncline ? BIG3_CONV.incline : isDecline ? BIG3_CONV.decline : isClose ? BIG3_CONV.closeGrip : 1;
+      return { lift: "bench", tier: 2, convert: (v) => v / (BIG3_CONV.smithBench * mod) };
     }
-    if (isIncline) return { lift: "bench", tier: 2, convert: (v) => v / 0.83 };
-    if (isDecline) return { lift: "bench", tier: 2, convert: (v) => v / 1.05 };
-    if (isClose) return { lift: "bench", tier: 2, convert: (v) => v / 0.90 };
+    if (isIncline) return { lift: "bench", tier: 2, convert: (v) => v / BIG3_CONV.incline };
+    if (isDecline) return { lift: "bench", tier: 2, convert: (v) => v / BIG3_CONV.decline };
+    if (isClose) return { lift: "bench", tier: 2, convert: (v) => v / BIG3_CONV.closeGrip };
     return { lift: "bench", tier: 1, convert: (v) => v };
   }
   // 딥스·푸시업: 체중 입력 시 3순위 보조 추정 (벤치/체어/어시스트/머신 제외)
   if (/딥스|딥$|dips?$/.test(n) && !/벤치|체어|어시스트|보조|머신|케이블|링/.test(n)) {
-    return { lift: "bench", tier: 3, useBodyweight: true, convert: (v) => v * 0.78 };
+    return { lift: "bench", tier: 3, useBodyweight: true, convert: (v) => v * BIG3_CONV.dipsToBench };
   }
   if (/푸시업|팔굽혀펴기|push-?up/.test(n) && !/무릎|니|파이크|코브라/.test(n)) {
-    return { lift: "bench", tier: 3, useBodyweight: true, convert: (v) => v * 0.95 };
+    return { lift: "bench", tier: 3, useBodyweight: true, convert: (v) => v * BIG3_CONV.pushupToBench };
   }
   return null;
 }
 
 export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = null, asOfDate = todayIso()) {
+  const { recentDays, lowRepMax, minCosSim, squatToDeadliftRatio } = WORKOUT_RULES.big3;
   const bw = Number(planArg?.bodyWeightKg);
   const hasBw = Number.isFinite(bw) && bw > 0;
   const asOfMs = Date.parse(asOfDate + "T00:00:00Z");
@@ -1200,8 +1053,8 @@ export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = 
     const reps = Number(l.reps);
     if (!Number.isFinite(reps) || reps < 1) continue;
     const ageDays = Math.max(0, Math.round((asOfMs - Date.parse(l.date + "T00:00:00Z")) / 86400000));
-    const recent = ageDays <= 90;
-    const lowRep = reps <= 12;
+    const recent = ageDays <= recentDays;
+    const lowRep = reps <= lowRepMax;
     const muscles = exerciseMuscles(l.exercise, planArg, targets, l.exercise_id);
     const spec = classifyBig3Exercise(l.exercise);
 
@@ -1230,7 +1083,7 @@ export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = 
       // 스쿼트↔데드리프트 교차 추정 후보 (약한 가중치로 보완)
       if ((spec.lift === "squat" || spec.lift === "deadlift") && spec.tier <= 3) {
         const other = spec.lift === "squat" ? "deadlift" : "squat";
-        const crossKg = spec.lift === "squat" ? kg * 1.15 : kg / 1.15;
+        const crossKg = spec.lift === "squat" ? kg * squatToDeadliftRatio : kg / squatToDeadliftRatio;
         const { cosSim: crossCos } = big3MuscleSimilarity(muscles, other);
         const crossSim = muscles.length ? crossCos : 0.55;
         buckets[other].push({
@@ -1249,7 +1102,7 @@ export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = 
       continue;
     }
 
-    // 명시 규칙에 없는 DB 종목: 부위 유사도(cosSim >= 0.20) 기반 일반 보조 추정
+    // 명시 규칙에 없는 DB 종목: 부위 유사도(cosSim >= minCosSim) 기반 일반 보조 추정
     if (!muscles.length) continue;
     const rawName = String(l.exercise || "").replace(/\s+/g, "").toLowerCase();
     if (/원암|원레그|싱글|한팔|한다리|onearm|oneleg|single/.test(rawName)) continue;
@@ -1261,7 +1114,7 @@ export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = 
     const isMachineOrCable = /머신|machine|케이블|cable|스미스|smith/.test(rawName);
     for (const lift of ["squat", "bench", "deadlift"]) {
       const { cosSim, primaryShare } = big3MuscleSimilarity(muscles, lift);
-      if (cosSim < 0.20) continue;
+      if (cosSim < minCosSim) continue;
       const baseRatio = Math.min(0.90, Math.max(0.45, 0.35 + 0.55 * primaryShare));
       const kg = (isDb ? raw1rm / BIG3_DUMBBELL_RATIO : raw1rm) / baseRatio * (isMachineOrCable ? 0.90 : 1);
       if (!Number.isFinite(kg) || kg <= 0) continue;
@@ -2640,18 +2493,7 @@ function exercisesTabHtml() {
 // 상태로 둔다. 날짜별 펼치기/접기와 전체 펼치기/접기 버튼으로 연다.
 // 기록 탭 최하단: 운동 계산 방법 총정리 (고정 안내 카드)
 function workoutCalcSummaryHtml() {
-  const rows = [
-    ["운동 볼륨", "완료한 세트만 부하(kg) × 횟수를 합산한다. 덤벨 종목은 한쪽 무게(kg)로 입력하고 볼륨·합계 계산 시 ×2(양손 합계)를 적용하며, 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계다."],
-    ["맨몸·어시스트", "맨몸 부하는 체중 × 종목별 체중 비율이다(푸시업 0.64·풀업/딥스 0.95·스쿼트/런지 0.88·행잉 레그 레이즈 0.32 등, Ebben et al. 2011 실측과 de Leva 1996 분절 질량 기준). 설정 탭에서 체중을 입력하지 않으면 맨몸 볼륨은 제외된다. 어시스트 종목은 (체중 × 비율 − 보조 무게) × 횟수로, 보조 무게만큼 빠진다."],
-    ["3대 운동 예측(1RM)", "최근 90일 완료 세트(없으면 전체 기록)로 추정 1RM을 계산한다. 반복 구간에 따라 1~6회는 Brzycki(W × 36 ÷ (37 − R)), 7~14회는 Epley(W × (1 + R ÷ 30)), 15회 이상은 O'Conner(W × (1 + R ÷ 40)) 공식을 쓴다. 직접 바벨 기록이 있으면 그 값을 최우선으로 쓰고, 없을 때 같은 기능 근육군을 쓰는 기록 종목들을 코사인 유사도 제곱(tier 가중 × sim²)으로 가중 평균한다. 비중이 적은 보조·고립 종목은 반영 강도가 크게 줄고 무관 종목은 제외된다. 주요 환산 비율은 덤벨(한쪽 입력 ×2 = 양손 합계) ÷ 0.85(Saeterbakken et al. 2011), 인클라인 ÷ 0.83(Rodríguez-Ridao et al. 2020), 클로즈그립 ÷ 0.90(Wagner et al. 1992), 스미스 벤치 ÷ 0.97·스미스 스쿼트 × 0.92(Cotterman et al. 2005), 프론트 스쿼트 ÷ 0.80(Gullett et al. 2009), 레그 프레스는 반복-강도 보정(×0.68, Nuzzo et al. 2024) 후 (LP−16.1)÷1.66(Wong et al. 2010), 트랩바 ÷ 1.08(Swinton et al. 2011), RDL ÷ 0.75, 스쿼트↔데드리프트 교차 추정은 1.15 비율을 쓴다(Ebben et al. 2008)."],
-    ["루틴 주간 볼륨·반복주기", "루틴의 주 운동일(7 − 휴식일) ÷ 사이클 길이로 주당 사이클 수를 구해 총 세트와 큰 부위 8종(가슴·등·어깨·팔·하체·복근·전완·종아리)별 주간 유효세트·비중(%)·주간 반복 횟수·평균 간격(일)을 계산한다. 세트/볼륨 토글로 볼륨 기준(설정 무게 × 목표 횟수, 덤벨은 한쪽 입력 ×2, 맨몸·어시스트는 체중 반영) 비중으로도 전환해 볼 수 있다."],
-    ["부위별 피로도", "완료 세트마다 자극 비율 × 강도계수(실패지점 1.25배, 그 외 1.0) × 횟수계수(10회 기준 0.7~1.3)를 유효세트로 환산해 세부 부위 44종에 나눠 쌓고, 잔여 유효세트 8개를 피로도 100%로 표시한다."],
-    ["부위별 회복 속도", "잔여 피로는 exp(−경과일 ÷ τ)로 줄고, τ = (2.8 − 1.8 × 지근 비율) × 손상 민감도 보정이다. 지근이 많은 가자미근(81%)은 반감기 약 0.8일, 속근이 많은 삼두근 외측두(지근 33%)는 약 1.8일로, 부위 목록에서 지근 비율과 반감기를 확인할 수 있다. 근거는 Johnson et al. 1973의 근육별 지근 분포, Schiaffino & Reggiani 2011의 섬유형 생리학, Chen et al. 2011의 부위별 손상 비교를 결합한 추정 모델이다."],
-    ["날짜별 주요 부위", "완료 세트의 자극 총량을 큰 부위(가슴·등·어깨·팔·하체·복근·전완·종아리)별로 합산해 비중 높은 순 상위 3개를 표시한다. 세트당 자극 총량은 근육 자극 비율(%) × 강도계수(실패지점 1.25배, 일반 1.0) × 횟수계수(10회 기준 0.7~1.3) × 중량계수(√(부하 ÷ 40), 0.6~2.0 범위·덤벨 양손 합계·맨몸/어시스트 체중 반영·무중량 1.0)로 계산한다."],
-    ["연속 운동주", "월요일부터 일요일까지 한 주에 완료 세트가 1개라도 있으면 운동한 주로 센다. 이번 주 기록이 아직 없으면 지난주까지의 연속을 유지한다."],
-    ["참고 문서", "Johnson MA et al. (1973) Data on the distribution of fibre types in thirty-six human muscles. J Neurol Sci 18(1):111–129. DOI 10.1016/0022-510X(73)90023-3 · Schiaffino S, Reggiani C (2011) Fiber types in mammalian skeletal muscles. Physiol Rev 91(4):1447–1531 · Chen TC et al. (2011) Comparison in eccentric exercise-induced muscle damage among four limb muscles. Eur J Appl Physiol 111(2):211–223 · Jamurtas AZ et al. (2005) Comparison between leg and arm eccentric exercises of the same relative intensity on indices of muscle damage. Eur J Appl Physiol 95:179–185 · Ebben WP et al. (2011) 푸시업 지면반력 실측, J Strength Cond Res · de Leva P (1996) Adjustments to Zatsiorsky-Seluyanov's segment inertia parameters. J Biomech 29(9):1223–1230 · Schoenfeld BJ et al. (2021) IUSCA 근비대 포지션 스탠드 · Brzycki M (1993) Strength testing—Predicting a one-rep max from reps-to-fatigue, JOPERD · Epley B (1985) Poundage Chart · O'Conner B et al. (1989) Weight Training Today · LeSuer DA et al. (1997) The accuracy of prediction equations for estimating 1-RM performance in the bench press, squat, and deadlift. J Strength Cond Res 11(4):211–213 · Nuzzo JL et al. (2024) Number of repetitions to failure across relative loads. Sports Med 54:303–321 · Saeterbakken AH et al. (2011) A comparison of muscle activity and 1-RM strength of three chest-press exercises. J Sports Sci 29(5):533–538 · Rodríguez-Ridao D et al. (2020) Effect of five bench inclinations on the EMG activity. IJERPH 17(19):7339 · Cotterman ML et al. (2005) Comparison of muscle force production using the Smith machine and free weights for bench press and squat. J Strength Cond Res 19(1):169–173 · Gullett JC et al. (2009) A biomechanical comparison of back and front squats. J Strength Cond Res 23(1):284–292 · Swinton PA et al. (2011) A biomechanical analysis of straight and hexagonal barbell deadlifts. J Strength Cond Res 25(7):2000–2009 · Ebben WP et al. (2008) / Wong DP et al. (2010) 하체·3대 운동 1RM 상관·회귀 추정, J Strength Cond Res. 부위별 회복 반감기를 직접 측정한 표는 문헌에 없어, 지근 분포와 손상 비교를 결합한 추정 모델이다."],
-    ["기록 규칙", "기록은 오늘 날짜만 저장되고, 횟수가 0이거나 비어 있는 세트는 기록하지 않는다. 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외된다."],
-  ];
+  const rows = workoutCalcSummaryRows();
   return `<div class="card stack workout-calc-summary">
     <h3 class="card-title">계산 방법 총정리</h3>
     <p class="card-desc">볼륨·3대 운동 예측·피로도·회복·연속 운동주가 어떻게 계산되는지 한곳에 정리했다. 모두 추정값이며 의학적 진단이 아니다.</p>
@@ -2825,7 +2667,7 @@ export function buildWorkoutShareSvg({
   date, partSummary, volumeNumber, volumeUnit = "kg", volumeText,
   doneSets = 0, streakWeeks = 0, exercises = [], stimulated, theme = "light",
 }) {
-  const W = 1080;
+  const W = WORKOUT_RULES.share.width;
   const PAD = 76;
   const CONTENT_W = W - PAD * 2;
   const isDark = theme === "dark";
@@ -2925,7 +2767,7 @@ export function buildWorkoutShareSvg({
     }
   }
 
-  const H = Math.max(1350, Math.ceil(cursorY + 56));
+  const H = Math.max(WORKOUT_RULES.share.minHeight, Math.ceil(cursorY + 56));
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <g style="filter:${shadow};font-family:${SHARE_FONT}" text-anchor="start">
     <text x="${PAD}" y="112" fill="${sub2}" font-size="40" font-weight="700" letter-spacing="-0.5">${dateLabel}</text>
@@ -2946,8 +2788,8 @@ export function buildWorkoutShareSvg({
 async function renderShareSvgToPngBlob(svgStr) {
   const mW = svgStr.match(/\bwidth="(\d+)"/);
   const mH = svgStr.match(/\bheight="(\d+)"/);
-  const width = Number(mW?.[1]) || 1080;
-  const height = Number(mH?.[1]) || 1350;
+  const width = Number(mW?.[1]) || WORKOUT_RULES.share.width;
+  const height = Number(mH?.[1]) || WORKOUT_RULES.share.minHeight;
   const svgBlob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(svgBlob);
   try {

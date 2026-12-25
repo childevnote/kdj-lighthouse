@@ -1,7 +1,8 @@
 # 데이터·운영 규칙
 
 KDJ Lighthouse의 데이터 정본과 쓰기 규칙. 화면 규칙은 `UI_RULES.md`,
-지출·혜택 파서는 `EXPENSE_RULES.md`·`BENEFIT_RULES.md`가 정본이다.
+지출·혜택 파서는 `EXPENSE_RULES.md`·`BENEFIT_RULES.md`, 운동 계산 공식·규칙은
+`WORKOUT_RULES.md` (`public/js/workout-rules.js`)가 정본이다.
 새 규칙이 정해지면 이 문서에 추가하고, 코드 강제와 테스트를 같은 작업에서 넣는다.
 
 ## 설정(settings) 키
