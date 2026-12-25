@@ -276,6 +276,10 @@ function timingSafeEq(a, b) {
 }
 
 // src/worker/lib/validate.js
+var kstNow = () => new Date(Date.now() + KST_OFFSET_MS);
+function kstToday() {
+  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
+}
 function isValidDateStr(v) {
   if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
   const [y, m, d] = v.split("-").map(Number);
@@ -1690,6 +1694,753 @@ async function authRoute(request, env, url) {
     console.error("[authRoute]", e);
     return json({ error: "\uC778\uC99D \uCC98\uB9AC \uC911 \uC624\uB958\uAC00 \uBC1C\uC0DD\uD588\uC2B5\uB2C8\uB2E4." }, 500);
   }
+}
+
+// src/worker/domains/workouts.js
+var WORKOUT_DDL = `CREATE TABLE IF NOT EXISTS workout_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  exercise TEXT NOT NULL,
+  exercise_id TEXT,
+  set_no INTEGER NOT NULL,
+  weight REAL,
+  reps INTEGER,
+  to_failure INTEGER NOT NULL DEFAULT 0,
+  done INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(user_id, date, exercise, set_no)
+)`;
+var EXERCISE_TARGETS_DDL = `CREATE TABLE IF NOT EXISTS exercise_muscle_targets (
+  id INTEGER PRIMARY KEY,
+  exercise TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  targets TEXT NOT NULL,
+  source_version TEXT,
+  updated_at TEXT NOT NULL
+)`;
+var EXERCISE_ALIASES_DDL = `CREATE TABLE IF NOT EXISTS exercise_target_aliases (
+  alias TEXT PRIMARY KEY,
+  exercise TEXT NOT NULL
+)`;
+var workoutReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureWorkouts(db) {
+  return ensureOnce(workoutReadyByDb, db, async () => {
+    const baseDdls = [
+      { sql: WORKOUT_DDL, binds: [] },
+      { sql: EXERCISE_TARGETS_DDL, binds: [] },
+      { sql: EXERCISE_ALIASES_DDL, binds: [] },
+      { sql: "CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date)", binds: [] }
+    ];
+    const exIdIdxSql = `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
+         ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`;
+    try {
+      await execBatch(db, [...baseDdls, { sql: exIdIdxSql, binds: [] }]);
+    } catch {
+      await execBatch(db, baseDdls);
+      try {
+        await db.prepare("ALTER TABLE workout_logs ADD COLUMN exercise_id TEXT").run();
+      } catch {
+      }
+      await db.prepare(exIdIdxSql).run();
+    }
+    const uid = uidOf(db);
+    const migrated = await db.prepare(
+      "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_logs_migrated'"
+    ).bind(uid).first().catch(() => null);
+    if (migrated?.value !== "1") {
+      await db.prepare(
+        "DELETE FROM workout_logs WHERE user_id = ? AND (reps IS NULL OR reps <= 0)"
+      ).bind(uid).run();
+      const targetCount = (await db.prepare(
+        "SELECT COUNT(*) AS c FROM exercise_muscle_targets"
+      ).first())?.c || 0;
+      if (targetCount > 0) {
+        await execBatch(db, [
+          {
+            sql: `UPDATE workout_logs SET exercise_id = 'db:' || (
+                      SELECT id FROM exercise_muscle_targets
+                      WHERE exercise = workout_logs.exercise)
+                    WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
+                      SELECT 1 FROM exercise_muscle_targets
+                      WHERE exercise = workout_logs.exercise)`,
+            binds: [uid]
+          },
+          {
+            sql: `UPDATE workout_logs SET exercise_id = 'db:' || (
+                      SELECT t.id FROM exercise_target_aliases a
+                      JOIN exercise_muscle_targets t ON t.exercise = a.exercise
+                      WHERE a.alias = workout_logs.exercise)
+                    WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
+                      SELECT 1 FROM exercise_target_aliases a
+                      JOIN exercise_muscle_targets t ON t.exercise = a.exercise
+                      WHERE a.alias = workout_logs.exercise)`,
+            binds: [uid]
+          },
+          {
+            sql: "UPDATE workout_logs SET exercise_id = 'custom:' || exercise WHERE user_id = ? AND exercise_id IS NULL",
+            binds: [uid]
+          }
+        ]);
+      }
+      await db.prepare(
+        `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_logs_migrated', '1')
+           ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`
+      ).bind(uid).run().catch(() => {
+      });
+    }
+  });
+}
+async function handleWorkouts(request, env, db, url, segs, actor) {
+  if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+  await ensureWorkouts(db);
+  if (segs.length === 2 && segs[1] === "targets" && request.method === "GET") {
+    const [targetRes, aliasRes] = await Promise.all([
+      db.prepare("SELECT id, exercise, status, targets FROM exercise_muscle_targets ORDER BY id").all(),
+      db.prepare("SELECT alias, exercise FROM exercise_target_aliases").all()
+    ]);
+    const rows = targetRes.results || [];
+    const aliases = aliasRes.results || [];
+    const targets = {};
+    const status = {};
+    const ids = {};
+    let mapped = 0;
+    for (const row of rows) {
+      status[row.exercise] = row.status;
+      ids[row.exercise] = row.id;
+      if (row.status === "mapped") mapped += 1;
+      try {
+        targets[row.exercise] = JSON.parse(row.targets).map((t) => [t.muscle, t.percentage]);
+      } catch {
+        targets[row.exercise] = [];
+      }
+    }
+    const aliasMap = {};
+    for (const a of aliases) {
+      aliasMap[a.alias] = a.exercise;
+      if (targets[a.exercise]) targets[a.alias] = targets[a.exercise];
+      if (ids[a.exercise] != null) ids[a.alias] = ids[a.exercise];
+    }
+    return json({
+      count: rows.length,
+      mapped,
+      excluded: rows.length - mapped,
+      targets,
+      aliases: aliasMap,
+      status,
+      ids
+    });
+  }
+  if (segs.length === 2 && segs[1] === "plan") {
+    if (request.method === "GET") {
+      const row = await db.prepare(
+        "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
+      ).bind(uidOf(db)).first();
+      let plan = {
+        rest: true,
+        restDow: 1,
+        restDows: [1],
+        offset: 0,
+        extra: {},
+        sets: {},
+        replace: {},
+        targets: {},
+        weights: {},
+        order: {},
+        cycleDays: 6,
+        dayTitles: ["\uD478\uC2DC", "\uD480", "\uD558\uCCB4", "\uD478\uC2DC", "\uD480", "\uD558\uCCB4\xB7\uBCF5\uADFC"],
+        name: "\uD478\uC2DC\uD480\uD558\uCCB4",
+        activeRoutineId: "routine-1",
+        routines: [{
+          id: "routine-1",
+          name: "\uD478\uC2DC\uD480\uD558\uCCB4",
+          rest: true,
+          restDow: 1,
+          restDows: [1],
+          offset: 0,
+          extra: {},
+          sets: {},
+          replace: {},
+          targets: {},
+          weights: {},
+          order: {},
+          cycleDays: 6,
+          dayTitles: ["\uD478\uC2DC", "\uD480", "\uD558\uCCB4", "\uD478\uC2DC", "\uD480", "\uD558\uCCB4\xB7\uBCF5\uADFC"]
+        }],
+        bodyWeightKg: null,
+        skeletalMuscleKg: null,
+        bodyWeightHistory: [],
+        skeletalMuscleHistory: [],
+        dailyExtra: {}
+      };
+      if (row) {
+        try {
+          plan = { ...plan, ...JSON.parse(row.value) };
+        } catch {
+        }
+      }
+      return json({ plan });
+    }
+    if (request.method === "PUT") {
+      const b = await parseJsonBody(request);
+      const parseExtraItem = (item, { defaultTarget = "10~12", allowInsertAt = false } = {}) => {
+        const name2 = String(item?.name || "").trim();
+        const sets = Number(item?.sets);
+        const target = item?.target == null ? defaultTarget : String(item.target).trim();
+        if (!name2 || name2.length > 80) throw new HttpError(400, "\uC6B4\uB3D9 \uC774\uB984\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        if (!Number.isInteger(sets) || sets < 0 || sets > 10) {
+          throw new HttpError(400, "\uC138\uD2B8 \uC218\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        }
+        if (target.length > 20) throw new HttpError(400, "\uBAA9\uD45C \uD69F\uC218\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        let muscles;
+        if (item?.muscles != null) {
+          if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
+            throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          muscles = item.muscles.map((m) => {
+            const part = String(Array.isArray(m) ? m[0] : "").trim();
+            const pct = Number(Array.isArray(m) ? m[1] : NaN);
+            if (!part || part.length > 40 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
+              throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            return [part, pct];
+          });
+          if (muscles.length && muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
+            throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD569\uACC4\uB294 100%\uC5EC\uC57C \uD569\uB2C8\uB2E4.");
+          }
+        }
+        const exId = item?.id == null ? null : String(item.id).trim();
+        if (exId != null && !/^(db:\d+|custom:[^\s]{1,80})$/.test(exId)) {
+          throw new HttpError(400, "\uC885\uBAA9 ID \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        }
+        let insertAt;
+        if (allowInsertAt && item?.insertAt != null) {
+          const idx = Number(item.insertAt);
+          if (!Number.isInteger(idx) || idx < 0 || idx > 40) {
+            throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uC704\uCE58\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          insertAt = idx;
+        }
+        return {
+          name: name2,
+          sets,
+          target,
+          ...exId ? { id: exId } : {},
+          ...muscles ? { muscles } : {},
+          ...insertAt !== void 0 ? { insertAt } : {}
+        };
+      };
+      const parseRoutine = (src) => {
+        let restDows = null;
+        if (src?.restDows != null) {
+          if (!Array.isArray(src.restDows) || src.restDows.length > 4) {
+            throw new HttpError(400, "\uD734\uC2DD\uC77C\uC740 \uCD5C\uB300 4\uC77C\uAE4C\uC9C0 \uC9C0\uC815\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");
+          }
+          restDows = src.restDows.map((d) => Number(d));
+          if (restDows.some((d) => !Number.isInteger(d) || d < 0 || d > 6) || new Set(restDows).size !== restDows.length) {
+            throw new HttpError(400, "\uD734\uC2DD \uC694\uC77C \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          if (src?.rest === false && restDows.length) {
+            throw new HttpError(400, "\uD734\uC2DD \uC694\uC77C \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          restDows.sort((a, b2) => (a + 6) % 7 - (b2 + 6) % 7);
+        } else if (src?.rest === false) {
+          restDows = [];
+        } else if (src?.restDow != null) {
+          const restDow = Number(src.restDow);
+          if (!Number.isInteger(restDow) || restDow < 0 || restDow > 6) {
+            throw new HttpError(400, "\uD734\uC2DD \uC694\uC77C \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          restDows = [restDow];
+        }
+        const offset = Number(src?.offset);
+        if (!Number.isInteger(offset) || offset < -366 || offset > 366) {
+          throw new HttpError(400, "\uC21C\uC11C \uC774\uB3D9 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        }
+        const cycleDays = src?.cycleDays == null ? 6 : Number(src.cycleDays);
+        if (!Number.isInteger(cycleDays) || cycleDays < 2 || cycleDays > 7) {
+          throw new HttpError(400, "\uB8E8\uD2F4 \uC0AC\uC774\uD074 \uAE38\uC774\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        }
+        const DEFAULT_DAY_TITLES = ["\uD478\uC2DC", "\uD480", "\uD558\uCCB4", "\uD478\uC2DC", "\uD480", "\uD558\uCCB4\xB7\uBCF5\uADFC", "DAY 7"];
+        if (src?.dayTitles != null && (!Array.isArray(src.dayTitles) || src.dayTitles.length > 7 || src.dayTitles.some((t) => typeof t !== "string" || t.trim().length > 20))) {
+          throw new HttpError(400, "DAY \uC81C\uBAA9 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        }
+        const dayTitles = Array.from({ length: cycleDays }, (_, i) => String(src?.dayTitles?.[i] ?? "").trim() || DEFAULT_DAY_TITLES[i] || `DAY ${i + 1}`);
+        let shiftHistory = [];
+        if (src?.shiftHistory != null) {
+          if (!Array.isArray(src.shiftHistory) || src.shiftHistory.length > 200) {
+            throw new HttpError(400, "\uC21C\uC11C \uC774\uB3D9 \uC774\uB825 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          const byDate = /* @__PURE__ */ new Map();
+          for (const item of src.shiftHistory) {
+            const from = String(item?.from || "").trim();
+            const delta = Number(item?.delta);
+            if (!isValidDateStr(from) || !Number.isInteger(delta) || delta < -366 || delta > 366) {
+              throw new HttpError(400, "\uC21C\uC11C \uC774\uB3D9 \uC774\uB825 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            const sum = (byDate.get(from) || 0) + delta;
+            if (sum < -366 || sum > 366) throw new HttpError(400, "\uC21C\uC11C \uC774\uB3D9 \uC774\uB825 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            if (sum === 0) byDate.delete(from);
+            else byDate.set(from, sum);
+          }
+          shiftHistory = [...byDate.entries()].sort((a, c) => a[0].localeCompare(c[0])).map(([from, delta]) => ({ from, delta }));
+        }
+        const extraIn = src?.extra && typeof src.extra === "object" && !Array.isArray(src.extra) ? src.extra : {};
+        const extra = {};
+        for (const [dayKey, list] of Object.entries(extraIn)) {
+          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !Array.isArray(list) || list.length > 20) {
+            throw new HttpError(400, "\uCD94\uAC00 \uC885\uBAA9 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          extra[dayKey] = list.map((item) => parseExtraItem(item, { defaultTarget: "10~12" }));
+        }
+        const setsIn = src?.sets && typeof src.sets === "object" && !Array.isArray(src.sets) ? src.sets : {};
+        const sets = {};
+        for (const [dayKey, map] of Object.entries(setsIn)) {
+          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 30) {
+            throw new HttpError(400, "\uC138\uD2B8 \uC218 \uC870\uC815 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          sets[dayKey] = {};
+          for (const [name2, value] of Object.entries(map)) {
+            const count = Number(value);
+            if (!name2.trim() || name2.length > 80 || !Number.isInteger(count) || count < 0 || count > 10) {
+              throw new HttpError(400, "\uC138\uD2B8 \uC218 \uC870\uC815 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            sets[dayKey][name2] = count;
+          }
+        }
+        const replaceIn = src?.replace && typeof src.replace === "object" && !Array.isArray(src.replace) ? src.replace : {};
+        const replace = {};
+        for (const [dayKey, map] of Object.entries(replaceIn)) {
+          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 20) {
+            throw new HttpError(400, "\uC885\uBAA9 \uAD50\uCCB4 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          replace[dayKey] = {};
+          for (const [origName, item] of Object.entries(map)) {
+            const name2 = String(item?.name || "").trim();
+            const target = item?.target == null ? "10~12" : String(item.target).trim();
+            if (!origName.trim() || origName.length > 80 || !name2 || name2.length > 80) {
+              throw new HttpError(400, "\uC6B4\uB3D9 \uC774\uB984\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            if (target.length > 20) throw new HttpError(400, "\uBAA9\uD45C \uD69F\uC218\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            let muscles;
+            if (item?.muscles != null) {
+              if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
+                throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+              }
+              muscles = item.muscles.map((m) => {
+                const part = String(Array.isArray(m) ? m[0] : "").trim();
+                const pct = Number(Array.isArray(m) ? m[1] : NaN);
+                if (!part || part.length > 40 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
+                  throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+                }
+                return [part, pct];
+              });
+              if (muscles.length && muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
+                throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD569\uACC4\uB294 100%\uC5EC\uC57C \uD569\uB2C8\uB2E4.");
+              }
+            }
+            const exId = item?.id == null ? null : String(item.id).trim();
+            if (exId != null && !/^(db:\d+|custom:[^\s]{1,80})$/.test(exId)) {
+              throw new HttpError(400, "\uC885\uBAA9 ID \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            replace[dayKey][origName] = {
+              name: name2,
+              target,
+              ...exId ? { id: exId } : {},
+              ...muscles ? { muscles } : {}
+            };
+          }
+        }
+        const targetsIn = src?.targets && typeof src.targets === "object" && !Array.isArray(src.targets) ? src.targets : {};
+        const targets = {};
+        for (const [dayKey, map] of Object.entries(targetsIn)) {
+          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 30) {
+            throw new HttpError(400, "\uBAA9\uD45C \uD69F\uC218 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          targets[dayKey] = {};
+          for (const [name2, value] of Object.entries(map)) {
+            const goal = value == null ? "" : String(value).trim();
+            if (!name2.trim() || name2.length > 80 || goal.length > 20) {
+              throw new HttpError(400, "\uBAA9\uD45C \uD69F\uC218 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            targets[dayKey][name2] = goal;
+          }
+        }
+        const weightsIn = src?.weights && typeof src.weights === "object" && !Array.isArray(src.weights) ? src.weights : {};
+        const weights = {};
+        for (const [dayKey, map] of Object.entries(weightsIn)) {
+          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 30) {
+            throw new HttpError(400, "\uBB34\uAC8C \uC124\uC815 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          const dayWeights = {};
+          for (const [name2, raw] of Object.entries(map)) {
+            if (!name2.trim() || name2.length > 80) {
+              throw new HttpError(400, "\uBB34\uAC8C \uC124\uC815 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            const list = Array.isArray(raw) ? raw : raw == null || raw === "" ? [] : [raw];
+            if (list.length > 10) {
+              throw new HttpError(400, "\uBB34\uAC8C \uC124\uC815 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            const arr = list.map((v) => {
+              if (v == null || v === "") return null;
+              const num = Number(v);
+              if (!Number.isFinite(num) || num < 0 || num > 1e3) {
+                throw new HttpError(400, "\uBB34\uAC8C \uC124\uC815 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+              }
+              return Math.round(num * 100) / 100;
+            });
+            while (arr.length && arr[arr.length - 1] == null) arr.pop();
+            if (arr.length) dayWeights[name2] = arr;
+          }
+          if (Object.keys(dayWeights).length) weights[dayKey] = dayWeights;
+        }
+        const orderIn = src?.order && typeof src.order === "object" && !Array.isArray(src.order) ? src.order : {};
+        const order = {};
+        for (const [dayKey, list] of Object.entries(orderIn)) {
+          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !Array.isArray(list) || list.length > 40) {
+            throw new HttpError(400, "\uC885\uBAA9 \uC21C\uC11C \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+          order[dayKey] = list.map((k) => String(k || "").trim());
+          if (order[dayKey].some((k) => !k || k.length > 80) || new Set(order[dayKey]).size !== order[dayKey].length) {
+            throw new HttpError(400, "\uC885\uBAA9 \uC21C\uC11C \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          }
+        }
+        const legacy = restDows == null;
+        if (legacy) restDows = [((1 + offset) % 7 + 7) % 7];
+        return {
+          rest: restDows.length > 0,
+          restDow: restDows[0] ?? null,
+          restDows,
+          offset: legacy ? 0 : offset,
+          shiftHistory,
+          extra,
+          sets,
+          replace,
+          targets,
+          weights,
+          order,
+          blank: !!src?.blank,
+          cycleDays,
+          dayTitles
+        };
+      };
+      const routineName = (v) => {
+        const name2 = String(v || "").trim();
+        if (!name2 || name2.length > 40) throw new HttpError(400, "\uB8E8\uD2F4 \uC774\uB984\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        return name2;
+      };
+      let routines;
+      let activeRoutineId;
+      let name;
+      let fields;
+      if (b.routines != null) {
+        if (!Array.isArray(b.routines) || b.routines.length > 20) {
+          throw new HttpError(400, "\uB8E8\uD2F4 \uBAA9\uB85D \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+        }
+        if (b.routines.length === 0) {
+          if (b.activeRoutineId != null && b.activeRoutineId !== "") {
+            throw new HttpError(400, "\uD604\uC7AC \uB8E8\uD2F4\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+          }
+          routines = [];
+          activeRoutineId = null;
+          name = "";
+          fields = parseRoutine({ rest: true, restDows: [1], offset: 0 });
+        } else {
+          routines = b.routines.map((r) => {
+            const id = String(r?.id || "").trim();
+            if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) {
+              throw new HttpError(400, "\uB8E8\uD2F4 ID \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            }
+            return { id, name: routineName(r?.name), ...parseRoutine(r) };
+          });
+          if (new Set(routines.map((r) => r.id)).size !== routines.length) {
+            throw new HttpError(400, "\uB8E8\uD2F4 ID\uAC00 \uC911\uBCF5\uB429\uB2C8\uB2E4.");
+          }
+          const active = routines.find((r) => r.id === b.activeRoutineId);
+          if (!active) throw new HttpError(400, "\uD604\uC7AC \uB8E8\uD2F4\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+          activeRoutineId = active.id;
+          name = active.name;
+          const { id: _id, name: _name, ...restFields } = active;
+          fields = restFields;
+        }
+      } else {
+        fields = parseRoutine(b);
+        name = b.name == null ? "\uD478\uC2DC\uD480\uD558\uCCB4" : routineName(b.name);
+        activeRoutineId = "routine-1";
+        routines = [{ id: activeRoutineId, name, ...fields }];
+      }
+      const before = await db.prepare(
+        "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
+      ).bind(uidOf(db)).first();
+      let prevPlan = {};
+      if (before?.value) {
+        try {
+          prevPlan = JSON.parse(before.value) || {};
+        } catch {
+          prevPlan = {};
+        }
+      }
+      const sanitizeMetricHistory = (arr, min, max) => {
+        if (!Array.isArray(arr)) return [];
+        const byDate = /* @__PURE__ */ new Map();
+        for (const item of arr) {
+          const date = String(item?.date || "").trim();
+          const val = Number(item?.value);
+          if (!isValidDateStr(date) || !Number.isFinite(val) || val < min || val > max) continue;
+          byDate.set(date, Math.round(val * 10) / 10);
+        }
+        return [...byDate.entries()].sort((a, c) => a[0].localeCompare(c[0])).slice(-365).map(([date, value]) => ({ date, value }));
+      };
+      const upsertMetricHistory = (hist, date, value) => {
+        const byDate = new Map(hist.map((p) => [p.date, p.value]));
+        byDate.set(date, Math.round(value * 10) / 10);
+        return [...byDate.entries()].sort((a, c) => a[0].localeCompare(c[0])).slice(-365).map(([d, v]) => ({ date: d, value: v }));
+      };
+      const resolveBodyMetric = (key, histKey, min, max, errMsg) => {
+        const rawPrev = Number(prevPlan?.[key]);
+        const prevVal = Number.isFinite(rawPrev) && rawPrev >= min && rawPrev <= max ? rawPrev : null;
+        let val = prevVal;
+        const provided = Object.prototype.hasOwnProperty.call(b, key) && b[key] !== void 0;
+        if (provided) {
+          if (b[key] === null || b[key] === "") {
+            val = null;
+          } else {
+            val = Number(b[key]);
+            if (!Number.isFinite(val) || val < min || val > max) throw new HttpError(400, errMsg);
+            val = Math.round(val * 10) / 10;
+          }
+        }
+        let hist = Array.isArray(b[histKey]) ? sanitizeMetricHistory(b[histKey], min, max) : sanitizeMetricHistory(prevPlan?.[histKey], min, max);
+        if (provided && val != null && (val !== prevVal || hist.length === 0)) {
+          hist = upsertMetricHistory(hist, kstToday(), val);
+        }
+        return { val, hist };
+      };
+      const bw = resolveBodyMetric(
+        "bodyWeightKg",
+        "bodyWeightHistory",
+        20,
+        300,
+        "\uCCB4\uC911\uC740 20~300kg \uC0AC\uC774\uC5EC\uC57C \uD569\uB2C8\uB2E4."
+      );
+      const sm = resolveBodyMetric(
+        "skeletalMuscleKg",
+        "skeletalMuscleHistory",
+        5,
+        150,
+        "\uACE8\uACA9\uADFC\uB7C9\uC740 5~150kg \uC0AC\uC774\uC5EC\uC57C \uD569\uB2C8\uB2E4."
+      );
+      const sanitizeDailyExtra = (raw, { strict = true } = {}) => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          if (strict) throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+          return {};
+        }
+        const entries = [];
+        for (const [dateKey, list] of Object.entries(raw)) {
+          if (!isValidDateStr(dateKey)) {
+            if (strict) throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uB0A0\uC9DC\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            continue;
+          }
+          if (!Array.isArray(list) || list.length > 20) {
+            if (strict) throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+            continue;
+          }
+          const items = [];
+          for (const item of list) {
+            try {
+              items.push(parseExtraItem(item, { defaultTarget: "", allowInsertAt: true }));
+            } catch (e) {
+              if (strict) throw e;
+            }
+          }
+          if (new Set(items.map((x) => x.name)).size !== items.length) {
+            if (strict) throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uC774\uB984\uC774 \uC911\uBCF5\uB429\uB2C8\uB2E4.");
+            continue;
+          }
+          if (items.length) entries.push([dateKey, items]);
+        }
+        entries.sort((a, c) => a[0].localeCompare(c[0]));
+        const out = {};
+        for (const [dateKey, items] of entries.slice(-60)) out[dateKey] = items;
+        return out;
+      };
+      const hasDailyExtra = Object.prototype.hasOwnProperty.call(b, "dailyExtra") && b.dailyExtra !== void 0;
+      const dailyExtra = hasDailyExtra ? b.dailyExtra === null ? {} : sanitizeDailyExtra(b.dailyExtra, { strict: true }) : sanitizeDailyExtra(prevPlan?.dailyExtra, { strict: false });
+      const plan = {
+        ...fields,
+        name,
+        activeRoutineId,
+        routines,
+        bodyWeightKg: bw.val,
+        skeletalMuscleKg: sm.val,
+        bodyWeightHistory: bw.hist,
+        skeletalMuscleHistory: sm.hist,
+        dailyExtra
+      };
+      const skipHistory = actor === "\uC0AC\uC6A9\uC790" && b.skip_history === true;
+      const nextValue = JSON.stringify(plan);
+      const writeDesc = before ? {
+        sql: "UPDATE settings SET value = ? WHERE user_id = ? AND key = 'workout_plan' AND value IS ?",
+        binds: [nextValue, uidOf(db), before.value]
+      } : {
+        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
+                  ON CONFLICT(user_id, key) DO NOTHING`,
+        binds: [uidOf(db), nextValue]
+      };
+      const results = await atomicWrite(
+        db,
+        [writeDesc],
+        skipHistory ? [] : [rowChangeDesc(
+          actor,
+          "settings",
+          before,
+          { key: "workout_plan", value: nextValue },
+          null,
+          true,
+          false,
+          uidOf(db)
+        )]
+      );
+      if (!(results[0]?.meta?.changes > 0)) {
+        return json({ error: "\uB2E4\uB978 \uACF3\uC5D0\uC11C \uBA3C\uC800 \uC218\uC815\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.", code: "version_conflict" }, 409);
+      }
+      return json({ ok: true, plan });
+    }
+    return json({ error: "not found" }, 404);
+  }
+  if (request.method === "GET" && segs.length === 1) {
+    const from = url.searchParams.get("from") || "";
+    const to = url.searchParams.get("to") || "";
+    if (!isValidDateStr(from) || !isValidDateStr(to) || from > to) {
+      throw new HttpError(400, "\uC870\uD68C \uAE30\uAC04\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+    }
+    const rows = (await db.prepare(
+      `SELECT id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, updated_at
+       FROM workout_logs WHERE user_id = ? AND date BETWEEN ? AND ? AND reps > 0
+       ORDER BY date, exercise, set_no`
+    ).bind(uidOf(db), from, to).all()).results;
+    return json({ workouts: rows });
+  }
+  if (request.method === "PUT" && segs.length === 1) {
+    const b = await parseJsonBody(request);
+    const date = String(b.date || "");
+    const exercise = String(b.exercise || "").trim();
+    const exerciseId = b.exercise_id == null ? null : String(b.exercise_id).trim();
+    const setNo = Number(b.set_no);
+    const weight = b.weight == null || b.weight === "" ? null : Number(b.weight);
+    const reps = b.reps == null || b.reps === "" ? null : Number(b.reps);
+    if (!isValidDateStr(date)) throw new HttpError(400, "\uB0A0\uC9DC\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+    if (date !== kstToday()) {
+      throw new HttpError(400, "\uC6B4\uB3D9 \uAE30\uB85D\uC740 \uC624\uB298\uB9CC \uC800\uC7A5\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");
+    }
+    if (!exercise || exercise.length > 80) throw new HttpError(400, "\uC6B4\uB3D9 \uC774\uB984\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+    if (exerciseId != null && !/^(db:\d+|custom:[^\s]{1,80}|routine:[^\s]{1,80})$/.test(exerciseId)) {
+      throw new HttpError(400, "\uC885\uBAA9 ID \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+    }
+    if (!Number.isInteger(setNo) || setNo < 1 || setNo > 10) {
+      throw new HttpError(400, "\uC138\uD2B8 \uBC88\uD638\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+    }
+    if (weight != null && (!Number.isFinite(weight) || weight < 0 || weight > 1e3)) {
+      throw new HttpError(400, "\uBB34\uAC8C\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+    }
+    if (reps != null && (!Number.isInteger(reps) || reps < 0 || reps > 200)) {
+      throw new HttpError(400, "\uD69F\uC218\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+    }
+    const toFailure = b.to_failure ? 1 : 0;
+    const done = b.done ? 1 : 0;
+    const uid = uidOf(db);
+    const findWorkoutBefore = () => exerciseId ? db.prepare(
+      "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise_id = ? AND set_no = ?"
+    ).bind(uid, date, exerciseId, setNo).first() : db.prepare(
+      "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
+    ).bind(uid, date, exercise, setNo).first();
+    let before = await findWorkoutBefore();
+    if (reps == null || reps === 0) {
+      if (before) {
+        await atomicWrite(db, [{
+          sql: "DELETE FROM workout_logs WHERE id = ? AND user_id = ?",
+          binds: [before.id, uid]
+        }], [rowChangeDesc(actor, "workout_logs", before, null)]);
+      }
+      return json({ ok: true, deleted: !!before, item: null });
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const updateExistingWorkout = async (existing) => {
+      const nextExId = exerciseId ?? existing.exercise_id ?? null;
+      if (existing.exercise === exercise && (existing.exercise_id ?? null) === nextExId && (existing.weight ?? null) === weight && (existing.reps ?? null) === reps && Number(existing.to_failure || 0) === toFailure && Number(existing.done || 0) === done) {
+        return json({ ok: true, item: existing, unchanged: true });
+      }
+      const after = {
+        ...existing,
+        user_id: uid,
+        date,
+        exercise,
+        exercise_id: nextExId,
+        set_no: setNo,
+        weight,
+        reps,
+        to_failure: toFailure,
+        done,
+        created_at: existing.created_at || now,
+        updated_at: now
+      };
+      await atomicWrite(db, [{
+        sql: `UPDATE workout_logs
+              SET exercise = ?, exercise_id = ?, weight = ?, reps = ?,
+                  to_failure = ?, done = ?, updated_at = ?
+              WHERE id = ? AND user_id = ?`,
+        binds: [exercise, after.exercise_id, weight, reps, toFailure, done, now, existing.id, uid]
+      }], [rowChangeDesc(actor, "workout_logs", existing, after)]);
+      return json({ ok: true, item: after });
+    };
+    if (before) return updateExistingWorkout(before);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const after = {
+        id: null,
+        user_id: uid,
+        date,
+        exercise,
+        exercise_id: exerciseId ?? null,
+        set_no: setNo,
+        weight,
+        reps,
+        to_failure: toFailure,
+        done,
+        created_at: now,
+        updated_at: now
+      };
+      try {
+        const results = await atomicWrite(db, [{
+          sql: `INSERT INTO workout_logs
+             (user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          binds: [
+            uid,
+            date,
+            exercise,
+            after.exercise_id,
+            setNo,
+            weight,
+            reps,
+            toFailure,
+            done,
+            now,
+            now
+          ]
+        }], [rowChangeDesc(actor, "workout_logs", null, after, null, false, true)]);
+        after.id = Number(results[0]?.meta?.last_row_id);
+        return json({ ok: true, item: after });
+      } catch (e) {
+        const msg = String(e?.message || e);
+        if (!/UNIQUE constraint failed/i.test(msg)) throw e;
+        before = await findWorkoutBefore();
+        if (before) return updateExistingWorkout(before);
+        if (attempt === 1) throw e;
+      }
+    }
+  }
+  return json({ error: "not found" }, 404);
 }
 
 // src/worker/index.js
@@ -6489,9 +7240,6 @@ function ensureAssets(db) {
     }
   });
 }
-function kstToday() {
-  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
-}
 function fullMonthsBetween(fromIso, toIso) {
   if (!fromIso || !toIso) return 0;
   const [fy, fm, fd] = fromIso.split("-").map(Number);
@@ -6919,751 +7667,6 @@ async function handleSettings(request, db, segs, actor) {
     return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
   return null;
-}
-var WORKOUT_DDL = `CREATE TABLE IF NOT EXISTS workout_logs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  date TEXT NOT NULL,
-  exercise TEXT NOT NULL,
-  exercise_id TEXT,
-  set_no INTEGER NOT NULL,
-  weight REAL,
-  reps INTEGER,
-  to_failure INTEGER NOT NULL DEFAULT 0,
-  done INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  UNIQUE(user_id, date, exercise, set_no)
-)`;
-var EXERCISE_TARGETS_DDL = `CREATE TABLE IF NOT EXISTS exercise_muscle_targets (
-  id INTEGER PRIMARY KEY,
-  exercise TEXT NOT NULL UNIQUE,
-  status TEXT NOT NULL,
-  targets TEXT NOT NULL,
-  source_version TEXT,
-  updated_at TEXT NOT NULL
-)`;
-var EXERCISE_ALIASES_DDL = `CREATE TABLE IF NOT EXISTS exercise_target_aliases (
-  alias TEXT PRIMARY KEY,
-  exercise TEXT NOT NULL
-)`;
-var workoutReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureWorkouts(db) {
-  return ensureOnce(workoutReadyByDb, db, async () => {
-    const baseDdls = [
-      { sql: WORKOUT_DDL, binds: [] },
-      { sql: EXERCISE_TARGETS_DDL, binds: [] },
-      { sql: EXERCISE_ALIASES_DDL, binds: [] },
-      { sql: "CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date)", binds: [] }
-    ];
-    const exIdIdxSql = `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
-         ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`;
-    try {
-      await execBatch(db, [...baseDdls, { sql: exIdIdxSql, binds: [] }]);
-    } catch {
-      await execBatch(db, baseDdls);
-      try {
-        await db.prepare("ALTER TABLE workout_logs ADD COLUMN exercise_id TEXT").run();
-      } catch {
-      }
-      await db.prepare(exIdIdxSql).run();
-    }
-    const uid = uidOf(db);
-    const migrated = await db.prepare(
-      "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_logs_migrated'"
-    ).bind(uid).first().catch(() => null);
-    if (migrated?.value !== "1") {
-      await db.prepare(
-        "DELETE FROM workout_logs WHERE user_id = ? AND (reps IS NULL OR reps <= 0)"
-      ).bind(uid).run();
-      const targetCount = (await db.prepare(
-        "SELECT COUNT(*) AS c FROM exercise_muscle_targets"
-      ).first())?.c || 0;
-      if (targetCount > 0) {
-        await execBatch(db, [
-          {
-            sql: `UPDATE workout_logs SET exercise_id = 'db:' || (
-                      SELECT id FROM exercise_muscle_targets
-                      WHERE exercise = workout_logs.exercise)
-                    WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
-                      SELECT 1 FROM exercise_muscle_targets
-                      WHERE exercise = workout_logs.exercise)`,
-            binds: [uid]
-          },
-          {
-            sql: `UPDATE workout_logs SET exercise_id = 'db:' || (
-                      SELECT t.id FROM exercise_target_aliases a
-                      JOIN exercise_muscle_targets t ON t.exercise = a.exercise
-                      WHERE a.alias = workout_logs.exercise)
-                    WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
-                      SELECT 1 FROM exercise_target_aliases a
-                      JOIN exercise_muscle_targets t ON t.exercise = a.exercise
-                      WHERE a.alias = workout_logs.exercise)`,
-            binds: [uid]
-          },
-          {
-            sql: "UPDATE workout_logs SET exercise_id = 'custom:' || exercise WHERE user_id = ? AND exercise_id IS NULL",
-            binds: [uid]
-          }
-        ]);
-      }
-      await db.prepare(
-        `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_logs_migrated', '1')
-           ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`
-      ).bind(uid).run().catch(() => {
-      });
-    }
-  });
-}
-async function handleWorkouts(request, env, db, url, segs, actor) {
-  if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-  await ensureWorkouts(db);
-  if (segs.length === 2 && segs[1] === "targets" && request.method === "GET") {
-    const [targetRes, aliasRes] = await Promise.all([
-      db.prepare("SELECT id, exercise, status, targets FROM exercise_muscle_targets ORDER BY id").all(),
-      db.prepare("SELECT alias, exercise FROM exercise_target_aliases").all()
-    ]);
-    const rows = targetRes.results || [];
-    const aliases = aliasRes.results || [];
-    const targets = {};
-    const status = {};
-    const ids = {};
-    let mapped = 0;
-    for (const row of rows) {
-      status[row.exercise] = row.status;
-      ids[row.exercise] = row.id;
-      if (row.status === "mapped") mapped += 1;
-      try {
-        targets[row.exercise] = JSON.parse(row.targets).map((t) => [t.muscle, t.percentage]);
-      } catch {
-        targets[row.exercise] = [];
-      }
-    }
-    const aliasMap = {};
-    for (const a of aliases) {
-      aliasMap[a.alias] = a.exercise;
-      if (targets[a.exercise]) targets[a.alias] = targets[a.exercise];
-      if (ids[a.exercise] != null) ids[a.alias] = ids[a.exercise];
-    }
-    return json({
-      count: rows.length,
-      mapped,
-      excluded: rows.length - mapped,
-      targets,
-      aliases: aliasMap,
-      status,
-      ids
-    });
-  }
-  if (segs.length === 2 && segs[1] === "plan") {
-    if (request.method === "GET") {
-      const row = await db.prepare(
-        "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
-      ).bind(uidOf(db)).first();
-      let plan = {
-        rest: true,
-        restDow: 1,
-        restDows: [1],
-        offset: 0,
-        extra: {},
-        sets: {},
-        replace: {},
-        targets: {},
-        weights: {},
-        order: {},
-        cycleDays: 6,
-        dayTitles: ["\uD478\uC2DC", "\uD480", "\uD558\uCCB4", "\uD478\uC2DC", "\uD480", "\uD558\uCCB4\xB7\uBCF5\uADFC"],
-        name: "\uD478\uC2DC\uD480\uD558\uCCB4",
-        activeRoutineId: "routine-1",
-        routines: [{
-          id: "routine-1",
-          name: "\uD478\uC2DC\uD480\uD558\uCCB4",
-          rest: true,
-          restDow: 1,
-          restDows: [1],
-          offset: 0,
-          extra: {},
-          sets: {},
-          replace: {},
-          targets: {},
-          weights: {},
-          order: {},
-          cycleDays: 6,
-          dayTitles: ["\uD478\uC2DC", "\uD480", "\uD558\uCCB4", "\uD478\uC2DC", "\uD480", "\uD558\uCCB4\xB7\uBCF5\uADFC"]
-        }],
-        bodyWeightKg: null,
-        skeletalMuscleKg: null,
-        bodyWeightHistory: [],
-        skeletalMuscleHistory: [],
-        dailyExtra: {}
-      };
-      if (row) {
-        try {
-          plan = { ...plan, ...JSON.parse(row.value) };
-        } catch {
-        }
-      }
-      return json({ plan });
-    }
-    if (request.method === "PUT") {
-      const b = await parseJsonBody(request);
-      const parseExtraItem = (item, { defaultTarget = "10~12", allowInsertAt = false } = {}) => {
-        const name2 = String(item?.name || "").trim();
-        const sets = Number(item?.sets);
-        const target = item?.target == null ? defaultTarget : String(item.target).trim();
-        if (!name2 || name2.length > 80) throw new HttpError(400, "\uC6B4\uB3D9 \uC774\uB984\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        if (!Number.isInteger(sets) || sets < 0 || sets > 10) {
-          throw new HttpError(400, "\uC138\uD2B8 \uC218\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        }
-        if (target.length > 20) throw new HttpError(400, "\uBAA9\uD45C \uD69F\uC218\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        let muscles;
-        if (item?.muscles != null) {
-          if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
-            throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          muscles = item.muscles.map((m) => {
-            const part = String(Array.isArray(m) ? m[0] : "").trim();
-            const pct = Number(Array.isArray(m) ? m[1] : NaN);
-            if (!part || part.length > 40 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
-              throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            return [part, pct];
-          });
-          if (muscles.length && muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
-            throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD569\uACC4\uB294 100%\uC5EC\uC57C \uD569\uB2C8\uB2E4.");
-          }
-        }
-        const exId = item?.id == null ? null : String(item.id).trim();
-        if (exId != null && !/^(db:\d+|custom:[^\s]{1,80})$/.test(exId)) {
-          throw new HttpError(400, "\uC885\uBAA9 ID \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        }
-        let insertAt;
-        if (allowInsertAt && item?.insertAt != null) {
-          const idx = Number(item.insertAt);
-          if (!Number.isInteger(idx) || idx < 0 || idx > 40) {
-            throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uC704\uCE58\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          insertAt = idx;
-        }
-        return {
-          name: name2,
-          sets,
-          target,
-          ...exId ? { id: exId } : {},
-          ...muscles ? { muscles } : {},
-          ...insertAt !== void 0 ? { insertAt } : {}
-        };
-      };
-      const parseRoutine = (src) => {
-        let restDows = null;
-        if (src?.restDows != null) {
-          if (!Array.isArray(src.restDows) || src.restDows.length > 4) {
-            throw new HttpError(400, "\uD734\uC2DD\uC77C\uC740 \uCD5C\uB300 4\uC77C\uAE4C\uC9C0 \uC9C0\uC815\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");
-          }
-          restDows = src.restDows.map((d) => Number(d));
-          if (restDows.some((d) => !Number.isInteger(d) || d < 0 || d > 6) || new Set(restDows).size !== restDows.length) {
-            throw new HttpError(400, "\uD734\uC2DD \uC694\uC77C \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          if (src?.rest === false && restDows.length) {
-            throw new HttpError(400, "\uD734\uC2DD \uC694\uC77C \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          restDows.sort((a, b2) => (a + 6) % 7 - (b2 + 6) % 7);
-        } else if (src?.rest === false) {
-          restDows = [];
-        } else if (src?.restDow != null) {
-          const restDow = Number(src.restDow);
-          if (!Number.isInteger(restDow) || restDow < 0 || restDow > 6) {
-            throw new HttpError(400, "\uD734\uC2DD \uC694\uC77C \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          restDows = [restDow];
-        }
-        const offset = Number(src?.offset);
-        if (!Number.isInteger(offset) || offset < -366 || offset > 366) {
-          throw new HttpError(400, "\uC21C\uC11C \uC774\uB3D9 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        }
-        const cycleDays = src?.cycleDays == null ? 6 : Number(src.cycleDays);
-        if (!Number.isInteger(cycleDays) || cycleDays < 2 || cycleDays > 7) {
-          throw new HttpError(400, "\uB8E8\uD2F4 \uC0AC\uC774\uD074 \uAE38\uC774\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        }
-        const DEFAULT_DAY_TITLES = ["\uD478\uC2DC", "\uD480", "\uD558\uCCB4", "\uD478\uC2DC", "\uD480", "\uD558\uCCB4\xB7\uBCF5\uADFC", "DAY 7"];
-        if (src?.dayTitles != null && (!Array.isArray(src.dayTitles) || src.dayTitles.length > 7 || src.dayTitles.some((t) => typeof t !== "string" || t.trim().length > 20))) {
-          throw new HttpError(400, "DAY \uC81C\uBAA9 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        }
-        const dayTitles = Array.from({ length: cycleDays }, (_, i) => String(src?.dayTitles?.[i] ?? "").trim() || DEFAULT_DAY_TITLES[i] || `DAY ${i + 1}`);
-        let shiftHistory = [];
-        if (src?.shiftHistory != null) {
-          if (!Array.isArray(src.shiftHistory) || src.shiftHistory.length > 200) {
-            throw new HttpError(400, "\uC21C\uC11C \uC774\uB3D9 \uC774\uB825 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          const byDate = /* @__PURE__ */ new Map();
-          for (const item of src.shiftHistory) {
-            const from = String(item?.from || "").trim();
-            const delta = Number(item?.delta);
-            if (!isValidDateStr(from) || !Number.isInteger(delta) || delta < -366 || delta > 366) {
-              throw new HttpError(400, "\uC21C\uC11C \uC774\uB3D9 \uC774\uB825 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            const sum = (byDate.get(from) || 0) + delta;
-            if (sum < -366 || sum > 366) throw new HttpError(400, "\uC21C\uC11C \uC774\uB3D9 \uC774\uB825 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            if (sum === 0) byDate.delete(from);
-            else byDate.set(from, sum);
-          }
-          shiftHistory = [...byDate.entries()].sort((a, c) => a[0].localeCompare(c[0])).map(([from, delta]) => ({ from, delta }));
-        }
-        const extraIn = src?.extra && typeof src.extra === "object" && !Array.isArray(src.extra) ? src.extra : {};
-        const extra = {};
-        for (const [dayKey, list] of Object.entries(extraIn)) {
-          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !Array.isArray(list) || list.length > 20) {
-            throw new HttpError(400, "\uCD94\uAC00 \uC885\uBAA9 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          extra[dayKey] = list.map((item) => parseExtraItem(item, { defaultTarget: "10~12" }));
-        }
-        const setsIn = src?.sets && typeof src.sets === "object" && !Array.isArray(src.sets) ? src.sets : {};
-        const sets = {};
-        for (const [dayKey, map] of Object.entries(setsIn)) {
-          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 30) {
-            throw new HttpError(400, "\uC138\uD2B8 \uC218 \uC870\uC815 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          sets[dayKey] = {};
-          for (const [name2, value] of Object.entries(map)) {
-            const count = Number(value);
-            if (!name2.trim() || name2.length > 80 || !Number.isInteger(count) || count < 0 || count > 10) {
-              throw new HttpError(400, "\uC138\uD2B8 \uC218 \uC870\uC815 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            sets[dayKey][name2] = count;
-          }
-        }
-        const replaceIn = src?.replace && typeof src.replace === "object" && !Array.isArray(src.replace) ? src.replace : {};
-        const replace = {};
-        for (const [dayKey, map] of Object.entries(replaceIn)) {
-          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 20) {
-            throw new HttpError(400, "\uC885\uBAA9 \uAD50\uCCB4 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          replace[dayKey] = {};
-          for (const [origName, item] of Object.entries(map)) {
-            const name2 = String(item?.name || "").trim();
-            const target = item?.target == null ? "10~12" : String(item.target).trim();
-            if (!origName.trim() || origName.length > 80 || !name2 || name2.length > 80) {
-              throw new HttpError(400, "\uC6B4\uB3D9 \uC774\uB984\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            if (target.length > 20) throw new HttpError(400, "\uBAA9\uD45C \uD69F\uC218\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            let muscles;
-            if (item?.muscles != null) {
-              if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
-                throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-              }
-              muscles = item.muscles.map((m) => {
-                const part = String(Array.isArray(m) ? m[0] : "").trim();
-                const pct = Number(Array.isArray(m) ? m[1] : NaN);
-                if (!part || part.length > 40 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
-                  throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-                }
-                return [part, pct];
-              });
-              if (muscles.length && muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
-                throw new HttpError(400, "\uC790\uADF9 \uBE44\uC728 \uD569\uACC4\uB294 100%\uC5EC\uC57C \uD569\uB2C8\uB2E4.");
-              }
-            }
-            const exId = item?.id == null ? null : String(item.id).trim();
-            if (exId != null && !/^(db:\d+|custom:[^\s]{1,80})$/.test(exId)) {
-              throw new HttpError(400, "\uC885\uBAA9 ID \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            replace[dayKey][origName] = {
-              name: name2,
-              target,
-              ...exId ? { id: exId } : {},
-              ...muscles ? { muscles } : {}
-            };
-          }
-        }
-        const targetsIn = src?.targets && typeof src.targets === "object" && !Array.isArray(src.targets) ? src.targets : {};
-        const targets = {};
-        for (const [dayKey, map] of Object.entries(targetsIn)) {
-          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 30) {
-            throw new HttpError(400, "\uBAA9\uD45C \uD69F\uC218 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          targets[dayKey] = {};
-          for (const [name2, value] of Object.entries(map)) {
-            const goal = value == null ? "" : String(value).trim();
-            if (!name2.trim() || name2.length > 80 || goal.length > 20) {
-              throw new HttpError(400, "\uBAA9\uD45C \uD69F\uC218 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            targets[dayKey][name2] = goal;
-          }
-        }
-        const weightsIn = src?.weights && typeof src.weights === "object" && !Array.isArray(src.weights) ? src.weights : {};
-        const weights = {};
-        for (const [dayKey, map] of Object.entries(weightsIn)) {
-          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 30) {
-            throw new HttpError(400, "\uBB34\uAC8C \uC124\uC815 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          const dayWeights = {};
-          for (const [name2, raw] of Object.entries(map)) {
-            if (!name2.trim() || name2.length > 80) {
-              throw new HttpError(400, "\uBB34\uAC8C \uC124\uC815 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            const list = Array.isArray(raw) ? raw : raw == null || raw === "" ? [] : [raw];
-            if (list.length > 10) {
-              throw new HttpError(400, "\uBB34\uAC8C \uC124\uC815 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            const arr = list.map((v) => {
-              if (v == null || v === "") return null;
-              const num = Number(v);
-              if (!Number.isFinite(num) || num < 0 || num > 1e3) {
-                throw new HttpError(400, "\uBB34\uAC8C \uC124\uC815 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-              }
-              return Math.round(num * 100) / 100;
-            });
-            while (arr.length && arr[arr.length - 1] == null) arr.pop();
-            if (arr.length) dayWeights[name2] = arr;
-          }
-          if (Object.keys(dayWeights).length) weights[dayKey] = dayWeights;
-        }
-        const orderIn = src?.order && typeof src.order === "object" && !Array.isArray(src.order) ? src.order : {};
-        const order = {};
-        for (const [dayKey, list] of Object.entries(orderIn)) {
-          if (!/^[1-7]$/.test(dayKey) || Number(dayKey) > cycleDays || !Array.isArray(list) || list.length > 40) {
-            throw new HttpError(400, "\uC885\uBAA9 \uC21C\uC11C \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-          order[dayKey] = list.map((k) => String(k || "").trim());
-          if (order[dayKey].some((k) => !k || k.length > 80) || new Set(order[dayKey]).size !== order[dayKey].length) {
-            throw new HttpError(400, "\uC885\uBAA9 \uC21C\uC11C \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          }
-        }
-        const legacy = restDows == null;
-        if (legacy) restDows = [((1 + offset) % 7 + 7) % 7];
-        return {
-          rest: restDows.length > 0,
-          restDow: restDows[0] ?? null,
-          restDows,
-          offset: legacy ? 0 : offset,
-          shiftHistory,
-          extra,
-          sets,
-          replace,
-          targets,
-          weights,
-          order,
-          blank: !!src?.blank,
-          cycleDays,
-          dayTitles
-        };
-      };
-      const routineName = (v) => {
-        const name2 = String(v || "").trim();
-        if (!name2 || name2.length > 40) throw new HttpError(400, "\uB8E8\uD2F4 \uC774\uB984\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        return name2;
-      };
-      let routines;
-      let activeRoutineId;
-      let name;
-      let fields;
-      if (b.routines != null) {
-        if (!Array.isArray(b.routines) || b.routines.length > 20) {
-          throw new HttpError(400, "\uB8E8\uD2F4 \uBAA9\uB85D \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-        }
-        if (b.routines.length === 0) {
-          if (b.activeRoutineId != null && b.activeRoutineId !== "") {
-            throw new HttpError(400, "\uD604\uC7AC \uB8E8\uD2F4\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
-          }
-          routines = [];
-          activeRoutineId = null;
-          name = "";
-          fields = parseRoutine({ rest: true, restDows: [1], offset: 0 });
-        } else {
-          routines = b.routines.map((r) => {
-            const id = String(r?.id || "").trim();
-            if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) {
-              throw new HttpError(400, "\uB8E8\uD2F4 ID \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            }
-            return { id, name: routineName(r?.name), ...parseRoutine(r) };
-          });
-          if (new Set(routines.map((r) => r.id)).size !== routines.length) {
-            throw new HttpError(400, "\uB8E8\uD2F4 ID\uAC00 \uC911\uBCF5\uB429\uB2C8\uB2E4.");
-          }
-          const active = routines.find((r) => r.id === b.activeRoutineId);
-          if (!active) throw new HttpError(400, "\uD604\uC7AC \uB8E8\uD2F4\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
-          activeRoutineId = active.id;
-          name = active.name;
-          const { id: _id, name: _name, ...restFields } = active;
-          fields = restFields;
-        }
-      } else {
-        fields = parseRoutine(b);
-        name = b.name == null ? "\uD478\uC2DC\uD480\uD558\uCCB4" : routineName(b.name);
-        activeRoutineId = "routine-1";
-        routines = [{ id: activeRoutineId, name, ...fields }];
-      }
-      const before = await db.prepare(
-        "SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'"
-      ).bind(uidOf(db)).first();
-      let prevPlan = {};
-      if (before?.value) {
-        try {
-          prevPlan = JSON.parse(before.value) || {};
-        } catch {
-          prevPlan = {};
-        }
-      }
-      const sanitizeMetricHistory = (arr, min, max) => {
-        if (!Array.isArray(arr)) return [];
-        const byDate = /* @__PURE__ */ new Map();
-        for (const item of arr) {
-          const date = String(item?.date || "").trim();
-          const val = Number(item?.value);
-          if (!isValidDateStr(date) || !Number.isFinite(val) || val < min || val > max) continue;
-          byDate.set(date, Math.round(val * 10) / 10);
-        }
-        return [...byDate.entries()].sort((a, c) => a[0].localeCompare(c[0])).slice(-365).map(([date, value]) => ({ date, value }));
-      };
-      const upsertMetricHistory = (hist, date, value) => {
-        const byDate = new Map(hist.map((p) => [p.date, p.value]));
-        byDate.set(date, Math.round(value * 10) / 10);
-        return [...byDate.entries()].sort((a, c) => a[0].localeCompare(c[0])).slice(-365).map(([d, v]) => ({ date: d, value: v }));
-      };
-      const resolveBodyMetric = (key, histKey, min, max, errMsg) => {
-        const rawPrev = Number(prevPlan?.[key]);
-        const prevVal = Number.isFinite(rawPrev) && rawPrev >= min && rawPrev <= max ? rawPrev : null;
-        let val = prevVal;
-        const provided = Object.prototype.hasOwnProperty.call(b, key) && b[key] !== void 0;
-        if (provided) {
-          if (b[key] === null || b[key] === "") {
-            val = null;
-          } else {
-            val = Number(b[key]);
-            if (!Number.isFinite(val) || val < min || val > max) throw new HttpError(400, errMsg);
-            val = Math.round(val * 10) / 10;
-          }
-        }
-        let hist = Array.isArray(b[histKey]) ? sanitizeMetricHistory(b[histKey], min, max) : sanitizeMetricHistory(prevPlan?.[histKey], min, max);
-        if (provided && val != null && (val !== prevVal || hist.length === 0)) {
-          hist = upsertMetricHistory(hist, kstToday(), val);
-        }
-        return { val, hist };
-      };
-      const bw = resolveBodyMetric(
-        "bodyWeightKg",
-        "bodyWeightHistory",
-        20,
-        300,
-        "\uCCB4\uC911\uC740 20~300kg \uC0AC\uC774\uC5EC\uC57C \uD569\uB2C8\uB2E4."
-      );
-      const sm = resolveBodyMetric(
-        "skeletalMuscleKg",
-        "skeletalMuscleHistory",
-        5,
-        150,
-        "\uACE8\uACA9\uADFC\uB7C9\uC740 5~150kg \uC0AC\uC774\uC5EC\uC57C \uD569\uB2C8\uB2E4."
-      );
-      const sanitizeDailyExtra = (raw, { strict = true } = {}) => {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-          if (strict) throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-          return {};
-        }
-        const entries = [];
-        for (const [dateKey, list] of Object.entries(raw)) {
-          if (!isValidDateStr(dateKey)) {
-            if (strict) throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uB0A0\uC9DC\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            continue;
-          }
-          if (!Array.isArray(list) || list.length > 20) {
-            if (strict) throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-            continue;
-          }
-          const items = [];
-          for (const item of list) {
-            try {
-              items.push(parseExtraItem(item, { defaultTarget: "", allowInsertAt: true }));
-            } catch (e) {
-              if (strict) throw e;
-            }
-          }
-          if (new Set(items.map((x) => x.name)).size !== items.length) {
-            if (strict) throw new HttpError(400, "\uC624\uB298 \uCD94\uAC00 \uC885\uBAA9 \uC774\uB984\uC774 \uC911\uBCF5\uB429\uB2C8\uB2E4.");
-            continue;
-          }
-          if (items.length) entries.push([dateKey, items]);
-        }
-        entries.sort((a, c) => a[0].localeCompare(c[0]));
-        const out = {};
-        for (const [dateKey, items] of entries.slice(-60)) out[dateKey] = items;
-        return out;
-      };
-      const hasDailyExtra = Object.prototype.hasOwnProperty.call(b, "dailyExtra") && b.dailyExtra !== void 0;
-      const dailyExtra = hasDailyExtra ? b.dailyExtra === null ? {} : sanitizeDailyExtra(b.dailyExtra, { strict: true }) : sanitizeDailyExtra(prevPlan?.dailyExtra, { strict: false });
-      const plan = {
-        ...fields,
-        name,
-        activeRoutineId,
-        routines,
-        bodyWeightKg: bw.val,
-        skeletalMuscleKg: sm.val,
-        bodyWeightHistory: bw.hist,
-        skeletalMuscleHistory: sm.hist,
-        dailyExtra
-      };
-      const skipHistory = actor === "\uC0AC\uC6A9\uC790" && b.skip_history === true;
-      const nextValue = JSON.stringify(plan);
-      const writeDesc = before ? {
-        sql: "UPDATE settings SET value = ? WHERE user_id = ? AND key = 'workout_plan' AND value IS ?",
-        binds: [nextValue, uidOf(db), before.value]
-      } : {
-        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_plan', ?)
-                  ON CONFLICT(user_id, key) DO NOTHING`,
-        binds: [uidOf(db), nextValue]
-      };
-      const results = await atomicWrite(
-        db,
-        [writeDesc],
-        skipHistory ? [] : [rowChangeDesc(
-          actor,
-          "settings",
-          before,
-          { key: "workout_plan", value: nextValue },
-          null,
-          true,
-          false,
-          uidOf(db)
-        )]
-      );
-      if (!(results[0]?.meta?.changes > 0)) {
-        return json({ error: "\uB2E4\uB978 \uACF3\uC5D0\uC11C \uBA3C\uC800 \uC218\uC815\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.", code: "version_conflict" }, 409);
-      }
-      return json({ ok: true, plan });
-    }
-    return json({ error: "not found" }, 404);
-  }
-  if (request.method === "GET" && segs.length === 1) {
-    const from = url.searchParams.get("from") || "";
-    const to = url.searchParams.get("to") || "";
-    if (!isValidDateStr(from) || !isValidDateStr(to) || from > to) {
-      throw new HttpError(400, "\uC870\uD68C \uAE30\uAC04\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-    }
-    const rows = (await db.prepare(
-      `SELECT id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, updated_at
-       FROM workout_logs WHERE user_id = ? AND date BETWEEN ? AND ? AND reps > 0
-       ORDER BY date, exercise, set_no`
-    ).bind(uidOf(db), from, to).all()).results;
-    return json({ workouts: rows });
-  }
-  if (request.method === "PUT" && segs.length === 1) {
-    const b = await parseJsonBody(request);
-    const date = String(b.date || "");
-    const exercise = String(b.exercise || "").trim();
-    const exerciseId = b.exercise_id == null ? null : String(b.exercise_id).trim();
-    const setNo = Number(b.set_no);
-    const weight = b.weight == null || b.weight === "" ? null : Number(b.weight);
-    const reps = b.reps == null || b.reps === "" ? null : Number(b.reps);
-    if (!isValidDateStr(date)) throw new HttpError(400, "\uB0A0\uC9DC\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-    if (date !== kstToday()) {
-      throw new HttpError(400, "\uC6B4\uB3D9 \uAE30\uB85D\uC740 \uC624\uB298\uB9CC \uC800\uC7A5\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");
-    }
-    if (!exercise || exercise.length > 80) throw new HttpError(400, "\uC6B4\uB3D9 \uC774\uB984\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-    if (exerciseId != null && !/^(db:\d+|custom:[^\s]{1,80}|routine:[^\s]{1,80})$/.test(exerciseId)) {
-      throw new HttpError(400, "\uC885\uBAA9 ID \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-    }
-    if (!Number.isInteger(setNo) || setNo < 1 || setNo > 10) {
-      throw new HttpError(400, "\uC138\uD2B8 \uBC88\uD638\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-    }
-    if (weight != null && (!Number.isFinite(weight) || weight < 0 || weight > 1e3)) {
-      throw new HttpError(400, "\uBB34\uAC8C\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-    }
-    if (reps != null && (!Number.isInteger(reps) || reps < 0 || reps > 200)) {
-      throw new HttpError(400, "\uD69F\uC218\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-    }
-    const toFailure = b.to_failure ? 1 : 0;
-    const done = b.done ? 1 : 0;
-    const uid = uidOf(db);
-    const findWorkoutBefore = () => exerciseId ? db.prepare(
-      "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise_id = ? AND set_no = ?"
-    ).bind(uid, date, exerciseId, setNo).first() : db.prepare(
-      "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
-    ).bind(uid, date, exercise, setNo).first();
-    let before = await findWorkoutBefore();
-    if (reps == null || reps === 0) {
-      if (before) {
-        await atomicWrite(db, [{
-          sql: "DELETE FROM workout_logs WHERE id = ? AND user_id = ?",
-          binds: [before.id, uid]
-        }], [rowChangeDesc(actor, "workout_logs", before, null)]);
-      }
-      return json({ ok: true, deleted: !!before, item: null });
-    }
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const updateExistingWorkout = async (existing) => {
-      const nextExId = exerciseId ?? existing.exercise_id ?? null;
-      if (existing.exercise === exercise && (existing.exercise_id ?? null) === nextExId && (existing.weight ?? null) === weight && (existing.reps ?? null) === reps && Number(existing.to_failure || 0) === toFailure && Number(existing.done || 0) === done) {
-        return json({ ok: true, item: existing, unchanged: true });
-      }
-      const after = {
-        ...existing,
-        user_id: uid,
-        date,
-        exercise,
-        exercise_id: nextExId,
-        set_no: setNo,
-        weight,
-        reps,
-        to_failure: toFailure,
-        done,
-        created_at: existing.created_at || now,
-        updated_at: now
-      };
-      await atomicWrite(db, [{
-        sql: `UPDATE workout_logs
-              SET exercise = ?, exercise_id = ?, weight = ?, reps = ?,
-                  to_failure = ?, done = ?, updated_at = ?
-              WHERE id = ? AND user_id = ?`,
-        binds: [exercise, after.exercise_id, weight, reps, toFailure, done, now, existing.id, uid]
-      }], [rowChangeDesc(actor, "workout_logs", existing, after)]);
-      return json({ ok: true, item: after });
-    };
-    if (before) return updateExistingWorkout(before);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const after = {
-        id: null,
-        user_id: uid,
-        date,
-        exercise,
-        exercise_id: exerciseId ?? null,
-        set_no: setNo,
-        weight,
-        reps,
-        to_failure: toFailure,
-        done,
-        created_at: now,
-        updated_at: now
-      };
-      try {
-        const results = await atomicWrite(db, [{
-          sql: `INSERT INTO workout_logs
-             (user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          binds: [
-            uid,
-            date,
-            exercise,
-            after.exercise_id,
-            setNo,
-            weight,
-            reps,
-            toFailure,
-            done,
-            now,
-            now
-          ]
-        }], [rowChangeDesc(actor, "workout_logs", null, after, null, false, true)]);
-        after.id = Number(results[0]?.meta?.last_row_id);
-        return json({ ok: true, item: after });
-      } catch (e) {
-        const msg = String(e?.message || e);
-        if (!/UNIQUE constraint failed/i.test(msg)) throw e;
-        before = await findWorkoutBefore();
-        if (before) return updateExistingWorkout(before);
-        if (attempt === 1) throw e;
-      }
-    }
-  }
-  return json({ error: "not found" }, 404);
 }
 var REGISTRY_DDL = `CREATE TABLE IF NOT EXISTS registry (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -8735,7 +8738,6 @@ var PERF_BASELINE = {
   worker_bytes_after: 278293
   // 폰트 CDN 전환 후
 };
-var kstNow = () => new Date(Date.now() + KST_OFFSET_MS);
 var PERF_DAILY_LIMIT = 20;
 var PERF_RETENTION_DAYS = 365;
 var PERF_SAMPLES_DDL = `CREATE TABLE IF NOT EXISTS perf_samples (

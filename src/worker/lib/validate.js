@@ -2,12 +2,18 @@
 // Layer 3: Validation & SQL Search Helpers
 // ============================================================================
 import {
+  KST_OFFSET_MS,
   EVENT_DATE_RE,
   ISO_DATE_RE,
   EVENT_PRIORITIES,
   EVENT_FOCUSES,
   NOTE_KINDS,
 } from "../config.js";
+
+export const kstNow = () => new Date(Date.now() + KST_OFFSET_MS);
+export function kstToday() {
+  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
+}
 
 // 자릿수만이 아니라 실제 달력 날짜인지 검증한다 (2026-13-40, 2026-02-30 차단).
 export function isValidDateStr(v) {
