@@ -3,11 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler pages dev public",
-    "deploy": "wrangler pages deploy public --project-name=kdj-lighthouse",
-    "test": "node tests/run_all.mjs"
+    "build": "esbuild src/worker/index.js --bundle --format=esm --platform=neutral --target=es2022 --outfile=public/_worker.js --legal-comments=none \"--banner:js=// AUTO-GENERATED from src/worker — DO NOT EDIT\"",
+    "dev": "npm run build && wrangler pages dev public",
+    "deploy": "npm run build && wrangler pages deploy public --project-name=kdj-lighthouse",
+    "test": "npm run build && node tests/run_all.mjs"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "wrangler": "^4.0.0"
   },
   "engines": {

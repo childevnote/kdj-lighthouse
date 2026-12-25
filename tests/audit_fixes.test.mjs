@@ -1,7 +1,7 @@
 // 전수검사 1~5순위 수정 사항 회귀 검증
 // 실행: node tests/audit_fixes.test.mjs
 import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { parseRssItems, parseTrendsItems } from "../scripts/news-cron/worker.js";
 import { renderMarkdown } from "../public/js/markdown.js";
@@ -11,6 +11,14 @@ const { check, finish } = createChecker();
 const sqlite = createTestDb();
 const env = createEnv(sqlite);
 const read = (f) => readFileSync(new URL("../" + f, import.meta.url), "utf8");
+function readWorkerSrc(dirUrl = new URL("../src/worker/", import.meta.url)) {
+  let out = "";
+  for (const ent of readdirSync(dirUrl, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (ent.isDirectory()) out += readWorkerSrc(new URL(ent.name + "/", dirUrl));
+    else if (ent.name.endsWith(".js")) out += "\n" + readFileSync(new URL(ent.name, dirUrl), "utf8");
+  }
+  return out;
+}
 
 function makeCookie(ver) {
   const payload = ver === undefined
@@ -299,7 +307,7 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
 
 // 13. 교차 요청 Promise 캐시 금지 (handle_cross_request_promise_resolution 재발 방지)
 {
-  const wSrc = read("public/_worker.js");
+  const wSrc = readWorkerSrc();
   check("전역 WeakMap Promise 캐시 없음 (WeakSet 완료 플래그만 사용)",
     !/new WeakMap\s*\(/.test(wSrc)
     && !wSrc.includes("newsInflight")
