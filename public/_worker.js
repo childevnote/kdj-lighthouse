@@ -1,25 +1,7 @@
 // AUTO-GENERATED from src/worker — DO NOT EDIT
 
-// src/worker/index.js
+// src/worker/config.js
 var DEFAULT_USER_ID = 1;
-function uidOf(dbOrCtx) {
-  const n = Number(dbOrCtx?.__userId);
-  return Number.isSafeInteger(n) && n >= 1 ? n : DEFAULT_USER_ID;
-}
-function withUserDb(db, userId) {
-  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
-  if (!db) return db;
-  if (db.__userId === uid) return db;
-  if ("__historyKey" in db) return { ...db, __userId: uid };
-  return new Proxy(db, {
-    get(target, prop) {
-      if (prop === "__userId") return uid;
-      if (prop === "__historyKey") return target;
-      const val = Reflect.get(target, prop, target);
-      return typeof val === "function" ? val.bind(target) : val;
-    }
-  });
-}
 var SESSION_TTL_SEC = 30 * 24 * 3600;
 var CHALLENGE_TTL_SEC = 5 * 60;
 var KST_OFFSET_MS = 9 * 3600 * 1e3;
@@ -112,29 +94,14 @@ var UPLOAD_FILE_MIMES = /* @__PURE__ */ new Set([
 ]);
 var EVENT_DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/;
 var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-function isValidDateStr(v) {
-  if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
-  const [y, m, d] = v.split("-").map(Number);
-  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-function isValidDateTimeStr(v) {
-  if (typeof v !== "string" || !EVENT_DATE_RE.test(v)) return false;
-  if (!isValidDateStr(v.slice(0, 10))) return false;
-  if (v.length > 10) {
-    const hh = Number(v.slice(11, 13)), mm = Number(v.slice(14, 16));
-    const ss = v.length > 16 ? Number(v.slice(17, 19)) : 0;
-    if (hh > 23 || mm > 59 || ss > 59) return false;
-  }
-  return true;
-}
 var EVENT_PRIORITIES = /* @__PURE__ */ new Set(["\uC911\uC694\uB3C41", "\uC911\uC694\uB3C42", "\uAE30\uB85D"]);
 var EVENT_FOCUSES = /* @__PURE__ */ new Set(["\uC9D1\uC911", "\uC5EC\uC720"]);
 var NOTE_KINDS = /* @__PURE__ */ new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail", "admindoc"]);
 var SETTING_KEY_RE = /^[a-z0-9_.-]{1,64}$/i;
 var enc = new TextEncoder();
 var dec = new TextDecoder();
+
+// src/worker/lib/http.js
 var HttpError = class extends Error {
   constructor(status, message) {
     super(message);
@@ -292,6 +259,43 @@ function timingSafeEq(a, b) {
     diff |= (ba[i % Math.max(ba.length, 1)] || 0) ^ (bb[i % Math.max(bb.length, 1)] || 0);
   }
   return diff === 0;
+}
+
+// src/worker/index.js
+function uidOf(dbOrCtx) {
+  const n = Number(dbOrCtx?.__userId);
+  return Number.isSafeInteger(n) && n >= 1 ? n : DEFAULT_USER_ID;
+}
+function withUserDb(db, userId) {
+  const uid = Number.isSafeInteger(Number(userId)) && Number(userId) >= 1 ? Number(userId) : DEFAULT_USER_ID;
+  if (!db) return db;
+  if (db.__userId === uid) return db;
+  if ("__historyKey" in db) return { ...db, __userId: uid };
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === "__userId") return uid;
+      if (prop === "__historyKey") return target;
+      const val = Reflect.get(target, prop, target);
+      return typeof val === "function" ? val.bind(target) : val;
+    }
+  });
+}
+function isValidDateStr(v) {
+  if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
+  const [y, m, d] = v.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+function isValidDateTimeStr(v) {
+  if (typeof v !== "string" || !EVENT_DATE_RE.test(v)) return false;
+  if (!isValidDateStr(v.slice(0, 10))) return false;
+  if (v.length > 10) {
+    const hh = Number(v.slice(11, 13)), mm = Number(v.slice(14, 16));
+    const ss = v.length > 16 ? Number(v.slice(17, 19)) : 0;
+    if (hh > 23 || mm > 59 || ss > 59) return false;
+  }
+  return true;
 }
 var hmacKeyCache = /* @__PURE__ */ new Map();
 async function getHmacKey(secret) {

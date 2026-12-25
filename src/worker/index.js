@@ -1,8 +1,44 @@
-// KDJ Lighthouse API (Cloudflare Pages _worker.js, advanced mode)
-// 개인 단계: user_id=1 고정. 인증은 패스키(WebAuthn), 등록은 SETUP_CODE 필요.
-// 자동화 쓰기 API(POST /reports, PUT /holdings/:id)는 Authorization: Bearer <API_TOKEN> 필요.
+import {
+  DEFAULT_USER_ID,
+  SESSION_TTL_SEC,
+  CHALLENGE_TTL_SEC,
+  KST_OFFSET_MS,
+  CONTENT_SECURITY_POLICY,
+  SECURITY_HEADERS,
+  SAFE_INLINE_MIMES,
+  UPLOAD_IMAGE_MAX,
+  UPLOAD_VIDEO_MAX,
+  UPLOAD_IMAGE_MIMES,
+  UPLOAD_VIDEO_MIMES,
+  UPLOAD_FILE_MAX,
+  UPLOAD_FILE_MIMES,
+  EVENT_DATE_RE,
+  ISO_DATE_RE,
+  EVENT_PRIORITIES,
+  EVENT_FOCUSES,
+  NOTE_KINDS,
+  SETTING_KEY_RE,
+  enc,
+  dec,
+} from "./config.js";
+import {
+  HttpError,
+  json,
+  staticCacheControl,
+  withStaticHeaders,
+  withSecurityHeaders,
+  readTextLimited,
+  parseJsonBody,
+  parsePositiveInt,
+  clampInt,
+  pageParams,
+  numOrNull,
+  b64u,
+  b64ToBytes,
+  b64uDecode,
+  timingSafeEq,
+} from "./lib/http.js";
 
-const DEFAULT_USER_ID = 1;
 function uidOf(dbOrCtx) {
   const n = Number(dbOrCtx?.__userId);
   return Number.isSafeInteger(n) && n >= 1 ? n : DEFAULT_USER_ID;
@@ -22,94 +58,7 @@ function withUserDb(db, userId) {
     },
   });
 }
-const SESSION_TTL_SEC = 30 * 24 * 3600;
-const CHALLENGE_TTL_SEC = 5 * 60;
-const KST_OFFSET_MS = 9 * 3600 * 1000;
 
-// CSP: 스크립트는 자기 출처 + 인라인 스크립트 2개(테마 초기화·로그인)의 해시만 허용.
-// 인라인 스크립트를 수정하면 해시도 다시 계산해야 한다 (tests/security_hardening.test.mjs가 검증).
-// 스타일은 인라인 style 속성이 많아 'unsafe-inline' 유지. 폰트는 Pretendard 공식 CDN(jsDelivr) 동적 서브셋.
-// 폰트 CSS는 .min.css가 아니라 원본 .css를 쓴다 — jsDelivr 자동 압축본은 끝에
-// sourceMappingURL=/sm/*.map을 붙여 개발자도구가 connect-src 'self'에 막혀 CSP 오류를 낸다.
-const CONTENT_SECURITY_POLICY = [
-  "default-src 'self'",
-  "script-src 'self' 'sha256-khPGEmeA4wLN/h5sBluAhWwqwp+v1sJKKyRhISDvTu8=' 'sha256-7MLOMM59F4r1PF3md48PjfABHkdVRPmMArxiG1ed3aM='",
-  "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
-  "font-src 'self' data: https://cdn.jsdelivr.net",
-  "img-src 'self' data: blob: https:",
-  "connect-src 'self'",
-  "media-src 'self' blob:",
-  "object-src 'none'",
-  // 임베드 허용 목록(rich.js embedSrc와 동일 범위) + 자기 출처 PDF iframe
-  "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com " +
-    "https://player.vimeo.com https://platform.twitter.com https://www.instagram.com " +
-    "https://www.google.com https://maps.google.com https://docs.google.com " +
-    "https://drive.google.com https://www.figma.com https://codepen.io " +
-    "https://open.spotify.com https://w.soundcloud.com https://www.loom.com " +
-    "https://player.twitch.tv https://clips.twitch.tv https://www.tiktok.com " +
-    "https://www.facebook.com https://codesandbox.io https://stackblitz.com " +
-    "https://embed.music.apple.com https://widget.deezer.com https://www.mixcloud.com " +
-    "https://airtable.com https://miro.com https://www.canva.com " +
-    "https://www.redditmedia.com https://observablehq.com",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-  "manifest-src 'self'",
-  "worker-src 'self' blob:",
-].join("; ");
-
-const SECURITY_HEADERS = {
-  "content-security-policy": CONTENT_SECURITY_POLICY,
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "same-origin",
-  "x-frame-options": "DENY",
-  "permissions-policy":
-    "camera=(), microphone=(), geolocation=(), payment=(), usb=(), " +
-    "publickey-credentials-get=(self), publickey-credentials-create=(self)",
-  "strict-transport-security": "max-age=31536000; includeSubDomains",
-  "cross-origin-opener-policy": "same-origin",
-  "cross-origin-resource-policy": "same-origin",
-};
-
-const SAFE_INLINE_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-  "image/avif",
-  "image/bmp",
-  // image/svg+xml은 스크립트 주입 방지로 inline 제외 (attachment+sandbox 서빙,
-  // <img> 표시는 disposition과 무관하게 동작)
-  "video/mp4",
-  "video/webm",
-  "video/quicktime",
-  "application/pdf",
-  "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/x-wav",
-  "audio/webm", "audio/flac", "audio/aac",
-]);
-
-// 편집기 미디어 업로드 상한 (원본 그대로 저장, DB 500MB 보호)
-const UPLOAD_IMAGE_MAX = 15 * 1024 * 1024;
-const UPLOAD_VIDEO_MAX = 20 * 1024 * 1024;
-const UPLOAD_IMAGE_MIMES = new Set([
-  "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif",
-  "image/bmp", "image/svg+xml",
-]);
-// 재생 불가 형식(MKV/AVI 등)도 업로드는 받고 다운로드로 제공
-const UPLOAD_VIDEO_MIMES = new Set([
-  "video/mp4", "video/webm", "video/quicktime", "video/x-matroska",
-  "video/x-msvideo", "video/x-ms-wmv", "video/mpeg", "video/3gpp",
-]);
-const UPLOAD_FILE_MAX = 20 * 1024 * 1024;
-const UPLOAD_FILE_MIMES = new Set([
-  "application/pdf", "text/plain", "text/csv", "text/markdown",
-  "application/zip", "application/json",
-  "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/x-wav",
-  "audio/webm", "audio/flac", "audio/aac",
-]);
-
-const EVENT_DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/;
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // 자릿수만이 아니라 실제 달력 날짜인지 검증한다 (2026-13-40, 2026-02-30 차단).
 function isValidDateStr(v) {
   if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
@@ -127,191 +76,6 @@ function isValidDateTimeStr(v) {
     if (hh > 23 || mm > 59 || ss > 59) return false;
   }
   return true;
-}
-const EVENT_PRIORITIES = new Set(["중요도1", "중요도2", "기록"]);
-const EVENT_FOCUSES = new Set(["집중", "여유"]);
-const NOTE_KINDS = new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail", "admindoc"]);
-const SETTING_KEY_RE = /^[a-z0-9_.-]{1,64}$/i;
-
-const enc = new TextEncoder();
-const dec = new TextDecoder();
-
-// ============================================================================
-// Layer 1: HTTP · Error · Encoding Utilities
-// ============================================================================
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-function json(data, status = 200, extraHeaders = null) {
-  const headers = new Headers({
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    ...SECURITY_HEADERS,
-  });
-  if (extraHeaders) {
-    for (const [k, v] of extraHeaders) headers.append(k, v);
-  }
-  return new Response(JSON.stringify(data), { status, headers });
-}
-
-// 정적 파일 캐시 정책 (데이터 API·인증 응답은 no-store 유지)
-// JS/CSS는 파일명 해시가 없어 배포 후 옛 파일이 남지 않도록 max-age=0 +
-// must-revalidate로 두고, Pages ASSETS의 ETag 재검증(304)으로 본문 재전송만 막는다.
-// HTML은 no-cache(매번 재검증), 아이콘·이미지는 하루, 폰트는 immutable(별도 응답).
-function staticCacheControl(pathname) {
-  if (/\.(?:js|css)$/i.test(pathname)) return "private, max-age=0, must-revalidate";
-  if (["/favicon.ico", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/logo.png"].includes(pathname))
-    return "public, max-age=86400";
-  if (/\.(?:png|ico|svg|jpe?g|webp|gif)$/i.test(pathname)) return "private, max-age=86400";
-  if (pathname.endsWith(".webmanifest")) return "public, max-age=3600, must-revalidate";
-  return "no-cache";
-}
-
-function withStaticHeaders(res, pathname) {
-  const out = withSecurityHeaders(res);
-  const headers = new Headers(out.headers);
-  headers.set("cache-control", staticCacheControl(pathname));
-  return new Response(out.body, {
-    status: out.status,
-    statusText: out.statusText,
-    headers,
-  });
-}
-
-function withSecurityHeaders(res) {
-  const headers = new Headers(res.headers);
-  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
-    if (!headers.has(k)) headers.set(k, v);
-  }
-  const body = res.status === 204 || res.status === 304 ? null : res.body;
-  return new Response(body, {
-    status: res.status,
-    statusText: res.statusText,
-    headers,
-  });
-}
-
-async function readTextLimited(request, maxBytes) {
-  const cl = Number(request.headers.get("content-length") || "");
-  if (Number.isFinite(cl) && cl > maxBytes) {
-    throw new HttpError(413, "요청 본문이 너무 큽니다.");
-  }
-  if (!request.body || typeof request.body.getReader !== "function") {
-    const text = await request.text();
-    if (new TextEncoder().encode(text).byteLength > maxBytes) {
-      throw new HttpError(413, "요청 본문이 너무 큽니다.");
-    }
-    return text;
-  }
-  const reader = request.body.getReader();
-  const chunks = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        try { await reader.cancel(); } catch { /* ignore */ }
-        throw new HttpError(413, "요청 본문이 너무 큽니다.");
-      }
-      chunks.push(value);
-    }
-  } finally {
-    try { reader.releaseLock(); } catch { /* ignore */ }
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) { merged.set(c, offset); offset += c.byteLength; }
-  return new TextDecoder().decode(merged);
-}
-
-async function parseJsonBody(request, maxBytes = 4 * 1024 * 1024) {
-  try {
-    const raw = await readTextLimited(request, maxBytes);
-    const data = JSON.parse(raw);
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
-      throw new HttpError(400, "JSON 객체가 필요합니다.");
-    }
-    return data;
-  } catch (e) {
-    if (e instanceof HttpError) throw e;
-    throw new HttpError(400, "JSON 형식이 올바르지 않습니다.");
-  }
-}
-
-function parsePositiveInt(raw) {
-  if (typeof raw !== "string" || !/^\d+$/.test(raw)) return null;
-  const n = Number(raw);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
-}
-
-function clampInt(raw, fallback, min, max) {
-  const n = parseInt(raw || "", 10);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(n, max));
-}
-
-// 페이징 파라미터: page(1부터)+per_page 우선, 없으면 limit/offset. 기본값은 기존 동작 유지.
-function pageParams(url, defLimit, maxLimit = 1000) {
-  const per = clampInt(url.searchParams.get("per_page") || url.searchParams.get("limit"), defLimit, 1, maxLimit);
-  const pageRaw = url.searchParams.get("page");
-  if (pageRaw != null) {
-    const page = clampInt(pageRaw, 1, 1, 100000);
-    return { limit: per, offset: (page - 1) * per, page, per_page: per };
-  }
-  const offset = clampInt(url.searchParams.get("offset"), 0, 0, 1000000);
-  return { limit: per, offset, page: Math.floor(offset / per) + 1, per_page: per };
-}
-
-function numOrNull(v) {
-  if (v === null || v === undefined || v === "") return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-}
-
-function b64u(buf) {
-  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  const chunks = [];
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
-  }
-  return btoa(chunks.join(""))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-}
-
-function b64ToBytes(b64) {
-  const bin = atob(b64 || "");
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function b64uDecode(str) {
-  let s = String(str || "").replace(/-/g, "+").replace(/_/g, "/");
-  while (s.length % 4) s += "=";
-  return b64ToBytes(s);
-}
-
-// 상수시간 비교: 길이 불일치 시에도 전체를 순회해 내용 기반 타이밍 누출 방지
-// (API 토큰·설정 코드·세션 서명 비교에 사용)
-function timingSafeEq(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const ba = enc.encode(a);
-  const bb = enc.encode(b);
-  let diff = ba.length ^ bb.length;
-  const len = Math.max(ba.length, bb.length);
-  for (let i = 0; i < len; i++) {
-    diff |= (ba[i % Math.max(ba.length, 1)] || 0) ^ (bb[i % Math.max(bb.length, 1)] || 0);
-  }
-  return diff === 0;
 }
 
 // ============================================================================
