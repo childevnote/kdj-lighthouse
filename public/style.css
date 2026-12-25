@@ -3138,6 +3138,9 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .note-custom-input:focus { border-color: var(--foreground); background: var(--card); outline: none; }
 .note-pct-pos { color: var(--ok); font-weight: 700; }
 .note-pct-neg { color: var(--up); font-weight: 700; }
+.note-perf-cell { white-space: nowrap; }
+.note-perf-val { color: var(--foreground); font-weight: 600; }
+.note-perf-cell .note-pct-pos, .note-perf-cell .note-pct-neg, .note-perf-cell .muted { font-size: 13px; }
 .note-col-add-btn { flex: 0 0 auto; height: 48px; min-height: 48px; border-radius: 10px; font-weight: 700; }
 .note-col-existing {
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);

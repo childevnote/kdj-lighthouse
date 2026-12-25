@@ -204,6 +204,52 @@ check("문서 본문에 컨디션·인프라·성능 표",
 r = await call("PATCH", `/api/notes/${docId}/column`, { column_id: "perf_api", value: "1" });
 check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.status === 403, String(r.status));
 
+// 성능 컬럼: 기록값 앞 표시 + 퍼센트 괄호 + 기록값 기준 정렬(0 우선·null 맨 뒤)
+{
+  const listRes = await call("GET", "/api/notes?kind=admindoc");
+  const ttfbCol = listRes.data.columns?.find((x) => x.id === "perf_ttfb");
+  const fontCol = listRes.data.columns?.find((x) => x.id === "perf_font");
+  check("성능 컬럼 메타(perf_values·pctPath·unit)",
+    ttfbCol?.metaPath === "perf_values.ttfb_ms"
+    && ttfbCol?.pctPath === "perf_improvement.ttfb_ms"
+    && ttfbCol?.unit === "ms"
+    && fontCol?.metaPath === "perf_values.font_bytes"
+    && fontCol?.pctPath === "perf_improvement.font_bytes"
+    && fontCol?.unit === "bytes",
+    JSON.stringify({ ttfbCol, fontCol }));
+
+  // 별도 정렬 검증용 행 3건 (m1=200ms/null, m2=100ms/+50%, m3=150ms/-50% → 개선치순과 기록값순이 다름)
+  const m3 = await call("POST", "/api/admin/weekly-doc", {
+    manual: true,
+    perf: { ttfb_ms: 150, api_ms: 120, font_bytes: 0 },
+  });
+  const m4 = await call("POST", "/api/admin/weekly-doc", {
+    manual: true,
+    perf: { ttfb_ms: 50, api_ms: 250 },
+  });
+  const ascRes = await call("GET", "/api/notes?kind=admindoc&sort=col:perf_ttfb&dir=asc");
+  const ttfbAscVals = ascRes.data.notes.map((n) => JSON.parse(n.meta).perf_values?.ttfb_ms ?? null);
+  const descRes = await call("GET", "/api/notes?kind=admindoc&sort=col:perf_ttfb&dir=desc");
+  const ttfbDescVals = descRes.data.notes.map((n) => JSON.parse(n.meta).perf_values?.ttfb_ms ?? null);
+  const isSortedAsc = ttfbAscVals.every((v, i, arr) => i === 0 || (arr[i - 1] != null && (v == null || arr[i - 1] <= v)));
+  const isSortedDesc = ttfbDescVals.every((v, i, arr) => i === 0 || (arr[i - 1] != null && (v == null || arr[i - 1] >= v)));
+  check("TTFB 컬럼 기록값 기준 오름/내림차순 정렬(개선치 순 아님)",
+    m3.status === 200 && m4.status === 200
+    && ttfbAscVals[0] === 50 && isSortedAsc
+    && ttfbDescVals[0] === 200 && isSortedDesc,
+    JSON.stringify({ ttfbAscVals, ttfbDescVals }));
+
+  const fontAsc = await call("GET", "/api/notes?kind=admindoc&sort=col:perf_font&dir=asc");
+  const fontAscVals = fontAsc.data.notes.map((n) => JSON.parse(n.meta).perf_values?.font_bytes ?? null);
+  const fontNullTail = fontAscVals.slice(fontAscVals.indexOf(null));
+  check("폰트 컬럼 기록값 오름차순 정렬(0 우선·null 맨 뒤)",
+    fontAscVals[0] === 0
+    && (fontAscVals.indexOf(null) === -1 || fontNullTail.every((v) => v === null)),
+    JSON.stringify(fontAscVals));
+  // 뒤이어 진행되는 컨디션 테스트를 위해 임시 수동 문서 정리
+  sqlite.prepare("DELETE FROM notes WHERE id IN (?, ?)").run(m3.data.id, m4.data.id);
+}
+
 // 프런트 정적 확인: 문서 탭·컬럼 추가 UI·방식 선택
 const notesJs = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
 const adminJs = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
@@ -246,6 +292,14 @@ check("컨디션 4단계 배지 색상(관찰=tag-blue) + 기준 시각 초기�
   notesJs.includes('v === "관찰" ? "tag-blue"')
   && adminJs.includes('data-role="condition-reset">기준 시각 초기화</button>')
   && adminJs.includes("/api/admin/condition-reset"));
+check("관리 문서 성능 컬럼 기록값 먼저 + 괄호 퍼센트 + 기록값 정렬 안내",
+  notesJs.includes('metaValueByPath(n, col.pctPath)')
+  && notesJs.includes('class="note-perf-val"')
+  && notesJs.includes('(${pctNum > 0 ? "+" : ""}${pctNum.toFixed(1)}%)')
+  && notesJs.includes("기록값 기준 정렬")
+  && adminJs.includes("기록값 기준으로 정렬합니다")
+  && styleCss.includes(".note-perf-cell")
+  && styleCss.includes(".note-perf-val"));
 
 // ---- 4단계 컨디션 세부 판정 + 1시간 회복 창 + 기준 시각 초기화 검증 ----
 // 1) 스킬 지연만 있을 때는 주의가 아니라 '관찰' 상한

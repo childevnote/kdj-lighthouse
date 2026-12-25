@@ -186,22 +186,40 @@ function filterBadgesHtml(col, badges, { noteId = null, detail = false, readOnly
   const addBtn = `<button type="button" class="note-badge-add${detail ? " note-badge-add--detail" : ""}" ${addAttr} aria-label="${esc(col.label)} 배지 추가" title="배지 추가">${detail ? "+ 추가" : "+"}</button>`;
   return pills + addBtn;
 }
+function metaValueByPath(n, path) {
+  if (!path) return null;
+  return path.split(".").reduce((o, k) => o?.[k], noteMeta(n)) ?? null;
+}
 function columnValue(col, n) {
-  const m = noteMeta(n);
-  if (col.system) {
-    return (col.metaPath || "").split(".").reduce((o, k) => o?.[k], m) ?? null;
-  }
-  return m.custom_columns?.[col.id] ?? null;
+  if (col.system) return metaValueByPath(n, col.metaPath);
+  return noteMeta(n).custom_columns?.[col.id] ?? null;
+}
+function fmtPerfMetric(val, unit) {
+  if (val == null || val === "") return "";
+  const n = Number(val);
+  if (!Number.isFinite(n)) return "";
+  return unit === "bytes" ? `${(n / 1024).toFixed(1)}KB` : `${Math.round(n)}ms`;
 }
 function columnCellHtml(col, n, readOnly = false) {
   const v = columnValue(col, n);
   if (col.system) {
-    if (v == null || v === "") return `<div class="note-col-custom muted">—</div>`;
     if (col.format === "pct") {
-      const numV = Number(v);
-      const cls = numV > 0 ? "note-pct-pos" : numV < 0 ? "note-pct-neg" : "";
-      return `<div class="note-col-custom ${cls}">${numV > 0 ? "+" : ""}${numV.toFixed(1)}%</div>`;
+      const pct = col.pctPath ? metaValueByPath(n, col.pctPath) : null;
+      const valText = col.pctPath ? fmtPerfMetric(v, col.unit) : "";
+      const rawPct = col.pctPath ? pct : v;
+      const hasPct = rawPct != null && rawPct !== "" && Number.isFinite(Number(rawPct));
+      if (!valText && !hasPct) return `<div class="note-col-custom muted">—</div>`;
+      const pctNum = hasPct ? Number(rawPct) : null;
+      const cls = pctNum > 0 ? "note-pct-pos" : pctNum < 0 ? "note-pct-neg" : "muted";
+      const pctHtml = hasPct
+        ? `<span class="${cls}">(${pctNum > 0 ? "+" : ""}${pctNum.toFixed(1)}%)</span>`
+        : "";
+      const body = valText
+        ? `<span class="note-perf-val">${esc(valText)}</span>${pctHtml ? ` ${pctHtml}` : ""}`
+        : pctHtml;
+      return `<div class="note-col-custom note-perf-cell">${body}</div>`;
     }
+    if (v == null || v === "") return `<div class="note-col-custom muted">—</div>`;
     const tag = v === "정상" ? "tag-green" : v === "관찰" ? "tag-blue" : v === "주의" ? "tag-orange" : v === "이상" ? "tag-red" : "tag-gray";
     return `<div class="note-col-custom"><span class="badge ${tag}">${esc(v)}</span></div>`;
   }
@@ -225,7 +243,7 @@ const noteGridStyle = (kind, st) => {
   if (kind === "project") parts.push("132px");
   let colMinW = 0;
   for (const c of cols) {
-    const w = c.mode === "filter" && !c.system ? 156 : 132;
+    const w = c.format === "pct" || (c.mode === "filter" && !c.system) ? 156 : 132;
     parts.push(`${w}px`);
     colMinW += w;
   }
@@ -352,7 +370,7 @@ function sortHeadHtml(st, col) {
   const active = st.sort === col.key;
   const arrow = active ? (st.sortDir === "asc" ? " ↑" : " ↓") : "";
   return `<button type="button" class="note-sort-btn ${active ? "active" : ""}"
-    data-sort="${col.key}" title="${col.label} 기준 정렬">${col.label}${arrow}</button>`;
+    data-sort="${col.key}" title="${esc(col.title || `${col.label} 기준 정렬`)}">${col.label}${arrow}</button>`;
 }
 // 종류 컬럼 머리 선택 필터: 전체+값별 건수 (지출 목록 헤더 필터와 같은 방식)
 function kindFilterHeadHtml({ attr, options, current, total }) {
@@ -382,7 +400,7 @@ function customColumnHeadHtml(st, col, { readOnly = false } = {}) {
       facets.map((f) => opt(f.value,
         `${col.label}·${f.value === "__none__" ? "없음" : f.value} (${num(f.c, 0)})`)).join("")}</select>`;
   } else {
-    inner = sortHeadHtml(st, { key: "col:" + col.id, label: col.label });
+    inner = sortHeadHtml(st, { key: "col:" + col.id, label: col.label, ...(col.pctPath ? { title: `${col.label} 기록값 기준 정렬` } : {}) });
   }
   if (col.system || readOnly) return inner;
   return `<div class="note-col-head-wrap">${inner}<button type="button" class="note-col-del-btn"

@@ -1540,7 +1540,7 @@ export async function renderAdmin() {
     <div class="admin-docs-head">
       <div>
         <h3 class="card-title">점검 · 성능실측 문서</h3>
-        <p class="card-desc">매주 자동 점검 기록과 수동으로 기록한 시점별 성능실측 스냅샷을 함께 쌓습니다. 오류율은 최근 1시간(또는 기준 시각 초기화 이후)만 반영하고, 성능 컬럼은 직전 기록 대비 개선치(양수=개선·음수=악화)입니다.</p>
+        <p class="card-desc">매주 자동 점검 기록과 수동으로 기록한 시점별 성능실측 스냅샷을 함께 쌓습니다. 오류율은 최근 1시간(또는 기준 시각 초기화 이후)만 반영하고, 성능 컬럼은 기록값(직전 기록 대비 개선치, 양수=개선·음수=악화)이며 기록값 기준으로 정렬합니다.</p>
         <p class="admin-docs-reset-note" data-role="condition-reset-status">${hx.condition_reset_at
           ? `기준 시각 초기화: ${esc(new Date(hx.condition_reset_at.replace(" ", "T") + "Z").toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }))} KST 이후 오류만 반영 (이전 로그 보존)`
           : ""}</p>

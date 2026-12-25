@@ -5514,11 +5514,11 @@ async function handleExpenses(request, db, url, segs, actor) {
 const NOTE_COLUMN_MODES = new Set(["sort", "filter"]);
 const NOTE_COLUMN_MAX = 8;
 const ADMIN_DOC_PERF_COLUMNS = [
-  { id: "perf_ttfb", label: "TTFB 개선", mode: "sort", system: true, metaPath: "perf_improvement.ttfb_ms", format: "pct" },
-  { id: "perf_api", label: "API 개선", mode: "sort", system: true, metaPath: "perf_improvement.api_ms", format: "pct" },
-  { id: "perf_db", label: "DB 개선", mode: "sort", system: true, metaPath: "perf_improvement.db_ms", format: "pct" },
-  { id: "perf_stats", label: "통계 개선", mode: "sort", system: true, metaPath: "perf_improvement.stats_ms", format: "pct" },
-  { id: "perf_font", label: "폰트 개선", mode: "sort", system: true, metaPath: "perf_improvement.font_bytes", format: "pct" },
+  { id: "perf_ttfb", label: "TTFB 개선", mode: "sort", system: true, metaPath: "perf_values.ttfb_ms", pctPath: "perf_improvement.ttfb_ms", unit: "ms", format: "pct" },
+  { id: "perf_api", label: "API 개선", mode: "sort", system: true, metaPath: "perf_values.api_ms", pctPath: "perf_improvement.api_ms", unit: "ms", format: "pct" },
+  { id: "perf_db", label: "DB 개선", mode: "sort", system: true, metaPath: "perf_values.db_ms", pctPath: "perf_improvement.db_ms", unit: "ms", format: "pct" },
+  { id: "perf_stats", label: "통계 개선", mode: "sort", system: true, metaPath: "perf_values.stats_ms", pctPath: "perf_improvement.stats_ms", unit: "ms", format: "pct" },
+  { id: "perf_font", label: "폰트 개선", mode: "sort", system: true, metaPath: "perf_values.font_bytes", pctPath: "perf_improvement.font_bytes", unit: "bytes", format: "pct" },
   { id: "condition", label: "컨디션", mode: "filter", system: true, metaPath: "condition" },
 ];
 async function readNoteColumnsSetting(db) {
