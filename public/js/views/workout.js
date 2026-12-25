@@ -723,30 +723,35 @@ export function isAssistedExercise(name) {
 export function isBodyweightExercise(name) {
   return bodyweightLoadFactor(name) != null;
 }
-// 덤벨 종목은 양손 합계 무게(kg)로 입력·볼륨 합산하며, 바벨 1RM 환산 시 ÷0.85를 적용한다.
+// 덤벨 종목은 한쪽 무게(kg)로 입력·표시하고, 볼륨·1RM 등 합계 계산 시 ×2(양손 합계)를 적용한다. 바벨 1RM 환산 시 양손 합계 ÷0.85를 적용한다.
 export function isDumbbellExercise(name) {
   const s = String(name || "");
   if (/덤벨|dumbbell|\bdb\b/i.test(s)) return true;
   if (/케이블|머신|로프|바벨|cable|machine|rope|barbell/i.test(s)) return false;
   return /해머\s*컬|hammer\s*curl|아놀드\s*프레스|arnold\s*press/i.test(s);
 }
+export function dumbbellMultiplier(name) {
+  return !isAssistedExercise(name) && !isBodyweightExercise(name) && isDumbbellExercise(name) ? 2 : 1;
+}
 export function workoutSetVolume(log, bodyWeightKg) {
   const reps = Number(log?.reps) || 0;
   const weight = Number(log?.weight) || 0;
   const factor = bodyweightLoadFactor(log?.exercise);
-  if (factor == null) return weight * reps;
+  if (factor == null) return weight * dumbbellMultiplier(log?.exercise) * reps;
   const bw = Number(bodyWeightKg);
   if (!Number.isFinite(bw) || bw <= 0) return 0;
   const assist = isAssistedExercise(log?.exercise) ? weight : 0;
   return Math.max(0, bw * factor - assist) * reps;
 }
-// 기록 표시: 맨몸은 무게 없이, 어시스트는 보조 무게를 -로 표시한다.
+// 기록 표시: 맨몸은 무게 없이, 어시스트는 보조 무게를 -로, 덤벨은 한쪽 무게로 표시한다.
 export function workoutSetLoadLabel(log) {
   if (isAssistedExercise(log?.exercise)) {
     return log?.weight != null ? `보조 -${log.weight}kg` : "보조 없음";
   }
   if (isBodyweightExercise(log?.exercise)) return "맨몸";
-  return log?.weight != null ? `${log.weight}kg` : "맨몸";
+  if (log?.weight == null) return "맨몸";
+  if (isDumbbellExercise(log?.exercise)) return `한쪽 ${log.weight}kg`;
+  return `${log.weight}kg`;
 }
 
 // ---------- 3대 운동(스쿼트·벤치프레스·데드리프트) 1RM 예측 ----------
@@ -760,7 +765,7 @@ export function workoutSetLoadLabel(log) {
 //   사용하는 모든 기록 종목을 코사인 유사도(sim)로 비교해 tierWeight × sim² 비중으로 합산한다.
 //   비중이 적은 보조·고립 종목은 sim²로 반영 강도가 크게 줄고, 무관 종목(sim = 0)은 제외된다.
 // - 유사 종목→바벨 환산:
-//   * 덤벨(양손 합계) → 바벨: 덤벨 합계 ÷ 0.85 (사용자 기준 · Saeterbakken et al. 2011, J Sports Sci)
+//   * 덤벨(한쪽 입력 ×2 = 양손 합계) → 바벨: 양손 합계 ÷ 0.85 (사용자 기준 · Saeterbakken et al. 2011, J Sports Sci)
 //   * 인클라인 프레스 → 플랫 벤치: ÷ 0.83 (Rodríguez-Ridao et al. 2020, IJERPH)
 //   * 클로즈그립 벤치: ÷ 0.90 (Wagner et al. 1992) · 스미스 벤치: ÷ 0.97 / 스미스 스쿼트: × 0.92 (Cotterman et al. 2005)
 //   * 프론트 스쿼트 → 백 스쿼트: ÷ 0.80 (Gullett et al. 2009, JSCR)
@@ -1004,7 +1009,7 @@ export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = 
       if (!hasBw || !factor) return 0;
       return bw * factor + (hasW ? rawW : 0);
     }
-    return hasW ? rawW : 0;
+    return hasW ? rawW * dumbbellMultiplier(l.exercise) : 0;
   };
 
   for (const l of logRows || []) {
@@ -1228,10 +1233,11 @@ export function routineWeeklyStats(planArg, targets = null, bodyWeightKg = planA
             counted = true;
           }
         } else {
+          const mult = dumbbellMultiplier(e.name);
           for (let i = 0; i < sets; i++) {
             const w = e.weights?.[i];
             if (w != null && w !== "" && Number.isFinite(Number(w)) && Number(w) > 0) {
-              exVol += Number(w) * targetReps;
+              exVol += Number(w) * mult * targetReps;
               counted = true;
             }
           }
@@ -2216,7 +2222,7 @@ function patchRoutineStatsUi(el) {
   });
 }
 
-function formatRoutineWeightSummary(weights, assisted) {
+function formatRoutineWeightSummary(weights, assisted, dumbbell = false) {
   const vals = (weights || [])
     .filter((w) => w != null && w !== "" && Number.isFinite(Number(w)))
     .map(Number);
@@ -2224,8 +2230,9 @@ function formatRoutineWeightSummary(weights, assisted) {
   const min = Math.min(...vals);
   const max = Math.max(...vals);
   const fmt = (v) => (Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100));
-  if (min === max) return assisted ? `보조 -${fmt(min)}kg` : `${fmt(min)}kg`;
-  return assisted ? `보조 -${fmt(min)}~${fmt(max)}kg` : `${fmt(min)}~${fmt(max)}kg`;
+  const range = min === max ? `${fmt(min)}kg` : `${fmt(min)}~${fmt(max)}kg`;
+  if (assisted) return `보조 -${range}`;
+  return dumbbell ? `한쪽 ${range}` : range;
 }
 
 // 홈 기록 폼과 루틴 수정 폼이 같은 종목 카드를 쓴다. 홈은 세트별
@@ -2306,9 +2313,9 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
     const assisted = isAssistedExercise(name);
     const bodyweight = !assisted && isBodyweightExercise(name);
     const dumbbell = !assisted && !bodyweight && isDumbbellExercise(name);
-    const weightColLabel = assisted ? "보조 무게(kg)" : dumbbell ? "양손 합계(kg)" : "무게(kg)";
-    const weightPlaceholder = assisted ? "-kg" : dumbbell ? "양손 합계" : "kg";
-    const weightSummary = !bodyweight ? formatRoutineWeightSummary(weights, assisted) : "";
+    const weightColLabel = assisted ? "보조 무게(kg)" : dumbbell ? "한쪽 무게(kg)" : "무게(kg)";
+    const weightPlaceholder = assisted ? "-kg" : dumbbell ? "한쪽 무게" : "kg";
+    const weightSummary = !bodyweight ? formatRoutineWeightSummary(weights, assisted, dumbbell) : "";
     const targetSummary = `${sets}세트${target ? ` × ${esc(target)}회` : " · 목표 횟수 없음"}${mode === "routine" && weightSummary ? ` · ${esc(weightSummary)}` : ""}`;
     const targetInput = (setNo) => `<label class="workout-field"><span class="sr-only">목표 횟수</span>
       <input type="text" inputmode="numeric" maxlength="20" placeholder="목표 횟수 없음"
@@ -2451,10 +2458,10 @@ function exercisesTabHtml() {
 // 기록 탭 최하단: 운동 계산 방법 총정리 (고정 안내 카드)
 function workoutCalcSummaryHtml() {
   const rows = [
-    ["운동 볼륨", "완료한 세트만 부하(kg) × 횟수를 합산한다. 덤벨 종목은 양손 합계 무게(kg)로 입력·합산하며, 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계다."],
+    ["운동 볼륨", "완료한 세트만 부하(kg) × 횟수를 합산한다. 덤벨 종목은 한쪽 무게(kg)로 입력하고 볼륨·합계 계산 시 ×2(양손 합계)를 적용하며, 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계다."],
     ["맨몸·어시스트", "맨몸 부하는 체중 × 종목별 체중 비율이다(푸시업 0.64·풀업/딥스 0.95·스쿼트/런지 0.88·행잉 레그 레이즈 0.32 등, Ebben et al. 2011 실측과 de Leva 1996 분절 질량 기준). 설정 탭에서 체중을 입력하지 않으면 맨몸 볼륨은 제외된다. 어시스트 종목은 (체중 × 비율 − 보조 무게) × 횟수로, 보조 무게만큼 빠진다."],
-    ["3대 운동 예측(1RM)", "최근 90일 완료 세트(없으면 전체 기록)로 추정 1RM을 계산한다. 2~10회는 Epley(1985)·Brzycki(1993)·Mayhew(1992)·Wathen(1994) 4식 평균, 11~20회는 Mayhew·Wathen 2식 평균을 쓴다(LeSuer et al. 1997·Reynolds et al. 2006). 직접 바벨 기록이 있으면 그 값을 최우선으로 쓰고, 없을 때 같은 기능 근육군을 쓰는 기록 종목들을 코사인 유사도 제곱(tier 가중 × sim²)으로 가중 평균한다. 비중이 적은 보조·고립 종목은 반영 강도가 크게 줄고 무관 종목은 제외된다. 주요 환산 비율은 덤벨(양손 합계) ÷ 0.85(Saeterbakken et al. 2011), 인클라인 ÷ 0.83(Rodríguez-Ridao et al. 2020), 클로즈그립 ÷ 0.90(Wagner et al. 1992), 스미스 벤치 ÷ 0.97·스미스 스쿼트 × 0.92(Cotterman et al. 2005), 프론트 스쿼트 ÷ 0.80(Gullett et al. 2009), 레그 프레스는 반복-강도 보정(×0.68, Nuzzo et al. 2024) 후 (LP−16.1)÷1.66(Wong et al. 2010), 트랩바 ÷ 1.08(Swinton et al. 2011), RDL ÷ 0.75, 스쿼트↔데드리프트 교차 추정은 1.15 비율을 쓴다(Ebben et al. 2008)."],
-    ["루틴 주간 볼륨·반복주기", "루틴의 주 운동일(7 − 휴식일) ÷ 사이클 길이로 주당 사이클 수를 구해 총 세트와 큰 부위 8종(가슴·등·어깨·팔·하체·복근·전완·종아리)별 주간 유효세트·비중(%)·주간 반복 횟수·평균 간격(일)을 계산한다. 세트/볼륨 토글로 볼륨 기준(설정 무게 × 목표 횟수, 맨몸·어시스트는 체중 반영) 비중으로도 전환해 볼 수 있다."],
+    ["3대 운동 예측(1RM)", "최근 90일 완료 세트(없으면 전체 기록)로 추정 1RM을 계산한다. 2~10회는 Epley(1985)·Brzycki(1993)·Mayhew(1992)·Wathen(1994) 4식 평균, 11~20회는 Mayhew·Wathen 2식 평균을 쓴다(LeSuer et al. 1997·Reynolds et al. 2006). 직접 바벨 기록이 있으면 그 값을 최우선으로 쓰고, 없을 때 같은 기능 근육군을 쓰는 기록 종목들을 코사인 유사도 제곱(tier 가중 × sim²)으로 가중 평균한다. 비중이 적은 보조·고립 종목은 반영 강도가 크게 줄고 무관 종목은 제외된다. 주요 환산 비율은 덤벨(한쪽 입력 ×2 = 양손 합계) ÷ 0.85(Saeterbakken et al. 2011), 인클라인 ÷ 0.83(Rodríguez-Ridao et al. 2020), 클로즈그립 ÷ 0.90(Wagner et al. 1992), 스미스 벤치 ÷ 0.97·스미스 스쿼트 × 0.92(Cotterman et al. 2005), 프론트 스쿼트 ÷ 0.80(Gullett et al. 2009), 레그 프레스는 반복-강도 보정(×0.68, Nuzzo et al. 2024) 후 (LP−16.1)÷1.66(Wong et al. 2010), 트랩바 ÷ 1.08(Swinton et al. 2011), RDL ÷ 0.75, 스쿼트↔데드리프트 교차 추정은 1.15 비율을 쓴다(Ebben et al. 2008)."],
+    ["루틴 주간 볼륨·반복주기", "루틴의 주 운동일(7 − 휴식일) ÷ 사이클 길이로 주당 사이클 수를 구해 총 세트와 큰 부위 8종(가슴·등·어깨·팔·하체·복근·전완·종아리)별 주간 유효세트·비중(%)·주간 반복 횟수·평균 간격(일)을 계산한다. 세트/볼륨 토글로 볼륨 기준(설정 무게 × 목표 횟수, 덤벨은 한쪽 입력 ×2, 맨몸·어시스트는 체중 반영) 비중으로도 전환해 볼 수 있다."],
     ["부위별 피로도", "완료 세트마다 자극 비율 × 강도계수(실패지점 1.25배, 그 외 1.0) × 횟수계수(10회 기준 0.7~1.3)를 유효세트로 환산해 세부 부위 44종에 나눠 쌓고, 잔여 유효세트 8개를 피로도 100%로 표시한다."],
     ["부위별 회복 속도", "잔여 피로는 exp(−경과일 ÷ τ)로 줄고, τ = (2.8 − 1.8 × 지근 비율) × 손상 민감도 보정이다. 지근이 많은 가자미근(81%)은 반감기 약 0.8일, 속근이 많은 삼두근 외측두(지근 33%)는 약 1.8일로, 부위 목록에서 지근 비율과 반감기를 확인할 수 있다. 근거는 Johnson et al. 1973의 근육별 지근 분포, Schiaffino & Reggiani 2011의 섬유형 생리학, Chen et al. 2011의 부위별 손상 비교를 결합한 추정 모델이다."],
     ["날짜별 주요 부위", "그날 기록한 세트의 자극 비율을 큰 부위(가슴·등·어깨·팔·하체·복근·전완·종아리)로 합산해 비중 높은 순 상위 3개를 표시한다."],
@@ -3250,7 +3257,8 @@ function bind(el, monday) {
     const trimmed = String(ex.target ?? "").trim();
     const assisted = isAssistedExercise(ex.name);
     const bodyweight = !assisted && isBodyweightExercise(ex.name);
-    const weightSummary = !bodyweight ? formatRoutineWeightSummary(ex.weights, assisted) : "";
+    const dumbbell = !assisted && !bodyweight && isDumbbellExercise(ex.name);
+    const weightSummary = !bodyweight ? formatRoutineWeightSummary(ex.weights, assisted, dumbbell) : "";
     targetText.textContent = `${ex.sets}세트${trimmed ? ` × ${trimmed}회` : " · 목표 횟수 없음"}${weightSummary ? ` · ${weightSummary}` : ""}`;
   };
   // 루틴 목표 횟수: 수정완료 시까지 임시 상태로 보관하며, 비워도 그대로 저장된다.

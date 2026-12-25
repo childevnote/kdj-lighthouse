@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, estimateSet1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
 import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -898,9 +898,9 @@ check("요약 카드 글자·바 배치 통일",
     && !("skeletalMuscleHistory" in workoutPlanPayload(normM)));
 }
 
-// 덤벨 양손 합계 체계 및 3대 운동 1RM 예측(학계 문헌 기반)
+// 덤벨 한쪽 입력·양손 합계(×2) 계산 체계 및 3대 운동 1RM 예측(학계 문헌 기반)
 {
-  check("덤벨 종목 판별 및 양손 합계 라벨·볼륨",
+  check("덤벨 종목 판별 및 한쪽 입력·양손 합계(×2) 라벨·볼륨",
     isDumbbellExercise("덤벨 벤치프레스")
     && isDumbbellExercise("인클라인 덤벨 프레스")
     && isDumbbellExercise("해머 컬")
@@ -908,9 +908,17 @@ check("요약 카드 글자·바 배치 통일",
     && isDumbbellExercise("Dumbbell Squat")
     && !isDumbbellExercise("바벨 벤치프레스")
     && !isDumbbellExercise("케이블 해머 컬")
-    && workoutSetVolume({ exercise: "덤벨 벤치프레스", weight: 60, reps: 10 }, 70) === 600
-    && workoutTabSrc.includes("양손 합계(kg)")
-    && workoutTabSrc.includes('dumbbell ? "양손 합계" : "kg"'));
+    && dumbbellMultiplier("덤벨 벤치프레스") === 2
+    && dumbbellMultiplier("바벨 벤치프레스") === 1
+    && dumbbellMultiplier("케이블 해머 컬") === 1
+    && dumbbellMultiplier("덤벨 런지") === 1
+    && workoutSetVolume({ exercise: "덤벨 벤치프레스", weight: 30, reps: 10 }, 70) === 600
+    && workoutSetVolume({ exercise: "바벨 벤치프레스", weight: 60, reps: 10 }, 70) === 600
+    && workoutSetLoadLabel({ exercise: "덤벨 벤치프레스", weight: 30 }) === "한쪽 30kg"
+    && workoutSetLoadLabel({ exercise: "바벨 벤치프레스", weight: 60 }) === "60kg"
+    && workoutTabSrc.includes("한쪽 무게(kg)")
+    && workoutTabSrc.includes('dumbbell ? "한쪽 무게" : "kg"')
+    && workoutTabSrc.includes("formatRoutineWeightSummary(ex.weights, assisted, dumbbell)"));
 
   check("1RM 추정식(LeSuer 앙상블 · Nuzzo 레그프레스 보정)",
     estimateSet1RM(100, 1) === 100
@@ -927,7 +935,7 @@ check("요약 카드 글자·바 배치 통일",
     { date: "2026-12-20", exercise: "바벨 벤치프레스", weight: 80, reps: 5, done: 1 },
     { date: "2026-12-20", exercise: "데드리프트", weight: 120, reps: 5, done: 1 },
     // 고립·비관련 종목은 3대 예측에 영향을 주지 않아야 한다
-    { date: "2026-12-21", exercise: "덤벨 플라이 (플랫 벤치)", weight: 100, reps: 10, done: 1 },
+    { date: "2026-12-21", exercise: "덤벨 플라이 (플랫 벤치)", weight: 50, reps: 10, done: 1 },
     { date: "2026-12-21", exercise: "벤치 딥스", weight: 100, reps: 10, done: 1 },
   ];
   const bDirect = estimateBig3(directLogs, { bodyWeightKg: 75 }, null, "2026-12-22");
@@ -937,26 +945,26 @@ check("요약 카드 글자·바 배치 통일",
     && bDirect.deadlift.direct && bDirect.deadlift.kg === 139
     && bDirect.total === 116 + 93 + 139);
 
-  // 덤벨 양손 합계 ÷ 0.85 정확 검증 (1회 기준 오차 없음)
+  // 덤벨 한쪽 입력(30kg) ×2 = 양손 합계(60kg) ÷ 0.85 정확 검증 (1회 기준 오차 없음)
   const dbLogs = [
-    { date: "2026-12-20", exercise: "덤벨 벤치프레스", weight: 60, reps: 1, done: 1 },
+    { date: "2026-12-20", exercise: "덤벨 벤치프레스", weight: 30, reps: 1, done: 1 },
     { date: "2026-12-20", exercise: "프론트 스쿼트", weight: 80, reps: 1, done: 1 },
     { date: "2026-12-20", exercise: "루마니안 데드리프트", weight: 90, reps: 1, done: 1 },
   ];
   const bDb = estimateBig3(dbLogs, {}, null, "2026-12-22");
-  check("덤벨 ÷0.85 · 프론트스쿼트 ÷0.80 · RDL ÷0.75 환산",
+  check("덤벨(한쪽×2) ÷0.85 · 프론트스쿼트 ÷0.80 · RDL ÷0.75 환산",
     bDb.bench.kg === Math.round(60 / 0.85) && !bDb.bench.direct
     && bDb.squat.kg === Math.round(80 / 0.80) && !bDb.squat.direct
     && bDb.deadlift.kg === Math.round(90 / 0.75) && !bDb.deadlift.direct);
 
-  // 인클라인 덤벨 프레스: ÷ (0.85 × 0.83), 트랩바 ÷ 1.08, 레그프레스 Nuzzo+Wong
+  // 인클라인 덤벨 프레스: 한쪽 30kg ×2 = 60kg ÷ (0.85 × 0.83), 트랩바 ÷ 1.08, 레그프레스 Nuzzo+Wong
   const varLogs = [
-    { date: "2026-12-20", exercise: "인클라인 덤벨 프레스", weight: 60, reps: 1, done: 1 },
+    { date: "2026-12-20", exercise: "인클라인 덤벨 프레스", weight: 30, reps: 1, done: 1 },
     { date: "2026-12-20", exercise: "트랩바 데드리프트", weight: 162, reps: 1, done: 1 },
     { date: "2026-12-20", exercise: "레그 프레스", weight: 200, reps: 10, done: 1 },
   ];
   const bVar = estimateBig3(varLogs, {}, null, "2026-12-22");
-  check("인클라인 덤벨 · 트랩바 · 레그프레스 환산",
+  check("인클라인 덤벨(한쪽×2) · 트랩바 · 레그프레스 환산",
     bVar.bench.kg === Math.round(60 / (0.85 * 0.83))
     && bVar.deadlift.kg === Math.round(162 / 1.08)
     && bVar.squat.kg >= 130 && bVar.squat.kg <= 145);
@@ -964,7 +972,7 @@ check("요약 카드 글자·바 배치 통일",
   // 직접 바벨 기록이 유사 종목보다 항상 우선
   const prioLogs = [
     { date: "2026-12-20", exercise: "바벨 벤치프레스", weight: 80, reps: 1, done: 1 },
-    { date: "2026-12-21", exercise: "덤벨 벤치프레스", weight: 90, reps: 1, done: 1 },
+    { date: "2026-12-21", exercise: "덤벨 벤치프레스", weight: 45, reps: 1, done: 1 },
   ];
   const bPrio = estimateBig3(prioLogs, {}, null, "2026-12-22");
   check("3대 운동 직접 기록이 유사 종목보다 우선",
@@ -1167,6 +1175,14 @@ check("요약 카드 글자·바 배치 통일",
     && Math.abs(volSumPct - 100) < 0.1
     && stVol.groups.find((g) => g.id === "legs").volumeSharePct > stVol.groups.find((g) => g.id === "chest").volumeSharePct
     && stVol.unweightedCount > 0);
+  const dbVolRoutine = normalizeWorkoutPlan({
+    rest: true, restDows: [1], offset: 0, extra: {}, sets: {}, replace: {},
+    bodyWeightKg: null,
+    targets: { "1": { "인클라인 덤벨 프레스": "10" } },
+    weights: { "1": { "인클라인 덤벨 프레스": [20, 20, 20] } },
+  });
+  check("루틴 주간 볼륨 덤벨 한쪽 입력 ×2 합산",
+    routineWeeklyStats(dbVolRoutine.routines[0], {}, null).totalCycleVolume === 1200);
 }
 
 // 계산 방법 총정리 해라체(~이다/~한다)·기록 카드 개선·루틴 무게 입력 UI
