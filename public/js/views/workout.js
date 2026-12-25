@@ -896,11 +896,12 @@ export function workoutSetLoadLabel(log) {
   return `${log.weight}kg`;
 }
 
-// ---------- 3대 운동(스쿼트·벤치프레스·데드리프트) 1RM 예측 ----------
+// ---------- 3대 운동(스쿼트·벤치프레스·데드리프트) 1RM 예측 & 종목별 e1RM ----------
 // 근거:
-// - 1RM 추정식: LeSuer et al. 1997 (JSCR 11(4):211–213) 비교 검증을 바탕으로
-//   2~10회는 Epley(1985)·Brzycki(1993)·Mayhew(1992)·Wathen(1994) 4식 평균,
-//   11~20회는 고반복 과대추정을 줄이기 위해 Mayhew·Wathen 2식 평균(Reynolds et al. 2006, JSCR).
+// - 1RM 추정식(반복 구간별 공식 적용):
+//   * 저반복(1~6회): Brzycki(1993) — W × 36 ÷ (37 − R)
+//   * 중반복(7~14회): Epley(1985) — W × (1 + R ÷ 30)
+//   * 고반복(15회 이상): O'Conner(1989) — W × (1 + R ÷ 40)
 // - 레그 프레스 반복-강도 보정: Nuzzo et al. 2024 (Sports Med 54:303–321, 269편 메타회귀) —
 //   80% 1RM에서 레그 프레스는 벤치프레스 대비 약 1.48배 많은 반복이 가능하므로 유효 반복수에 0.68 보정.
 // - 근육군 유사도 기반 가중 블렌딩: 직접 바벨 기록(Tier 1)이 없을 때, 같은 기능 근육군을
@@ -919,17 +920,37 @@ export function estimateSet1RM(weight, reps, { repScale = 1 } = {}) {
   const rawReps = Number(reps);
   if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(rawReps) || rawReps < 1) return 0;
   if (rawReps === 1) return w;
-  const scaled = Math.max(1, Math.min(15, rawReps * repScale));
-  if (scaled <= 1) return w;
-  const epley = w * (1 + scaled / 30);
-  const mayhew = (100 * w) / (52.2 + 41.9 * Math.exp(-0.055 * scaled));
-  const wathen = (100 * w) / (48.8 + 53.8 * Math.exp(-0.075 * scaled));
-  if (scaled <= 10) {
-    const brzycki = w * (36 / (37 - scaled));
-    return (epley + brzycki + mayhew + wathen) / 4;
+  const effReps = rawReps * repScale;
+  if (!Number.isFinite(effReps) || effReps <= 1) return w;
+  if (effReps <= 6) return (w * 36) / (37 - effReps); // Brzycki (저반복 1~6회)
+  if (effReps <= 14) return w * (1 + effReps / 30); // Epley (중반복 7~14회)
+  return w * (1 + effReps / 40); // O'Conner (고반복 15회 이상)
+}
+
+// 중량 기반 1RM 추정이 의미 없는 종목(맨몸·어시스트·유산소·등척성 홀드·코어·스트레칭) 판별
+const NON_1RM_EXERCISE_RE = /트레드밀|러닝|런닝|달리기|조깅|걷기|인클라인\s*워킹|사이클|싸이클|자전거|스핀|스텝밀|천국의\s*계단|일립티컬|로잉\s*머신|에르고|에어\s*바이크|줄넘기|점핑|유산소|인터벌|hiit|cardio|treadmill|running|cycling|stair|elliptical|rowing\s*machine|jump\s*rope|ski\s*erg|플랭크|plank|데드\s*행|dead\s*hang|매달리기|월\s*싯|wall\s*sit|할로우|hollow|엘\s*싯|l-?sit|버드\s*독|bird\s*dog|데드\s*버그|dead\s*bug|슈퍼맨|superman|스태틱|홀드|hold|버티기|파머스\s*워크|farmer|레그\s*레이즈|leg\s*raise|ab\s*슬라이드|ab\s*wheel|ab\s*roller|롤\s*아웃|rollout|러시안\s*트위스트|russian\s*twist|마운틴\s*클라이머|mountain\s*climber|바이시클|bicycle|v-?\s*업|브이\s*업|니\s*(업|레이즈)|knee\s*(up|raise)|토\s*투\s*바|toes?\s*to\s*bar|플러터\s*킥|flutter\s*kick|시저스|scissor|힐\s*터치|팔로프|pallof|스트레칭|stretch|폼롤러|foam\s*roll|모빌리티|mobility|워밍업|warm\s*up|쿨다운|cool\s*down|밴드\s*풀\s*어파트|band\s*pull|외회전|내회전|로테이터|회전근개/i;
+export function isMeaningful1RMExercise(name) {
+  const raw = String(name || "").trim();
+  if (!raw) return false;
+  if (isBodyweightExercise(raw) || isAssistedExercise(raw)) return false;
+  if (NON_1RM_EXERCISE_RE.test(raw)) return false;
+  return true;
+}
+
+// 단일 종목의 완료 세트 중 구간별 1RM 공식(Brzycki·Epley·O'Conner) 최고 예상 1RM(kg). 중량·1RM이 무의미한 종목은 null.
+export function estimateExerciseE1RM(sets, name) {
+  if (!isMeaningful1RMExercise(name)) return null;
+  const mult = dumbbellMultiplier(name);
+  let best = 0;
+  for (const l of sets || []) {
+    if (!l?.done) continue;
+    const w = Number(l.weight);
+    const reps = Number(l.reps);
+    if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(reps) || reps < 1) continue;
+    const est = estimateSet1RM(w * mult, reps);
+    if (est > best) best = est;
   }
-  const damp = rawReps > 12 ? 0.97 : 1;
-  return ((mayhew + wathen) / 2) * damp;
+  return best > 0 ? Math.round(best) : null;
 }
 
 const BIG3_DUMBBELL_RATIO = 0.85;
@@ -1157,7 +1178,7 @@ export function estimateBig3(logRows, planArg = DEFAULT_WORKOUT_PLAN, targets = 
   for (const l of logRows || []) {
     if (!l.done || !isWorkoutSetRecorded(l) || !l.date || l.date > asOfDate) continue;
     const reps = Number(l.reps);
-    if (!Number.isFinite(reps) || reps < 1 || reps > 20) continue;
+    if (!Number.isFinite(reps) || reps < 1) continue;
     const ageDays = Math.max(0, Math.round((asOfMs - Date.parse(l.date + "T00:00:00Z")) / 86400000));
     const recent = ageDays <= 90;
     const lowRep = reps <= 12;
@@ -2602,13 +2623,13 @@ function workoutCalcSummaryHtml() {
   const rows = [
     ["운동 볼륨", "완료한 세트만 부하(kg) × 횟수를 합산한다. 덤벨 종목은 한쪽 무게(kg)로 입력하고 볼륨·합계 계산 시 ×2(양손 합계)를 적용하며, 하루는 오늘 종목별, 한달은 최근 30일 일별, 6개월·1년은 월별 합계다."],
     ["맨몸·어시스트", "맨몸 부하는 체중 × 종목별 체중 비율이다(푸시업 0.64·풀업/딥스 0.95·스쿼트/런지 0.88·행잉 레그 레이즈 0.32 등, Ebben et al. 2011 실측과 de Leva 1996 분절 질량 기준). 설정 탭에서 체중을 입력하지 않으면 맨몸 볼륨은 제외된다. 어시스트 종목은 (체중 × 비율 − 보조 무게) × 횟수로, 보조 무게만큼 빠진다."],
-    ["3대 운동 예측(1RM)", "최근 90일 완료 세트(없으면 전체 기록)로 추정 1RM을 계산한다. 2~10회는 Epley(1985)·Brzycki(1993)·Mayhew(1992)·Wathen(1994) 4식 평균, 11~20회는 Mayhew·Wathen 2식 평균을 쓴다(LeSuer et al. 1997·Reynolds et al. 2006). 직접 바벨 기록이 있으면 그 값을 최우선으로 쓰고, 없을 때 같은 기능 근육군을 쓰는 기록 종목들을 코사인 유사도 제곱(tier 가중 × sim²)으로 가중 평균한다. 비중이 적은 보조·고립 종목은 반영 강도가 크게 줄고 무관 종목은 제외된다. 주요 환산 비율은 덤벨(한쪽 입력 ×2 = 양손 합계) ÷ 0.85(Saeterbakken et al. 2011), 인클라인 ÷ 0.83(Rodríguez-Ridao et al. 2020), 클로즈그립 ÷ 0.90(Wagner et al. 1992), 스미스 벤치 ÷ 0.97·스미스 스쿼트 × 0.92(Cotterman et al. 2005), 프론트 스쿼트 ÷ 0.80(Gullett et al. 2009), 레그 프레스는 반복-강도 보정(×0.68, Nuzzo et al. 2024) 후 (LP−16.1)÷1.66(Wong et al. 2010), 트랩바 ÷ 1.08(Swinton et al. 2011), RDL ÷ 0.75, 스쿼트↔데드리프트 교차 추정은 1.15 비율을 쓴다(Ebben et al. 2008)."],
+    ["3대 운동 예측(1RM)", "최근 90일 완료 세트(없으면 전체 기록)로 추정 1RM을 계산한다. 반복 구간에 따라 1~6회는 Brzycki(W × 36 ÷ (37 − R)), 7~14회는 Epley(W × (1 + R ÷ 30)), 15회 이상은 O'Conner(W × (1 + R ÷ 40)) 공식을 쓴다. 직접 바벨 기록이 있으면 그 값을 최우선으로 쓰고, 없을 때 같은 기능 근육군을 쓰는 기록 종목들을 코사인 유사도 제곱(tier 가중 × sim²)으로 가중 평균한다. 비중이 적은 보조·고립 종목은 반영 강도가 크게 줄고 무관 종목은 제외된다. 주요 환산 비율은 덤벨(한쪽 입력 ×2 = 양손 합계) ÷ 0.85(Saeterbakken et al. 2011), 인클라인 ÷ 0.83(Rodríguez-Ridao et al. 2020), 클로즈그립 ÷ 0.90(Wagner et al. 1992), 스미스 벤치 ÷ 0.97·스미스 스쿼트 × 0.92(Cotterman et al. 2005), 프론트 스쿼트 ÷ 0.80(Gullett et al. 2009), 레그 프레스는 반복-강도 보정(×0.68, Nuzzo et al. 2024) 후 (LP−16.1)÷1.66(Wong et al. 2010), 트랩바 ÷ 1.08(Swinton et al. 2011), RDL ÷ 0.75, 스쿼트↔데드리프트 교차 추정은 1.15 비율을 쓴다(Ebben et al. 2008)."],
     ["루틴 주간 볼륨·반복주기", "루틴의 주 운동일(7 − 휴식일) ÷ 사이클 길이로 주당 사이클 수를 구해 총 세트와 큰 부위 8종(가슴·등·어깨·팔·하체·복근·전완·종아리)별 주간 유효세트·비중(%)·주간 반복 횟수·평균 간격(일)을 계산한다. 세트/볼륨 토글로 볼륨 기준(설정 무게 × 목표 횟수, 덤벨은 한쪽 입력 ×2, 맨몸·어시스트는 체중 반영) 비중으로도 전환해 볼 수 있다."],
     ["부위별 피로도", "완료 세트마다 자극 비율 × 강도계수(실패지점 1.25배, 그 외 1.0) × 횟수계수(10회 기준 0.7~1.3)를 유효세트로 환산해 세부 부위 44종에 나눠 쌓고, 잔여 유효세트 8개를 피로도 100%로 표시한다."],
     ["부위별 회복 속도", "잔여 피로는 exp(−경과일 ÷ τ)로 줄고, τ = (2.8 − 1.8 × 지근 비율) × 손상 민감도 보정이다. 지근이 많은 가자미근(81%)은 반감기 약 0.8일, 속근이 많은 삼두근 외측두(지근 33%)는 약 1.8일로, 부위 목록에서 지근 비율과 반감기를 확인할 수 있다. 근거는 Johnson et al. 1973의 근육별 지근 분포, Schiaffino & Reggiani 2011의 섬유형 생리학, Chen et al. 2011의 부위별 손상 비교를 결합한 추정 모델이다."],
     ["날짜별 주요 부위", "그날 기록한 세트의 자극 비율을 큰 부위(가슴·등·어깨·팔·하체·복근·전완·종아리)로 합산해 비중 높은 순 상위 3개를 표시한다."],
     ["연속 운동주", "월요일부터 일요일까지 한 주에 완료 세트가 1개라도 있으면 운동한 주로 센다. 이번 주 기록이 아직 없으면 지난주까지의 연속을 유지한다."],
-    ["참고 문서", "Johnson MA et al. (1973) Data on the distribution of fibre types in thirty-six human muscles. J Neurol Sci 18(1):111–129. DOI 10.1016/0022-510X(73)90023-3 · Schiaffino S, Reggiani C (2011) Fiber types in mammalian skeletal muscles. Physiol Rev 91(4):1447–1531 · Chen TC et al. (2011) Comparison in eccentric exercise-induced muscle damage among four limb muscles. Eur J Appl Physiol 111(2):211–223 · Jamurtas AZ et al. (2005) Comparison between leg and arm eccentric exercises of the same relative intensity on indices of muscle damage. Eur J Appl Physiol 95:179–185 · Ebben WP et al. (2011) 푸시업 지면반력 실측, J Strength Cond Res · de Leva P (1996) Adjustments to Zatsiorsky-Seluyanov's segment inertia parameters. J Biomech 29(9):1223–1230 · Schoenfeld BJ et al. (2021) IUSCA 근비대 포지션 스탠드 · LeSuer DA et al. (1997) The accuracy of prediction equations for estimating 1-RM performance in the bench press, squat, and deadlift. J Strength Cond Res 11(4):211–213 · Reynolds JM et al. (2006) Prediction of one repetition maximum strength from multiple repetition maximum testing. J Strength Cond Res 20(3):584–592 · Nuzzo JL et al. (2024) Number of repetitions to failure across relative loads. Sports Med 54:303–321 · Saeterbakken AH et al. (2011) A comparison of muscle activity and 1-RM strength of three chest-press exercises. J Sports Sci 29(5):533–538 · Rodríguez-Ridao D et al. (2020) Effect of five bench inclinations on the EMG activity. IJERPH 17(19):7339 · Cotterman ML et al. (2005) Comparison of muscle force production using the Smith machine and free weights for bench press and squat. J Strength Cond Res 19(1):169–173 · Gullett JC et al. (2009) A biomechanical comparison of back and front squats. J Strength Cond Res 23(1):284–292 · Swinton PA et al. (2011) A biomechanical analysis of straight and hexagonal barbell deadlifts. J Strength Cond Res 25(7):2000–2009 · Ebben WP et al. (2008) / Wong DP et al. (2010) 하체·3대 운동 1RM 상관·회귀 추정, J Strength Cond Res. 부위별 회복 반감기를 직접 측정한 표는 문헌에 없어, 지근 분포와 손상 비교를 결합한 추정 모델이다."],
+    ["참고 문서", "Johnson MA et al. (1973) Data on the distribution of fibre types in thirty-six human muscles. J Neurol Sci 18(1):111–129. DOI 10.1016/0022-510X(73)90023-3 · Schiaffino S, Reggiani C (2011) Fiber types in mammalian skeletal muscles. Physiol Rev 91(4):1447–1531 · Chen TC et al. (2011) Comparison in eccentric exercise-induced muscle damage among four limb muscles. Eur J Appl Physiol 111(2):211–223 · Jamurtas AZ et al. (2005) Comparison between leg and arm eccentric exercises of the same relative intensity on indices of muscle damage. Eur J Appl Physiol 95:179–185 · Ebben WP et al. (2011) 푸시업 지면반력 실측, J Strength Cond Res · de Leva P (1996) Adjustments to Zatsiorsky-Seluyanov's segment inertia parameters. J Biomech 29(9):1223–1230 · Schoenfeld BJ et al. (2021) IUSCA 근비대 포지션 스탠드 · Brzycki M (1993) Strength testing—Predicting a one-rep max from reps-to-fatigue, JOPERD · Epley B (1985) Poundage Chart · O'Conner B et al. (1989) Weight Training Today · LeSuer DA et al. (1997) The accuracy of prediction equations for estimating 1-RM performance in the bench press, squat, and deadlift. J Strength Cond Res 11(4):211–213 · Nuzzo JL et al. (2024) Number of repetitions to failure across relative loads. Sports Med 54:303–321 · Saeterbakken AH et al. (2011) A comparison of muscle activity and 1-RM strength of three chest-press exercises. J Sports Sci 29(5):533–538 · Rodríguez-Ridao D et al. (2020) Effect of five bench inclinations on the EMG activity. IJERPH 17(19):7339 · Cotterman ML et al. (2005) Comparison of muscle force production using the Smith machine and free weights for bench press and squat. J Strength Cond Res 19(1):169–173 · Gullett JC et al. (2009) A biomechanical comparison of back and front squats. J Strength Cond Res 23(1):284–292 · Swinton PA et al. (2011) A biomechanical analysis of straight and hexagonal barbell deadlifts. J Strength Cond Res 25(7):2000–2009 · Ebben WP et al. (2008) / Wong DP et al. (2010) 하체·3대 운동 1RM 상관·회귀 추정, J Strength Cond Res. 부위별 회복 반감기를 직접 측정한 표는 문헌에 없어, 지근 분포와 손상 비교를 결합한 추정 모델이다."],
     ["기록 규칙", "기록은 오늘 날짜만 저장되고, 횟수가 0이거나 비어 있는 세트는 기록하지 않는다. 타깃 비율 DB에 없는 종목은 피로도 계산에서 제외된다."],
   ];
   return `<div class="card stack workout-calc-summary">
@@ -2728,16 +2749,77 @@ const BODY_SHAPE_GROUPS = {
   "대둔근·중둔근": ["대둔근", "중둔근"],
   "반건양근·반막양근": ["반건양근", "반막양근"],
 };
-export function buildWorkoutShareSvg({ date, partSummary, volumeText, doneSets, exerciseCount, stimulated, theme = "light" }) {
+const SHARE_FONT = "-apple-system,BlinkMacSystemFont,'Pretendard','Apple SD Gothic Neo','Malgun Gothic',sans-serif";
+const approxSharePx = (str, fontSize) => {
+  let w = 0;
+  for (const ch of String(str || "")) {
+    if (ch === " ") w += 0.32;
+    else if (/[0-9A-Za-z.,·×\-:%()/]/.test(ch)) w += 0.56;
+    else w += 0.96;
+  }
+  return w * fontSize;
+};
+const wrapShareItems = (items, fontSize, maxWidth, sep = "  ·  ") => {
+  const lines = [];
+  let cur = "";
+  for (const item of items) {
+    const next = cur ? `${cur}${sep}${item}` : item;
+    if (cur && approxSharePx(next, fontSize) > maxWidth) {
+      lines.push(cur);
+      cur = item;
+    } else {
+      cur = next;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+};
+
+export function buildWorkoutShareExercises(exs, bodyWeightKg) {
+  const bw = Number(bodyWeightKg);
+  const hasBw = Number.isFinite(bw) && bw > 0;
+  const allRows = (exs || []).flatMap(({ sets }) => sets || []);
+  const hasAnyDone = allRows.some((l) => l.done);
+  const out = [];
+  for (const { name, sets } of exs || []) {
+    const sorted = [...(sets || [])].sort((a, b) => a.set_no - b.set_no);
+    const chosen = hasAnyDone ? sorted.filter((l) => l.done) : sorted;
+    if (!chosen.length) continue;
+    const doneSets = sorted.filter((l) => l.done);
+    const exVol = doneSets.reduce((sum, l) => sum + workoutSetVolume(l, bodyWeightKg), 0);
+    const isBwEx = bodyweightLoadFactor(name) != null;
+    const volumeText = exVol > 0
+      ? `총볼륨 ${Math.round(exVol).toLocaleString("ko-KR")}kg`
+      : (isBwEx && !hasBw ? "총볼륨 -" : "");
+    const e1rm = estimateExerciseE1RM(doneSets, name);
+    const setLabels = chosen.map((l) => {
+      const reps = l.reps != null ? `${l.reps}회` : "-";
+      return `${l.set_no}세트 ${workoutSetLoadLabel(l)} × ${reps}`;
+    });
+    out.push({ name, setLabels, volume: Math.round(exVol), volumeText, e1rm });
+  }
+  return out;
+}
+
+export function buildWorkoutShareSvg({
+  date, partSummary, volumeNumber, volumeUnit = "kg", volumeText,
+  doneSets = 0, streakWeeks = 0, exercises = [], stimulated, theme = "light",
+}) {
+  const W = 1080;
+  const PAD = 76;
+  const CONTENT_W = W - PAD * 2;
   const isDark = theme === "dark";
   const fg = isDark ? "#111111" : "#ffffff";
-  const sub = isDark ? "rgba(17,17,17,0.72)" : "rgba(255,255,255,0.78)";
-  const baseFill = isDark ? "rgba(17,17,17,0.16)" : "rgba(255,255,255,0.22)";
-  const idleFill = isDark ? "rgba(17,17,17,0.12)" : "rgba(255,255,255,0.16)";
+  const sub = isDark ? "rgba(17,17,17,0.62)" : "rgba(255,255,255,0.68)";
+  const sub2 = isDark ? "rgba(17,17,17,0.82)" : "rgba(255,255,255,0.84)";
+  const line = isDark ? "rgba(17,17,17,0.22)" : "rgba(255,255,255,0.22)";
+  const bodyBase = isDark ? "rgba(17,17,17,0.82)" : "rgba(14,14,18,0.88)";
+  const bodyIdle = isDark ? "rgba(145,145,152,0.68)" : "rgba(128,128,136,0.82)";
   const accent = "#fc4c02";
   const shadow = isDark
-    ? "drop-shadow(0 2px 6px rgba(255,255,255,0.35))"
+    ? "drop-shadow(0 2px 6px rgba(255,255,255,0.32))"
     : "drop-shadow(0 3px 10px rgba(0,0,0,0.45))";
+
   const intensityOf = (part) => {
     if (stimulated?.has?.(part)) return stimulated.get(part);
     const subs = BODY_SHAPE_GROUPS[part] || [];
@@ -2745,43 +2827,107 @@ export function buildWorkoutShareSvg({ date, partSummary, volumeText, doneSets, 
     for (const s of subs) best = Math.max(best, stimulated?.get?.(s) || 0);
     return best;
   };
-  const renderBody = (shapes, offsetX) => {
-    // 원본 앞면(x:150..770, y:0..1024) / 뒷면(x:785..1405, y:0..1024) → 높이 330px로 축소 배치
-    const scale = 330 / 1024;
+  const renderBody = (shapes, offsetX, offsetY, heightPx) => {
+    const scale = heightPx / 1024;
     const srcX = shapes === BODY_FRONT ? 150 : 785;
     const paths = shapes.map(({ part, d }) => {
-      if (part === "base") return `<path d="${d}" fill="${baseFill}"/>`;
+      if (part === "base") return `<path d="${d}" fill="${bodyBase}"/>`;
       const hit = intensityOf(part);
       if (hit > 0) {
-        const op = (0.45 + 0.55 * hit).toFixed(2);
+        const op = (0.55 + 0.45 * hit).toFixed(2);
         return `<path d="${d}" fill="${accent}" fill-opacity="${op}"/>`;
       }
-      return `<path d="${d}" fill="${idleFill}"/>`;
+      return `<path d="${d}" fill="${bodyIdle}"/>`;
     }).join("");
-    return `<g transform="translate(${offsetX}, 785) scale(${scale.toFixed(5)}) translate(${-srcX}, 0)">${paths}</g>`;
+    return `<g transform="translate(${offsetX}, ${offsetY}) scale(${scale.toFixed(5)}) translate(${-srcX}, 0)">${paths}</g>`;
   };
-  const dateLabel = esc(fmtDate(date));
+
+  const dateStr = fmtDate(date);
+  const dateLabel = esc(dateStr);
+  const dateRuleX1 = Math.min(W - PAD - 80, Math.round(PAD + approxSharePx(dateStr, 40) + 32));
   const partLabel = esc(partSummary || "부위 정보 없음");
-  const volLabel = esc(volumeText);
-  const setLabel = esc(`${doneSets}세트`);
-  const exLabel = esc(`${exerciseCount}종목`);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350" viewBox="0 0 1080 1350">
-  <g style="filter:${shadow};font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Apple SD Gothic Neo','Malgun Gothic',sans-serif" text-anchor="middle">
-    <text x="540" y="138" fill="${sub}" font-size="38" font-weight="700" letter-spacing="-0.5">${dateLabel}</text>
-    <text x="540" y="198" fill="${fg}" font-size="40" font-weight="800" letter-spacing="-0.5">${partLabel}</text>
-    <text x="540" y="316" fill="${sub}" font-size="34" font-weight="700">총 볼륨</text>
-    <text x="540" y="424" fill="${fg}" font-size="112" font-weight="900" letter-spacing="-2">${volLabel}</text>
-    <text x="540" y="518" fill="${sub}" font-size="34" font-weight="700">완료 세트</text>
-    <text x="540" y="610" fill="${fg}" font-size="86" font-weight="900" letter-spacing="-1.5">${setLabel}</text>
-    <text x="540" y="688" fill="${sub}" font-size="34" font-weight="700">종목</text>
-    <text x="540" y="758" fill="${fg}" font-size="68" font-weight="800" letter-spacing="-1">${exLabel}</text>
-    ${renderBody(BODY_FRONT, 326)}
-    ${renderBody(BODY_BACK, 554)}
-    <text x="540" y="1215" fill="${fg}" font-size="40" font-weight="900" letter-spacing="6">KDJ LIGHTHOUSE</text>
+
+  // 총 볼륨 숫자/단위 분리 (volumeNumber 우선, 없으면 volumeText 파싱)
+  let volNum = volumeNumber != null ? String(volumeNumber) : "";
+  let volUnit = volumeUnit ?? "";
+  if (!volNum && volumeText) {
+    const m = String(volumeText).trim().match(/^(.+?)\s*(kg)$/i);
+    if (m) { volNum = m[1]; volUnit = m[2]; }
+    else { volNum = String(volumeText); volUnit = ""; }
+  }
+  if (!volNum) { volNum = "-"; volUnit = ""; }
+
+  const streakNum = Number(streakWeeks) || 0;
+  const streakSvg = streakNum > 0
+    ? `${esc(String(streakNum))}<tspan dx="10" fill="${sub2}" font-size="46" font-weight="700" letter-spacing="0">주째</tspan>`
+    : `-`;
+
+  // 전/후면 신체도 (높이 410px, 중앙 대칭 배치)
+  const bodyY = 696;
+  const bodyH = 410;
+  const bodyPartsSvg = `${renderBody(BODY_FRONT, 234, bodyY, bodyH)}
+    ${renderBody(BODY_BACK, 598, bodyY, bodyH)}`;
+
+  // 종목별 세트 상세 + 총볼륨 + e1RM (실패지점 및 '종목' 단어 제외)
+  let cursorY = bodyY + bodyH + 54;
+  const exBlocks = [];
+  const exList = Array.isArray(exercises) ? exercises : [];
+  if (exList.length) {
+    exBlocks.push(`<line x1="${PAD}" y1="${cursorY}" x2="${W - PAD}" y2="${cursorY}" stroke="${line}" stroke-width="2"/>`);
+    cursorY += 56;
+    for (const item of exList) {
+      const nameStr = String(item?.name || "").trim();
+      if (!nameStr) continue;
+      const metaParts = [];
+      if (item.volumeText) metaParts.push(item.volumeText);
+      if (item.e1rm != null && Number(item.e1rm) > 0) {
+        metaParts.push(`e1RM ${Math.round(Number(item.e1rm)).toLocaleString("ko-KR")}kg`);
+      }
+      const metaStr = metaParts.join(" · ");
+      const sameRowMeta = metaStr
+        && (approxSharePx(nameStr, 34) + approxSharePx(metaStr, 24) + 32 <= CONTENT_W);
+
+      exBlocks.push(`<text x="${PAD}" y="${cursorY}" fill="${fg}" font-size="34" font-weight="800" letter-spacing="-0.6">${esc(nameStr)}</text>`);
+      if (sameRowMeta) {
+        exBlocks.push(`<text x="${W - PAD}" y="${cursorY - 2}" fill="${sub}" font-size="24" font-weight="700" text-anchor="end" letter-spacing="-0.3">${esc(metaStr)}</text>`);
+      } else if (metaStr) {
+        cursorY += 34;
+        exBlocks.push(`<text x="${PAD}" y="${cursorY}" fill="${sub}" font-size="24" font-weight="700" letter-spacing="-0.3">${esc(metaStr)}</text>`);
+      }
+
+      cursorY += 40;
+      const setLines = wrapShareItems(item.setLabels || [], 25, CONTENT_W, "  ·  ");
+      for (const sLine of setLines) {
+        exBlocks.push(`<text x="${PAD}" y="${cursorY}" fill="${sub2}" font-size="25" font-weight="600" letter-spacing="-0.3">${esc(sLine)}</text>`);
+        cursorY += 38;
+      }
+      cursorY += 22;
+    }
+  }
+
+  const H = Math.max(1350, Math.ceil(cursorY + 56));
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <g style="filter:${shadow};font-family:${SHARE_FONT}" text-anchor="start">
+    <text x="${PAD}" y="112" fill="${sub2}" font-size="40" font-weight="700" letter-spacing="-0.5">${dateLabel}</text>
+    <line x1="${dateRuleX1}" y1="98" x2="${W - PAD}" y2="98" stroke="${line}" stroke-width="2"/>
+    <text x="${PAD}" y="176" fill="${sub2}" font-size="38" font-weight="600" letter-spacing="-0.5">${partLabel}</text>
+    <text x="${PAD}" y="286" fill="${sub}" font-size="34" font-weight="700">총 볼륨</text>
+    <text x="${PAD}" y="428" fill="${fg}" font-size="136" font-weight="900" letter-spacing="-3">${esc(volNum)}${volUnit ? `<tspan dx="18" fill="${sub}" font-size="68" font-weight="700" letter-spacing="0">${esc(volUnit)}</tspan>` : ""}</text>
+    <text x="${PAD}" y="538" fill="${sub}" font-size="34" font-weight="700">완료 세트</text>
+    <text x="${PAD}" y="632" fill="${fg}" font-size="80" font-weight="900" letter-spacing="-1.5">${esc(String(doneSets))}<tspan dx="10" fill="${sub2}" font-size="46" font-weight="700" letter-spacing="0">세트</tspan></text>
+    <line x1="496" y1="504" x2="496" y2="650" stroke="${line}" stroke-width="2"/>
+    <text x="556" y="538" fill="${sub}" font-size="34" font-weight="700">연속 운동주</text>
+    <text x="556" y="632" fill="${fg}" font-size="80" font-weight="900" letter-spacing="-1.5">${streakSvg}</text>
+    ${bodyPartsSvg}
+    ${exBlocks.join("\n    ")}
   </g>
 </svg>`;
 }
 async function renderShareSvgToPngBlob(svgStr) {
+  const mW = svgStr.match(/\bwidth="(\d+)"/);
+  const mH = svgStr.match(/\bheight="(\d+)"/);
+  const width = Number(mW?.[1]) || 1080;
+  const height = Number(mH?.[1]) || 1350;
   const svgBlob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(svgBlob);
   try {
@@ -2792,8 +2938,8 @@ async function renderShareSvgToPngBlob(svgStr) {
       i.src = url;
     });
     const canvas = document.createElement("canvas");
-    canvas.width = 1080;
-    canvas.height = 1350;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
@@ -2813,17 +2959,21 @@ function openWorkoutShareModal(date) {
   const hasBw = Number.isFinite(bw) && bw > 0;
   const dayVol = doneRows.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
   const dayMissingBw = !hasBw && doneRows.some((l) => bodyweightLoadFactor(l.exercise) != null);
-  const volumeText = dayVol > 0 || !dayMissingBw
-    ? `${Math.round(dayVol).toLocaleString("ko-KR")} kg`
-    : "-";
+  const hasVol = dayVol > 0 || !dayMissingBw;
+  const volumeNumber = hasVol ? Math.round(dayVol).toLocaleString("ko-KR") : "-";
+  const volumeUnit = hasVol ? "kg" : "";
   const partSummary = workoutHistoryPartSummary(dayRows, plan, targetMuscles);
   const stimulated = workoutDayStimulatedParts(dayRows, plan, targetMuscles);
+  const streakWeeks = workoutStreakWeeks(historyLogs || [], date, plan?.bodyWeightKg).current;
+  const exercises = buildWorkoutShareExercises(exs, plan?.bodyWeightKg);
   const basePayload = {
     date,
     partSummary,
-    volumeText,
+    volumeNumber,
+    volumeUnit,
     doneSets: doneRows.length,
-    exerciseCount: exs.length,
+    streakWeeks,
+    exercises,
     stimulated,
   };
   let shareTheme = "light"; // light = 흰색 글자(어두운 사진 위), dark = 검정 글자(밝은 사진 위)
@@ -2833,7 +2983,7 @@ function openWorkoutShareModal(date) {
   };
   openInfoModal({
     title: `${fmtDate(date)} 기록 공유`,
-    sub: "투명 배경 PNG(1080×1350) · 복사해서 사진이나 스토리에 바로 붙여넣기할 수 있습니다.",
+    sub: "투명 배경 PNG · 복사해서 사진이나 스토리에 바로 붙여넣기할 수 있습니다.",
     bodyHtml: `
       <div class="workout-share-modal">
         <div class="workout-share-top">

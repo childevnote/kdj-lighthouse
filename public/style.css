@@ -2979,7 +2979,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-share-modal { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .workout-share-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
 .workout-share-badge { display: inline-flex; align-items: center; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: var(--muted-foreground); }
-.workout-share-stage { display: flex; align-items: center; justify-content: center; padding: var(--sp-3); border-radius: var(--radius); border: 1px solid var(--border); overflow: hidden; }
+.workout-share-stage { display: flex; align-items: flex-start; justify-content: center; padding: var(--sp-3); border-radius: var(--radius); border: 1px solid var(--border); max-height: 480px; overflow-y: auto; }
 .workout-share-stage.theme-light {
   background-color: #2f2f2f;
   background-image:
@@ -3000,7 +3000,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   background-size: 24px 24px;
   background-position: 0 0, 0 12px, 12px -12px, -12px 0;
 }
-.workout-share-preview { display: block; width: 100%; max-width: 340px; max-height: 430px; object-fit: contain; }
+.workout-share-preview { display: block; width: 100%; max-width: 360px; height: auto; }
 .workout-share-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .workout-share-actions .btn { width: 100%; min-height: 42px; justify-content: center; }
 .workout-share-status { margin: 0; text-align: center; }

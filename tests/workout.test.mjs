@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS, normalizeShiftHistory, effectiveOffsetAt, workoutPlanWithShiftFrom, routineDraftWithAddedDay, routineDraftWithDeletedDay, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, dumbbellMultiplier, estimateSet1RM, isMeaningful1RMExercise, estimateExerciseE1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryTopParts, workoutHistoryPartSummary, workoutDayStimulatedParts, buildWorkoutShareExercises, buildWorkoutShareSvg, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
 import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -930,16 +930,43 @@ check("요약 카드 글자·바 배치 통일",
     && workoutTabSrc.includes('dumbbell ? "한쪽 무게" : "kg"')
     && workoutTabSrc.includes("formatRoutineWeightSummary(ex.weights, assisted, dumbbell)"));
 
-  check("1RM 추정식(LeSuer 앙상블 · Nuzzo 레그프레스 보정)",
+  check("1RM 구간별 추정식(Brzycki 1~6 · Epley 7~14 · O'Conner 15+ · Nuzzo 보정)",
     estimateSet1RM(100, 1) === 100
-    && Math.round(estimateSet1RM(100, 5)) === 116
-    && Math.round(estimateSet1RM(100, 8)) === 126
+    && Math.round(estimateSet1RM(100, 5)) === 113
+    && Math.round(estimateSet1RM(100, 6)) === 116
+    && Math.round(estimateSet1RM(100, 7)) === 123
     && Math.round(estimateSet1RM(100, 10)) === 133
-    && Math.round(estimateSet1RM(100, 12)) === 138
+    && Math.round(estimateSet1RM(100, 14)) === 147
+    && Math.round(estimateSet1RM(100, 15)) === 138
+    && Math.round(estimateSet1RM(100, 20)) === 150
     && estimateSet1RM(200, 10, { repScale: 0.68 }) < estimateSet1RM(200, 10)
     && estimateSet1RM(0, 10) === 0);
 
-  // 직접 바벨 3대 기록
+  check("종목별 e1RM 판별·계산(무의미 종목 제외·덤벨 양손 합계×2)",
+    isMeaningful1RMExercise("바벨 벤치프레스")
+    && isMeaningful1RMExercise("덤벨 벤치프레스")
+    && isMeaningful1RMExercise("랫 풀다운")
+    && !isMeaningful1RMExercise("푸시업")
+    && !isMeaningful1RMExercise("풀업")
+    && !isMeaningful1RMExercise("어시스트 딥스")
+    && !isMeaningful1RMExercise("플랭크")
+    && !isMeaningful1RMExercise("레그 레이즈")
+    && !isMeaningful1RMExercise("AB 슬라이드 (롤아웃)")
+    && !isMeaningful1RMExercise("천국의 계단")
+    && !isMeaningful1RMExercise("트레드밀")
+    && estimateExerciseE1RM([
+      { set_no: 1, weight: 80, reps: 10, done: 1 }, // Epley: 106.67 -> 107
+      { set_no: 2, weight: 90, reps: 5, done: 1 },  // Brzycki: 101.25 -> 101
+      { set_no: 3, weight: 120, reps: 5, done: 0 }, // 미완료 제외
+    ], "바벨 벤치프레스") === 107
+    && estimateExerciseE1RM([
+      { set_no: 1, weight: 30, reps: 10, done: 1 }, // 덤벨 한쪽 30 -> 양손 60 × (1+10/30) = 80
+    ], "덤벨 벤치프레스") === 80
+    && estimateExerciseE1RM([{ set_no: 1, weight: null, reps: 20, done: 1 }], "푸시업") === null
+    && estimateExerciseE1RM([{ set_no: 1, weight: 20, reps: 10, done: 1 }], "어시스트 풀업") === null
+    && estimateExerciseE1RM([{ set_no: 1, weight: 10, reps: 15, done: 1 }], "플랭크") === null);
+
+  // 직접 바벨 3대 기록 (5회 → Brzycki: 100→113, 80→90, 120→135)
   const directLogs = [
     { date: "2026-12-20", exercise: "바벨 스쿼트", weight: 100, reps: 5, done: 1 },
     { date: "2026-12-20", exercise: "바벨 벤치프레스", weight: 80, reps: 5, done: 1 },
@@ -950,10 +977,10 @@ check("요약 카드 글자·바 배치 통일",
   ];
   const bDirect = estimateBig3(directLogs, { bodyWeightKg: 75 }, null, "2026-12-22");
   check("3대 운동 직접 바벨 추정", bDirect.knownCount === 3
-    && bDirect.squat.direct && bDirect.squat.kg === 116
-    && bDirect.bench.direct && bDirect.bench.kg === 93
-    && bDirect.deadlift.direct && bDirect.deadlift.kg === 139
-    && bDirect.total === 116 + 93 + 139);
+    && bDirect.squat.direct && bDirect.squat.kg === 113
+    && bDirect.bench.direct && bDirect.bench.kg === 90
+    && bDirect.deadlift.direct && bDirect.deadlift.kg === 135
+    && bDirect.total === 113 + 90 + 135);
 
   // 덤벨 한쪽 입력(30kg) ×2 = 양손 합계(60kg) ÷ 0.85 정확 검증 (1회 기준 오차 없음)
   const dbLogs = [
@@ -1399,31 +1426,68 @@ check("요약 카드 글자·바 배치 통일",
   check("서버 shiftHistory 잘못된 날짜 400", rs.status === 400);
 }
 
-// 3번: 기록 탭 주요 부위 필터 + 스트라바 스타일 투명 PNG 공유 SVG
+// 3번: 기록 탭 주요 부위 필터 + 투명 PNG 공유 SVG(연속 운동주·세트별 상세·총볼륨·e1RM)
 {
   const pushDay = [
-    { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", reps: 8, done: 1 },
-    { exercise: "덤벨 레터럴 레이즈", exercise_id: "routine:덤벨 레터럴 레이즈", reps: 12, done: 1 },
+    { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", set_no: 1, weight: 80, reps: 10, done: 1, to_failure: 1 },
+    { exercise: "바벨 벤치프레스", exercise_id: "routine:바벨 벤치프레스", set_no: 2, weight: 85, reps: 5, done: 1, to_failure: 0 },
+    { exercise: "덤벨 레터럴 레이즈", exercise_id: "routine:덤벨 레터럴 레이즈", set_no: 1, weight: 10, reps: 15, done: 1, to_failure: 0 },
+    { exercise: "푸시업", exercise_id: "db:35", set_no: 1, weight: null, reps: 20, done: 1, to_failure: 1 },
   ];
   const topParts = workoutHistoryTopParts(pushDay, null, {});
   const stim = workoutDayStimulatedParts(pushDay, null, {});
+  const shareExs = buildWorkoutShareExercises([
+    { name: "바벨 벤치프레스", sets: pushDay.slice(0, 2) },
+    { name: "덤벨 레터럴 레이즈", sets: [pushDay[2]] },
+    { name: "푸시업", sets: [pushDay[3]] },
+  ], 75);
   const lightSvg = buildWorkoutShareSvg({
     date: "2026-12-25", partSummary: "가슴 47% · 어깨 35%",
-    volumeText: "4,800 kg", doneSets: 12, exerciseCount: 4, stimulated: stim, theme: "light",
+    volumeNumber: "4,800", volumeUnit: "kg", doneSets: 4, streakWeeks: 6,
+    exercises: shareExs, stimulated: stim, theme: "light",
   });
   const darkSvg = buildWorkoutShareSvg({
     date: "2026-12-25", partSummary: "가슴 47% · 어깨 35%",
-    volumeText: "4,800 kg", doneSets: 12, exerciseCount: 4, stimulated: stim, theme: "dark",
+    volumeNumber: "4,800", volumeUnit: "kg", doneSets: 4, streakWeeks: 6,
+    exercises: shareExs, stimulated: stim, theme: "dark",
   });
-  check("기록 주요 부위 추출·미니 신체도 자극 강도·투명 공유 SVG(흰/검)",
+  const manyExs = Array.from({ length: 7 }, (_, i) => ({
+    name: `종목 테스트 ${i + 1}`,
+    setLabels: ["1세트 60kg × 10회", "2세트 60kg × 10회", "3세트 60kg × 10회", "4세트 60kg × 10회"],
+    volumeText: "총볼륨 2,400kg",
+    e1rm: 80,
+  }));
+  const tallSvg = buildWorkoutShareSvg({
+    date: "2026-12-25", partSummary: "가슴 47% · 어깨 35%",
+    volumeNumber: "16,800", volumeUnit: "kg", doneSets: 28, streakWeeks: 6,
+    exercises: manyExs, stimulated: stim, theme: "light",
+  });
+  const tallH = Number(tallSvg.match(/\bheight="(\d+)"/)?.[1] || 0);
+  check("기록 주요 부위 추출·공유 종목 변환(세트별·총볼륨·e1RM·실패 제외)",
     topParts.map((p) => p.id).includes("chest")
     && topParts.map((p) => p.id).includes("shoulders")
     && !topParts.map((p) => p.id).includes("legs")
     && stim.get("측면 삼각근") > 0 && stim.get("대흉근 중부") > 0
-    && lightSvg.startsWith("<svg") && !lightSvg.includes("<rect")
+    && shareExs.length === 3
+    && shareExs[0].volumeText === "총볼륨 1,225kg"
+    && shareExs[0].e1rm === 107 // 80×10 Epley 106.67 > 85×5 Brzycki 95.63
+    && shareExs[0].setLabels.join("|") === "1세트 80kg × 10회|2세트 85kg × 5회"
+    && shareExs[1].e1rm === 28 // 덤벨 한쪽 10 -> 양손 20×15 O'Conner = 27.5 -> 28
+    && shareExs[2].e1rm === null // 맨몸 푸시업 e1RM 제외
+    && shareExs[2].volumeText === "총볼륨 960kg");
+  check("투명 공유 SVG(워터마크·종목·실패 제거, 연속 운동주·세트 상세·동적 높이)",
+    lightSvg.startsWith("<svg") && !lightSvg.includes("<rect")
+    && !lightSvg.includes("KDJ LIGHTHOUSE")
+    && !lightSvg.includes("종목")
+    && !lightSvg.includes("실패")
     && lightSvg.includes('fill="#ffffff"') && lightSvg.includes('fill="#fc4c02"')
-    && lightSvg.includes("4,800 kg") && lightSvg.includes("12세트") && lightSvg.includes("4종목")
-    && darkSvg.includes('fill="#111111"'));
+    && lightSvg.includes("4,800") && lightSvg.includes("연속 운동주") && lightSvg.includes("주째")
+    && lightSvg.includes("바벨 벤치프레스")
+    && lightSvg.includes("1세트 80kg × 10회")
+    && lightSvg.includes("총볼륨 1,225kg · e1RM 107kg")
+    && lightSvg.includes("총볼륨 960kg") && !lightSvg.includes("총볼륨 960kg · e1RM")
+    && darkSvg.includes('fill="#111111"')
+    && tallH > 1350);
   check("기록 탭 주요부위 필터·공유 버튼·투명 모달 UI",
     workoutTabSrc.includes('name: "workout-history-group"')
     && workoutTabSrc.includes("data-workout-history-share")
