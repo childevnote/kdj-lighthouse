@@ -5,9 +5,9 @@ import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMes
 import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState, skeletonHtml, filterChips } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
 import { syncIndicatorNow } from "../motion.js";
-import { barChart, bindTips, sparkline, openInfoModal } from "../ui.js";
+import { barChart, bindTips, sparkline } from "../ui.js";
 import {
-  WORKOUT_RULES, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
+  WORKOUT_RULES, BODY_SHAPE_GROUPS, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
   FATIGUE_TYPE_I, fatigueRecoveryOf, bodyweightLoadFactor, isAssistedExercise,
   isBodyweightExercise, isDumbbellExercise, isSingleDumbbellExercise, isDualDumbbellExercise,
   dumbbellMultiplier, workoutSetLoad,
@@ -15,14 +15,17 @@ import {
   workoutSetLoadFactor, workoutSetStimulus, estimateSet1RM, isMeaningful1RMExercise,
   estimateExerciseE1RM, workoutCalcSummaryRows,
 } from "../workout-rules.js";
+import {
+  buildWorkoutShareExercises, buildWorkoutShareSvg, showWorkoutShareModal,
+} from "../workout-share.js";
 export {
-  WORKOUT_RULES, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
+  WORKOUT_RULES, BODY_SHAPE_GROUPS, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
   FATIGUE_TYPE_I, fatigueRecoveryOf, bodyweightLoadFactor, isAssistedExercise,
   isBodyweightExercise, isDumbbellExercise, isSingleDumbbellExercise, isDualDumbbellExercise,
   dumbbellMultiplier, workoutSetLoad,
   workoutSetVolume, workoutSetLoadLabel, workoutSetEffectiveIntensity, workoutSetRepFactor,
   workoutSetLoadFactor, workoutSetStimulus, estimateSet1RM, isMeaningful1RMExercise,
-  estimateExerciseE1RM, workoutCalcSummaryRows,
+  estimateExerciseE1RM, workoutCalcSummaryRows, buildWorkoutShareExercises, buildWorkoutShareSvg,
 };
 
 // 부위 자극 비율: 세부 근육 기준, 합계 100% 분석값 (주동근·협응근 비중)
@@ -677,15 +680,29 @@ export const WORKOUT_MUSCLE_GROUPS = [
     "비복근 내측두", "비복근 외측두", "가자미근"] },
 ];
 export const WORKOUT_GROUP_MIN_SHARE = 15;
-export function exerciseGroupShare(muscles, groupId) {
-  const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.id === groupId);
-  if (!group || group.id === "all") return 100;
-  const parts = new Set(group.parts);
-  return expandMuscleParts(muscles)
-    .reduce((sum, [part, pct]) => sum + (parts.has(part) ? pct : 0), 0);
+const GROUP_BY_ID = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id, g]));
+const GROUP_PARTS_SET = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id, new Set(g.parts)]));
+const PART_TO_GROUP = new Map();
+for (const g of WORKOUT_MUSCLE_GROUPS) {
+  for (const part of g.parts) PART_TO_GROUP.set(part, g);
 }
-export const muscleGroupOfPart = (part) =>
-  WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part))?.id || null;
+const ROUTINE_DEFAULT_MUSCLES = new Map();
+for (const d of WORKOUT_DAYS) {
+  for (const e of d.exercises) {
+    if (!ROUTINE_DEFAULT_MUSCLES.has(e.name)) ROUTINE_DEFAULT_MUSCLES.set(e.name, e.muscles);
+  }
+}
+export function exerciseGroupShare(muscles, groupId) {
+  if (groupId === "all") return 100;
+  const parts = GROUP_PARTS_SET.get(groupId);
+  if (!parts) return 100;
+  let total = 0;
+  for (const [part, pct] of expandMuscleParts(muscles)) {
+    if (parts.has(part)) total += pct;
+  }
+  return total;
+}
+export const muscleGroupOfPart = (part) => PART_TO_GROUP.get(part)?.id || null;
 // 기록 탭 날짜별 주요 부위(상위 3개, 5% 이상): 완료 세트의 자극 총량 기준(필터·요약·공유 카드 공통 정본).
 // 완료 세트가 하나도 없는 날짜는 기록된 세트로 폴백한다.
 export function workoutHistoryTopParts(logRows, planArg, targets) {
@@ -698,7 +715,7 @@ export function workoutHistoryTopParts(logRows, planArg, targets) {
     const stim = workoutSetStimulus(l, planArg?.bodyWeightKg);
     for (const [part, pct] of expandMuscleParts(
       exerciseMuscles(l.exercise, planArg, targets, l.exercise_id))) {
-      const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.parts.includes(part));
+      const group = PART_TO_GROUP.get(part);
       if (!group) continue;
       const val = (pct / 100) * stim;
       totals.set(group.id, (totals.get(group.id) || 0) + val);
@@ -709,17 +726,19 @@ export function workoutHistoryTopParts(logRows, planArg, targets) {
   const ranked = [...totals.entries()]
     .map(([id, value]) => ({
       id,
-      label: WORKOUT_MUSCLE_GROUPS.find((g) => g.id === id)?.label || id,
+      label: GROUP_BY_ID.get(id)?.label || id,
       share: value / mapped * 100,
     }))
     .sort((a, b) => b.share - a.share);
   const { minSharePct, maxCount } = WORKOUT_RULES.historyTopParts;
   return ranked.filter((r, i) => i === 0 || r.share >= minSharePct).slice(0, maxCount);
 }
-export function workoutHistoryPartSummary(logRows, planArg, targets) {
-  const shown = workoutHistoryTopParts(logRows, planArg, targets);
-  if (!shown.length) return "부위 정보 없음";
+export function formatHistoryTopParts(shown) {
+  if (!shown?.length) return "부위 정보 없음";
   return shown.map((r) => `${r.label} ${Math.round(r.share)}%`).join(" · ");
+}
+export function workoutHistoryPartSummary(logRows, planArg, targets) {
+  return formatHistoryTopParts(workoutHistoryTopParts(logRows, planArg, targets));
 }
 // 공유 카드 미니 신체도용: 그날 자극받은 세부 근육별 상대 자극 총량(0~1)을 계산한다.
 export function workoutDayStimulatedParts(logRows, planArg, targets) {
@@ -768,10 +787,7 @@ export function exerciseMuscles(name, planArg, targets, exerciseId) {
     return found?.muscles || [];
   }
   if (!exerciseId || exerciseId.startsWith("routine:")) {
-    for (const r of WORKOUT_DAYS) {
-      const found = r.exercises.find((e) => e.name === name);
-      if (found) return found.muscles;
-    }
+    return ROUTINE_DEFAULT_MUSCLES.get(name) || [];
   }
   return [];
 }
@@ -779,11 +795,11 @@ export function exerciseMuscles(name, planArg, targets, exerciseId) {
 export const isWorkoutSetRecorded = (l) => Number(l?.reps) > 0;
 export function muscleFatigue(logRows, planArg, asOfDate, targets) {
   const { windowDays, fullEffectiveSets } = WORKOUT_RULES.fatigue;
+  const asOfMs = Date.parse(asOfDate + "T00:00:00Z");
   const acc = new Map(FATIGUE_PARTS.map((part) => [part, { part, residual: 0, lastDate: null }]));
   for (const l of logRows || []) {
     if (!l.done || !isWorkoutSetRecorded(l) || l.date > asOfDate) continue;
-    const ageDays = Math.max(0, Math.round(
-      (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(l.date + "T00:00:00Z")) / 86400000));
+    const ageDays = Math.max(0, Math.round((asOfMs - Date.parse(l.date + "T00:00:00Z")) / 86400000));
     if (ageDays > windowDays) continue;
     const intensity = workoutSetEffectiveIntensity(l);
     const repFactor = workoutSetRepFactor(l);
@@ -800,7 +816,7 @@ export function muscleFatigue(logRows, planArg, asOfDate, targets) {
     ...fatigueRecoveryOf(row.part),
     fatigue: Math.min(100, Math.round(row.residual / fullEffectiveSets * 100)),
     daysAgo: row.lastDate ? Math.max(0, Math.round(
-      (Date.parse(asOfDate + "T00:00:00Z") - Date.parse(row.lastDate + "T00:00:00Z")) / 86400000)) : null,
+      (asOfMs - Date.parse(row.lastDate + "T00:00:00Z")) / 86400000)) : null,
   }));
 }
 
@@ -1399,11 +1415,25 @@ export function workoutVolumeSeries(logRows, mode = "month", asOfDate = todayIso
 // 이번 주에 아직 기록이 없으면 지난주까지의 연속을 유지해 표시하고(주가 끝나기
 // 전에는 끊긴 게 아니다), 이번 주 운동 시 몇 주차가 되는지 함께 알려준다.
 export function workoutStreakWeeks(logRows, asOfDate = todayIso(), bodyWeightKg = null) {
-  const done = (logRows || []).filter((l) => l.done && isWorkoutSetRecorded(l) && l.date <= asOfDate);
-  const weekKeys = [...new Set(done.map((l) => mondayKeyOf(l.date)))].sort();
-  const weekSet = new Set(weekKeys);
   const thisMonday = mondayKeyOf(asOfDate);
   const prevMonday = addDaysIso(thisMonday, -7);
+  const weekSet = new Set();
+  const thisWeekDates = new Set();
+  let thisWeekSets = 0;
+  let thisWeekVolume = 0;
+  let lastDate = null;
+  for (const l of logRows || []) {
+    if (!l.done || !isWorkoutSetRecorded(l) || !l.date || l.date > asOfDate) continue;
+    const wk = mondayKeyOf(l.date);
+    weekSet.add(wk);
+    if (!lastDate || l.date > lastDate) lastDate = l.date;
+    if (wk === thisMonday) {
+      thisWeekDates.add(l.date);
+      thisWeekSets += 1;
+      thisWeekVolume += workoutSetVolume(l, bodyWeightKg);
+    }
+  }
+  const weekKeys = [...weekSet].sort();
   const thisWeekDone = weekSet.has(thisMonday);
   let current = 0;
   for (let m = thisWeekDone ? thisMonday : prevMonday; weekSet.has(m); m = addDaysIso(m, -7)) current += 1;
@@ -1412,18 +1442,15 @@ export function workoutStreakWeeks(logRows, asOfDate = todayIso(), bodyWeightKg 
     run = prev && addDaysIso(prev, 7) === m ? run + 1 : 1;
     longest = Math.max(longest, run); prev = m;
   }
-  const thisWeekRows = done.filter((l) => mondayKeyOf(l.date) === thisMonday);
   return {
     current, longest, thisWeekDone,
     nextWeekStreak: thisWeekDone ? current : current + 1,
     activeWeeks: weekKeys.length,
-    thisWeekDays: new Set(thisWeekRows.map((l) => l.date)).size,
-    thisWeekSets: thisWeekRows.length,
-    thisWeekVolume: Math.round(thisWeekRows.reduce(
-      (sum, l) => sum + workoutSetVolume(l, bodyWeightKg), 0)),
-    weekDayDone: Array.from({ length: 7 }, (_, i) =>
-      done.some((l) => l.date === addDaysIso(thisMonday, i))),
-    lastDate: done.length ? done.map((l) => l.date).sort().at(-1) : null,
+    thisWeekDays: thisWeekDates.size,
+    thisWeekSets,
+    thisWeekVolume: Math.round(thisWeekVolume),
+    weekDayDone: Array.from({ length: 7 }, (_, i) => thisWeekDates.has(addDaysIso(thisMonday, i))),
+    lastDate,
   };
 }
 
@@ -1719,24 +1746,57 @@ function enqueueSetSave(el, monday, rawPayload) {
   });
 }
 
-function dayStats(dateIso) {
-  const routine = routineOf(dateIso);
+function buildLogIndexes(logRows = logs) {
+  const doneByDate = new Map();
+  const doneByExId = new Map();
+  for (const l of logRows) {
+    if (!l.done || !isWorkoutSetRecorded(l)) continue;
+    let dList = doneByDate.get(l.date);
+    if (!dList) { dList = []; doneByDate.set(l.date, dList); }
+    dList.push(l);
+    const eid = logExerciseId(l);
+    let eList = doneByExId.get(eid);
+    if (!eList) { eList = []; doneByExId.set(eid, eList); }
+    eList.push(l);
+  }
+  return { doneByDate, doneByExId };
+}
+
+function dayStats(dateIso, logIndex = null, routineArg = undefined) {
+  const routine = routineArg !== undefined ? routineArg : routineOf(dateIso);
   if (!routine) return { done: 0, total: 0, volume: 0, failure: 0 };
-  const rows = logs.filter((l) => l.date === dateIso && l.done && isWorkoutSetRecorded(l));
+  const rows = logIndex
+    ? (logIndex.doneByDate.get(dateIso) || [])
+    : logs.filter((l) => l.date === dateIso && l.done && isWorkoutSetRecorded(l));
+  let volume = 0;
+  let failure = 0;
+  for (const l of rows) {
+    volume += workoutSetVolume(l, plan.bodyWeightKg);
+    if (l.to_failure) failure += 1;
+  }
   return {
     done: rows.length,
     total: totalSetsOf(routine, dateIso),
-    volume: rows.reduce((s, l) => s + workoutSetVolume(l, plan.bodyWeightKg), 0),
-    failure: rows.filter((l) => l.to_failure).length,
+    volume,
+    failure,
   };
 }
 
-function prevSummary(exercise, beforeDate) {
+function prevSummary(exercise, beforeDate, logIndex = null) {
   const eid = exerciseIdOf(exercise);
-  const rows = logs.filter((l) => logExerciseId(l) === eid && l.date < beforeDate && l.done && isWorkoutSetRecorded(l));
-  if (!rows.length) return "";
-  const lastDate = rows.map((l) => l.date).sort().at(-1);
-  const day = rows.filter((l) => l.date === lastDate).sort((a, b) => a.set_no - b.set_no);
+  const src = logIndex ? (logIndex.doneByExId.get(eid) || []) : logs;
+  let lastDate = null;
+  for (const l of src) {
+    if (!logIndex && (logExerciseId(l) !== eid || !l.done || !isWorkoutSetRecorded(l))) continue;
+    if (l.date < beforeDate && (!lastDate || l.date > lastDate)) lastDate = l.date;
+  }
+  if (!lastDate) return "";
+  const day = [];
+  for (const l of src) {
+    if (!logIndex && (logExerciseId(l) !== eid || !l.done || !isWorkoutSetRecorded(l))) continue;
+    if (l.date === lastDate) day.push(l);
+  }
+  day.sort((a, b) => a.set_no - b.set_no);
   const sets = day.map((l) =>
     `${workoutSetLoadLabel(l)}×${l.reps ?? "-"}${l.to_failure ? "·실패" : ""}`).join(" / ");
   return `지난 기록 ${lastDate.slice(5).replace("-", "/")} · ${sets}`;
@@ -1889,42 +1949,35 @@ function fatigueHtml() {
   const byPart = new Map(rows.map((row) => [row.part, row]));
   const levelOf = (row) => !row || row.daysAgo == null || row.fatigue <= 0 ? "none"
     : row.fatigue >= 60 ? "high" : row.fatigue >= 30 ? "mid" : "low";
-  // 그림 구획이 세부 부위 하나로 나뉘지 않는 영역은 세부 부위 중 가장 높은
+  // 그림 구획이 세부 부위 하나로 나뉘지 않는 영역(BODY_SHAPE_GROUPS)은 세부 부위 중 가장 높은
   // 피로도로 색을 입힌다 (전완=굴곡·신전, 광배근 상·하부 등).
   // 가슴 상·중·하, 어깨 전면·측면·후면, 이두근·상완근, 비복근 내·외측두·가자미근은
   // 구획이 나뉘어 세부 부위 그대로 색을 입힌다.
-  const SHAPE_GROUPS = {
-    "전완": ["전완 굴곡근", "전완 신전근"],
-    "승모근 중·하부": ["승모근 중부", "승모근 하부"],
-    "광배근 상·하부": ["광배근 상부", "광배근 하부"],
-    "대둔근·중둔근": ["대둔근", "중둔근"],
-    "반건양근·반막양근": ["반건양근", "반막양근"],
-  };
   const rowOf = (part) => {
     if (byPart.has(part)) return byPart.get(part);
-    const subs = (SHAPE_GROUPS[part] || []).map((sub) => byPart.get(sub)).filter(Boolean);
+    const subs = (BODY_SHAPE_GROUPS[part] || []).map((sub) => byPart.get(sub)).filter(Boolean);
     if (!subs.length) return null;
-    return {
-      part,
-      fatigue: Math.max(...subs.map((r) => r.fatigue)),
-      daysAgo: subs.some((r) => r.daysAgo != null)
-        ? Math.min(...subs.filter((r) => r.daysAgo != null).map((r) => r.daysAgo)) : null,
-    };
+    let maxFatigue = 0;
+    let minDaysAgo = null;
+    for (const r of subs) {
+      if (r.fatigue > maxFatigue) maxFatigue = r.fatigue;
+      if (r.daysAgo != null && (minDaysAgo == null || r.daysAgo < minDaysAgo)) minDaysAgo = r.daysAgo;
+    }
+    return { part, fatigue: maxFatigue, daysAgo: minDaysAgo };
   };
   const isTodayPart = (part) => todayParts.has(part)
-    || (SHAPE_GROUPS[part] || []).some((sub) => todayParts.has(sub));
-  const fillOf = (part) => {
-    const row = rowOf(part);
-    // 진하기는 피로도 %에 비례한다: 0%면 옅게, 100%면 가장 진하게.
-    const opacityOf = (fatigue) => (0.25 + 0.75 * Math.min(100, Math.max(0, fatigue || 0)) / 100).toFixed(2);
+    || (BODY_SHAPE_GROUPS[part] || []).some((sub) => todayParts.has(sub));
+  // 진하기는 피로도 %에 비례한다: 0%면 옅게, 100%면 가장 진하게.
+  const opacityOf = (fatigue) => (0.25 + 0.75 * Math.min(100, Math.max(0, fatigue || 0)) / 100).toFixed(2);
+  const fillOf = (row, todayHit) => {
     // 피로도는 무조건 진홍 한 색으로만 표시하고, 회복될수록 옅어진다.
     // 피로도가 우선이라 오늘 루틴 부위라도 회복 중(피로도 > 0)이면
     // 연두를 지우고 진홍을 보여준다. 연두는 피로도 없는 오늘 부위만 쓴다.
     if (row && row.daysAgo != null && row.fatigue > 0) {
-      const done = isTodayPart(part) && row.daysAgo === 0 ? ' data-body-done="1"' : "";
+      const done = todayHit && row.daysAgo === 0 ? ' data-body-done="1"' : "";
       return `fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}"${done}`;
     }
-    if (isTodayPart(part)) return 'fill="#a3e635" fill-opacity=".9"';
+    if (todayHit) return 'fill="#a3e635" fill-opacity=".9"';
     return 'fill="#d6d3d1" fill-opacity=".55"';
   };
   const agoOf = (row) => row.daysAgo == null ? "기록 없음"
@@ -1941,11 +1994,19 @@ function fatigueHtml() {
       </div>`;
     }).join("")}`).join("");
   // 전신 근육 구획은 첨부 이미지 앞면/뒷면을 그대로 벡터화한 body-map.js를 쓴다.
-  const bodyPaths = (shapes) => shapes.map(({ part, d }) => part === "base"
-    ? `<path d="${d}" class="workout-body-base"/>`
-    : `<path d="${d}" ${fillOf(part)} data-body-part="${esc(part)}" data-body-group="${esc(muscleGroupOfPart((SHAPE_GROUPS[part] || [part])[0]) || "")}"${isTodayPart(part) ? ' data-body-today="1"' : ""}
-        data-body-name="${esc(SHAPE_GROUPS[part] ? `${part} (${SHAPE_GROUPS[part].join("·")})` : part)}"
-        data-body-fatigue="피로도 ${rowOf(part)?.fatigue ?? 0}% · 회복 ${100 - (rowOf(part)?.fatigue ?? 0)}%${isTodayPart(part) ? (rowOf(part)?.daysAgo === 0 ? " · 오늘 운동한 부위" : (rowOf(part)?.fatigue > 0 ? " · 오늘 루틴 부위 · 회복 중" : " · 오늘 루틴 부위(아직 안 함)")) : ""}"></path>`).join("");
+  const bodyPaths = (shapes) => shapes.map(({ part, d }) => {
+    if (part === "base") return `<path d="${d}" class="workout-body-base"/>`;
+    const row = rowOf(part);
+    const todayHit = isTodayPart(part);
+    const fatigue = row?.fatigue ?? 0;
+    const subs = BODY_SHAPE_GROUPS[part];
+    const todaySuffix = todayHit
+      ? (row?.daysAgo === 0 ? " · 오늘 운동한 부위" : (fatigue > 0 ? " · 오늘 루틴 부위 · 회복 중" : " · 오늘 루틴 부위(아직 안 함)"))
+      : "";
+    return `<path d="${d}" ${fillOf(row, todayHit)} data-body-part="${esc(part)}" data-body-group="${esc(muscleGroupOfPart((subs || [part])[0]) || "")}"${todayHit ? ' data-body-today="1"' : ""}
+        data-body-name="${esc(subs ? `${part} (${subs.join("·")})` : part)}"
+        data-body-fatigue="피로도 ${fatigue}% · 회복 ${100 - fatigue}%${todaySuffix}"></path>`;
+  }).join("");
   const panel = (title, shapes, groups) => `<section class="workout-body-panel" aria-label="전신 ${title} 피로도">
       <div class="workout-body-figure">
         <svg class="workout-body-svg" viewBox="${title === "앞면" ? "150 0 620 1024" : "785 0 620 1024"}" role="img" aria-label="전신 ${title} 세부 부위별 피로도 그림">
@@ -2277,14 +2338,15 @@ function formatRoutineWeightSummary(weights, assisted, dumbbell = false) {
 // 무게·횟수·실패·완료를 기록하고(횟수 없는 세트는 기록하지 않음),
 // 루틴 수정은 같은 카드에서 종목·세트 수·목표 무게·목표 횟수를 임시 편집하며
 // 수정완료를 눌렀을 때 저장된다. 목표 횟수와 무게가 비어 있어도, 종목이 없어도 그대로 저장된다.
-function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = false }) {
+function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = false, logIndex = null }) {
   const isToday = selectedDate === todayIso();
   const exercises = mode === "home"
     ? exercisesOfPlanForDate(day, planArg, selectedDate)
     : exercisesOfPlan(day, planArg);
   const totalSets = exercises.reduce((sum, e) => sum + e.sets, 0);
-  const stats = mode === "home" ? dayStats(selectedDate) : { done: 0, total: totalSets };
-  const dayLogs = logs.filter((l) => l.date === selectedDate);
+  const idx = mode === "home" ? (logIndex || buildLogIndexes(logs)) : null;
+  const stats = mode === "home" ? dayStats(selectedDate, idx, day) : { done: 0, total: totalSets };
+  const dayLogs = mode === "home" ? logs.filter((l) => l.date === selectedDate) : [];
   const byKey = new Map(dayLogs.map((l) => [logKey(l.date, logExerciseId(l), l.set_no), l]));
   const byName = new Map(dayLogs.map((l) => [logKey(l.date, l.exercise, l.set_no), l]));
   const getLog = (eid, name, setNo) =>
@@ -2347,7 +2409,7 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
       const l = getLog(eid, name, i + 1);
       return l?.done && isWorkoutSetRecorded(l);
     }).filter(Boolean).length : 0;
-    const prev = mode === "home" ? prevSummary(exercise, selectedDate) : "";
+    const prev = mode === "home" ? prevSummary(exercise, selectedDate, idx) : "";
     const assisted = isAssistedExercise(name);
     const bodyweight = !assisted && isBodyweightExercise(name);
     const dumbbell = isDualDumbbellExercise(name);
@@ -2439,40 +2501,60 @@ function exerciseCardsHtml({ day, planArg, routineId, mode = "home", readOnly = 
 
 
 // ---------- 종목 탭: 신체도(홈과 동일) + 큰 부위 라디오 + 종목 DB 목록 ----------
-function catalogListView() {
+// 타깃 DB(약 500+종)는 세션 중 한 번만 바뀌므로, 그룹별 정렬 목록·개수·상위 3근육 문구를
+// 캐시해 검색어 입력·부위 전환 시 매번 수천 번의 share 계산과 정렬을 반복하지 않는다.
+let catalogIndexCache = null;
+function getCatalogIndex() {
+  if (catalogIndexCache
+      && catalogIndexCache.targets === targetMuscles
+      && catalogIndexCache.aliases === targetAliases) {
+    return catalogIndexCache;
+  }
   const names = Object.keys(targetMuscles).filter((n) => !(n in targetAliases))
     .sort((a, b) => a.localeCompare(b, "ko"));
-  const group = WORKOUT_MUSCLE_GROUPS.find((g) => g.id === catalogGroup)
-    || WORKOUT_MUSCLE_GROUPS[0];
-  const shareOf = (n) => exerciseGroupShare(targetMuscles[n] || [], group.id);
-  const q = catalogQuery.trim().toLowerCase();
-  let hits = names.filter((n) => (!q || n.toLowerCase().includes(q))
-    && (group.id === "all" || shareOf(n) >= WORKOUT_GROUP_MIN_SHARE));
-  if (group.id !== "all") {
-    hits = [...hits].sort((a, b) => shareOf(b) - shareOf(a) || a.localeCompare(b, "ko"));
+  const topText = new Map();
+  const byGroup = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id, []]));
+  const allList = byGroup.get("all");
+  for (const name of names) {
+    const muscles = targetMuscles[name] || [];
+    const lower = name.toLowerCase();
+    topText.set(name, muscles.length
+      ? [...muscles].sort((a, b) => b[1] - a[1]).slice(0, 3)
+        .map(([part, pct]) => `${part} ${pct}%`).join(" · ")
+      : "자극 비율 없음");
+    allList.push({ name, lower, share: 0 });
+    for (const g of WORKOUT_MUSCLE_GROUPS) {
+      if (g.id === "all") continue;
+      const share = exerciseGroupShare(muscles, g.id);
+      if (share >= WORKOUT_GROUP_MIN_SHARE) byGroup.get(g.id).push({ name, lower, share });
+    }
   }
+  for (const [gid, list] of byGroup) {
+    if (gid !== "all") list.sort((a, b) => b.share - a.share || a.name.localeCompare(b.name, "ko"));
+  }
+  const counts = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id, byGroup.get(g.id).length]));
+  catalogIndexCache = { targets: targetMuscles, aliases: targetAliases, names, topText, byGroup, counts };
+  return catalogIndexCache;
+}
+function catalogListView() {
+  const idx = getCatalogIndex();
+  const group = GROUP_BY_ID.get(catalogGroup) || WORKOUT_MUSCLE_GROUPS[0];
+  const base = idx.byGroup.get(group.id) || [];
+  const q = catalogQuery.trim().toLowerCase();
+  const hits = q ? base.filter((it) => it.lower.includes(q)) : base;
   const shown = hits.slice(0, 200);
-  const rows = shown.map((n) => {
-    const muscles = targetMuscles[n] || [];
-    const top = [...muscles].sort((a, b) => b[1] - a[1]).slice(0, 3)
-      .map(([part, pct]) => `${part} ${pct}%`).join(" · ");
-    return `<div class="workout-db-row">
-      <span class="workout-db-name">${esc(n)}</span>
-      <span class="workout-db-muscles">${muscles.length ? esc(top) : "자극 비율 없음"}</span>
+  const rows = shown.map(({ name, share }) => `<div class="workout-db-row">
+      <span class="workout-db-name">${esc(name)}</span>
+      <span class="workout-db-muscles">${esc(idx.topText.get(name) || "자극 비율 없음")}</span>
       <span class="workout-custom-badge">${group.id !== "all"
-        ? `${esc(group.label)} ${Math.round(shareOf(n))}%`
-        : targetStatus[n] === "excluded" ? "제외" : "비율 있음"}</span>
-    </div>`;
-  }).join("");
+        ? `${esc(group.label)} ${Math.round(share)}%`
+        : targetStatus[name] === "excluded" ? "제외" : "비율 있음"}</span>
+    </div>`).join("");
   const countText = `${group.id === "all" ? "" : `${group.label} · `}${hits.length.toLocaleString("ko-KR")}종${hits.length > shown.length ? ` 중 ${shown.length}종 표시` : ""}`;
-  return { names, group, countText, rowsHtml: rows || emptyState("검색 결과가 없습니다.") };
+  return { names: idx.names, counts: idx.counts, group, countText, rowsHtml: rows || emptyState("검색 결과가 없습니다.") };
 }
 function exercisesTabHtml() {
-  const { names, group, countText, rowsHtml } = catalogListView();
-  const counts = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id,
-    g.id === "all" ? names.length
-      : names.filter((n) => exerciseGroupShare(targetMuscles[n] || [], g.id)
-        >= WORKOUT_GROUP_MIN_SHARE).length]));
+  const { names, counts, group, countText, rowsHtml } = catalogListView();
   const groupChips = filterChips(
     WORKOUT_MUSCLE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts.get(g.id) })),
     group.id, { name: "workout-catalog-group", label: "큰 부위 선택" });
@@ -2534,7 +2616,8 @@ function historyDayBodyHtml(exs, hasBw) {
   }).join("");
 }
 function historyTabHtml() {
-  const rows = [...(historyLogs || [])].filter((l) => l.date <= todayIso() && isWorkoutSetRecorded(l));
+  const today = todayIso();
+  const rows = (historyLogs || []).filter((l) => l.date <= today && isWorkoutSetRecorded(l));
   if (!rows.length) {
     historyByDateCache = new Map();
     return `<div class="card stack">${emptyState("아직 운동 기록이 없습니다.")}</div>` + workoutCalcSummaryHtml();
@@ -2543,23 +2626,29 @@ function historyTabHtml() {
   const hasBw = Number.isFinite(bw) && bw > 0;
   const byDate = new Map();
   for (const l of rows) {
-    if (!byDate.has(l.date)) byDate.set(l.date, new Map());
-    const byEx = byDate.get(l.date);
+    let byEx = byDate.get(l.date);
+    if (!byEx) { byEx = new Map(); byDate.set(l.date, byEx); }
     const key = `${l.exercise_id || ""}\u0000${l.exercise}`;
-    if (!byEx.has(key)) byEx.set(key, { name: l.exercise, sets: [] });
-    byEx.get(key).sets.push(l);
+    let entry = byEx.get(key);
+    if (!entry) { entry = { name: l.exercise, sets: [] }; byEx.set(key, entry); }
+    entry.sets.push(l);
   }
   historyByDateCache = byDate;
   const allDates = [...byDate.keys()].sort().reverse();
-  const topPartsByDate = new Map(allDates.map((date) => {
-    const dayRows = [...byDate.get(date).values()].flatMap(({ sets }) => sets);
-    return [date, workoutHistoryTopParts(dayRows, plan, targetMuscles)];
-  }));
-  const groupCounts = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id,
-    g.id === "all"
-      ? allDates.length
-      : allDates.filter((d) => topPartsByDate.get(d).some((p) => p.id === g.id)).length]));
-  const activeGroup = WORKOUT_MUSCLE_GROUPS.some((g) => g.id === historyGroup) ? historyGroup : "all";
+  const dayData = new Map();
+  const topPartsByDate = new Map();
+  const groupCounts = new Map(WORKOUT_MUSCLE_GROUPS.map((g) => [g.id, g.id === "all" ? allDates.length : 0]));
+  for (const date of allDates) {
+    const exs = [...byDate.get(date).values()];
+    const dayRows = exs.flatMap(({ sets }) => sets);
+    const topParts = workoutHistoryTopParts(dayRows, plan, targetMuscles);
+    dayData.set(date, { exs, dayRows });
+    topPartsByDate.set(date, topParts);
+    for (const p of topParts) {
+      if (groupCounts.has(p.id)) groupCounts.set(p.id, groupCounts.get(p.id) + 1);
+    }
+  }
+  const activeGroup = GROUP_BY_ID.has(historyGroup) ? historyGroup : "all";
   const dates = activeGroup === "all"
     ? allDates
     : allDates.filter((d) => topPartsByDate.get(d).some((p) => p.id === activeGroup));
@@ -2579,8 +2668,7 @@ function historyTabHtml() {
   const listHtml = !dates.length
     ? `<div class="card stack">${emptyState("선택한 주요 부위의 운동 기록이 없습니다.")}</div>`
     : dates.map((date) => {
-      const exs = [...byDate.get(date).values()];
-      const dayRows = exs.flatMap(({ sets }) => sets);
+      const { exs, dayRows } = dayData.get(date);
       const doneRows = dayRows.filter((l) => l.done);
       const doneSets = doneRows.length;
       const dayVol = doneRows.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
@@ -2593,7 +2681,7 @@ function historyTabHtml() {
       return `<div class="card stack workout-history-day" data-workout-history-day="${esc(date)}">
         <div class="workout-ex-head"><div class="workout-ex-main">
           <h3 class="card-title">${esc(fmtDate(date))}</h3>
-          <p class="card-desc">주요 부위 ${esc(workoutHistoryPartSummary(dayRows, plan, targetMuscles))}</p>
+          <p class="card-desc">주요 부위 ${esc(formatHistoryTopParts(topPartsByDate.get(date)))}</p>
           <p class="card-desc">완료 ${doneSets}세트 · 종목 ${exs.length}개 · ${esc(dayVolText)}</p>
         </div>
         <div class="workout-history-day-actions">
@@ -2606,213 +2694,6 @@ function historyTabHtml() {
     }).join("");
   return groupFilterBar + toolbar + listHtml + workoutCalcSummaryHtml();
 }
-const BODY_SHAPE_GROUPS = {
-  "전완": ["전완 굴곡근", "전완 신전근"],
-  "승모근 중·하부": ["승모근 중부", "승모근 하부"],
-  "광배근 상·하부": ["광배근 상부", "광배근 하부"],
-  "대둔근·중둔근": ["대둔근", "중둔근"],
-  "반건양근·반막양근": ["반건양근", "반막양근"],
-};
-const SHARE_FONT = "-apple-system,BlinkMacSystemFont,'Pretendard','Apple SD Gothic Neo','Malgun Gothic',sans-serif";
-const approxSharePx = (str, fontSize) => {
-  let w = 0;
-  for (const ch of String(str || "")) {
-    if (ch === " ") w += 0.32;
-    else if (/[0-9A-Za-z.,·×\-:%()/]/.test(ch)) w += 0.56;
-    else w += 0.96;
-  }
-  return w * fontSize;
-};
-const wrapShareItems = (items, fontSize, maxWidth, sep = "  ·  ") => {
-  const lines = [];
-  let cur = "";
-  for (const item of items) {
-    const next = cur ? `${cur}${sep}${item}` : item;
-    if (cur && approxSharePx(next, fontSize) > maxWidth) {
-      lines.push(cur);
-      cur = item;
-    } else {
-      cur = next;
-    }
-  }
-  if (cur) lines.push(cur);
-  return lines;
-};
-
-export function buildWorkoutShareExercises(exs, bodyWeightKg) {
-  const bw = Number(bodyWeightKg);
-  const hasBw = Number.isFinite(bw) && bw > 0;
-  const allRows = (exs || []).flatMap(({ sets }) => sets || []);
-  const hasAnyDone = allRows.some((l) => l.done);
-  const out = [];
-  for (const { name, sets } of exs || []) {
-    const sorted = [...(sets || [])].sort((a, b) => a.set_no - b.set_no);
-    const chosen = hasAnyDone ? sorted.filter((l) => l.done) : sorted;
-    if (!chosen.length) continue;
-    const doneSets = sorted.filter((l) => l.done);
-    const exVol = doneSets.reduce((sum, l) => sum + workoutSetVolume(l, bodyWeightKg), 0);
-    const isBwEx = bodyweightLoadFactor(name) != null;
-    const volumeText = exVol > 0
-      ? `총볼륨 ${Math.round(exVol).toLocaleString("ko-KR")}kg`
-      : (isBwEx && !hasBw ? "총볼륨 -" : "");
-    const e1rm = estimateExerciseE1RM(doneSets, name);
-    const setLabels = chosen.map((l) => {
-      const reps = l.reps != null ? `${l.reps}회` : "-";
-      return `${l.set_no}세트 ${workoutSetLoadLabel(l)} × ${reps}`;
-    });
-    out.push({ name, setLabels, volume: Math.round(exVol), volumeText, e1rm });
-  }
-  return out;
-}
-
-export function buildWorkoutShareSvg({
-  date, partSummary, volumeNumber, volumeUnit = "kg", volumeText,
-  doneSets = 0, streakWeeks = 0, exercises = [], stimulated, theme = "light",
-}) {
-  const W = WORKOUT_RULES.share.width;
-  const PAD = 76;
-  const CONTENT_W = W - PAD * 2;
-  const isDark = theme === "dark";
-  const fg = isDark ? "#111111" : "#ffffff";
-  const sub = isDark ? "rgba(17,17,17,0.62)" : "rgba(255,255,255,0.68)";
-  const sub2 = isDark ? "rgba(17,17,17,0.82)" : "rgba(255,255,255,0.84)";
-  const line = isDark ? "rgba(17,17,17,0.22)" : "rgba(255,255,255,0.22)";
-  const bodyBase = isDark ? "rgba(17,17,17,0.82)" : "rgba(14,14,18,0.88)";
-  const bodyIdle = isDark ? "rgba(145,145,152,0.68)" : "rgba(128,128,136,0.82)";
-  const accent = "#fc4c02";
-  const shadow = isDark
-    ? "drop-shadow(0 2px 6px rgba(255,255,255,0.32))"
-    : "drop-shadow(0 3px 10px rgba(0,0,0,0.45))";
-
-  const intensityOf = (part) => {
-    if (stimulated?.has?.(part)) return stimulated.get(part);
-    const subs = BODY_SHAPE_GROUPS[part] || [];
-    let best = 0;
-    for (const s of subs) best = Math.max(best, stimulated?.get?.(s) || 0);
-    return best;
-  };
-  const renderBody = (shapes, offsetX, offsetY, heightPx) => {
-    const scale = heightPx / 1024;
-    const srcX = shapes === BODY_FRONT ? 150 : 785;
-    const paths = shapes.map(({ part, d }) => {
-      if (part === "base") return `<path d="${d}" fill="${bodyBase}"/>`;
-      const hit = intensityOf(part);
-      if (hit > 0) {
-        const op = (0.55 + 0.45 * hit).toFixed(2);
-        return `<path d="${d}" fill="${accent}" fill-opacity="${op}"/>`;
-      }
-      return `<path d="${d}" fill="${bodyIdle}"/>`;
-    }).join("");
-    return `<g transform="translate(${offsetX}, ${offsetY}) scale(${scale.toFixed(5)}) translate(${-srcX}, 0)">${paths}</g>`;
-  };
-
-  const dateStr = fmtDate(date);
-  const dateLabel = esc(dateStr);
-  const dateRuleX1 = Math.min(W - PAD - 80, Math.round(PAD + approxSharePx(dateStr, 40) + 32));
-  const partLabel = esc(partSummary || "부위 정보 없음");
-
-  // 총 볼륨 숫자/단위 분리 (volumeNumber 우선, 없으면 volumeText 파싱)
-  let volNum = volumeNumber != null ? String(volumeNumber) : "";
-  let volUnit = volumeUnit ?? "";
-  if (!volNum && volumeText) {
-    const m = String(volumeText).trim().match(/^(.+?)\s*(kg)$/i);
-    if (m) { volNum = m[1]; volUnit = m[2]; }
-    else { volNum = String(volumeText); volUnit = ""; }
-  }
-  if (!volNum) { volNum = "-"; volUnit = ""; }
-
-  const streakNum = Number(streakWeeks) || 0;
-  const streakSvg = streakNum > 0
-    ? `${esc(String(streakNum))}<tspan dx="10" fill="${sub2}" font-size="46" font-weight="700" letter-spacing="0">주째</tspan>`
-    : `-`;
-
-  // 전/후면 신체도 (높이 410px, 중앙 대칭 배치)
-  const bodyY = 696;
-  const bodyH = 410;
-  const bodyPartsSvg = `${renderBody(BODY_FRONT, 234, bodyY, bodyH)}
-    ${renderBody(BODY_BACK, 598, bodyY, bodyH)}`;
-
-  // 종목별 세트 상세 + 총볼륨 + e1RM (실패지점 및 '종목' 단어 제외)
-  let cursorY = bodyY + bodyH + 54;
-  const exBlocks = [];
-  const exList = Array.isArray(exercises) ? exercises : [];
-  if (exList.length) {
-    exBlocks.push(`<line x1="${PAD}" y1="${cursorY}" x2="${W - PAD}" y2="${cursorY}" stroke="${line}" stroke-width="2"/>`);
-    cursorY += 56;
-    for (const item of exList) {
-      const nameStr = String(item?.name || "").trim();
-      if (!nameStr) continue;
-      const metaParts = [];
-      if (item.volumeText) metaParts.push(item.volumeText);
-      if (item.e1rm != null && Number(item.e1rm) > 0) {
-        metaParts.push(`e1RM ${Math.round(Number(item.e1rm)).toLocaleString("ko-KR")}kg`);
-      }
-      const metaStr = metaParts.join(" · ");
-      const sameRowMeta = metaStr
-        && (approxSharePx(nameStr, 34) + approxSharePx(metaStr, 24) + 32 <= CONTENT_W);
-
-      exBlocks.push(`<text x="${PAD}" y="${cursorY}" fill="${fg}" font-size="34" font-weight="800" letter-spacing="-0.6">${esc(nameStr)}</text>`);
-      if (sameRowMeta) {
-        exBlocks.push(`<text x="${W - PAD}" y="${cursorY - 2}" fill="${sub}" font-size="24" font-weight="700" text-anchor="end" letter-spacing="-0.3">${esc(metaStr)}</text>`);
-      } else if (metaStr) {
-        cursorY += 34;
-        exBlocks.push(`<text x="${PAD}" y="${cursorY}" fill="${sub}" font-size="24" font-weight="700" letter-spacing="-0.3">${esc(metaStr)}</text>`);
-      }
-
-      cursorY += 40;
-      const setLines = wrapShareItems(item.setLabels || [], 25, CONTENT_W, "  ·  ");
-      for (const sLine of setLines) {
-        exBlocks.push(`<text x="${PAD}" y="${cursorY}" fill="${sub2}" font-size="25" font-weight="600" letter-spacing="-0.3">${esc(sLine)}</text>`);
-        cursorY += 38;
-      }
-      cursorY += 22;
-    }
-  }
-
-  const H = Math.max(WORKOUT_RULES.share.minHeight, Math.ceil(cursorY + 56));
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <g style="filter:${shadow};font-family:${SHARE_FONT}" text-anchor="start">
-    <text x="${PAD}" y="112" fill="${sub2}" font-size="40" font-weight="700" letter-spacing="-0.5">${dateLabel}</text>
-    <line x1="${dateRuleX1}" y1="98" x2="${W - PAD}" y2="98" stroke="${line}" stroke-width="2"/>
-    <text x="${PAD}" y="176" fill="${sub2}" font-size="38" font-weight="600" letter-spacing="-0.5">${partLabel}</text>
-    <text x="${PAD}" y="286" fill="${sub}" font-size="34" font-weight="700">총 볼륨</text>
-    <text x="${PAD}" y="428" fill="${fg}" font-size="136" font-weight="900" letter-spacing="-3">${esc(volNum)}${volUnit ? `<tspan dx="18" fill="${sub}" font-size="68" font-weight="700" letter-spacing="0">${esc(volUnit)}</tspan>` : ""}</text>
-    <text x="${PAD}" y="538" fill="${sub}" font-size="34" font-weight="700">완료 세트</text>
-    <text x="${PAD}" y="632" fill="${fg}" font-size="80" font-weight="900" letter-spacing="-1.5">${esc(String(doneSets))}<tspan dx="10" fill="${sub2}" font-size="46" font-weight="700" letter-spacing="0">세트</tspan></text>
-    <line x1="496" y1="504" x2="496" y2="650" stroke="${line}" stroke-width="2"/>
-    <text x="556" y="538" fill="${sub}" font-size="34" font-weight="700">연속 운동주</text>
-    <text x="556" y="632" fill="${fg}" font-size="80" font-weight="900" letter-spacing="-1.5">${streakSvg}</text>
-    ${bodyPartsSvg}
-    ${exBlocks.join("\n    ")}
-  </g>
-</svg>`;
-}
-async function renderShareSvgToPngBlob(svgStr) {
-  const mW = svgStr.match(/\bwidth="(\d+)"/);
-  const mH = svgStr.match(/\bheight="(\d+)"/);
-  const width = Number(mW?.[1]) || WORKOUT_RULES.share.width;
-  const height = Number(mH?.[1]) || WORKOUT_RULES.share.minHeight;
-  const svgBlob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
-  const url = URL.createObjectURL(svgBlob);
-  try {
-    const img = await new Promise((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = () => reject(new Error("이미지 렌더링에 실패했습니다."));
-      i.src = url;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return await new Promise((resolve, reject) =>
-      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("PNG 생성에 실패했습니다."))), "image/png"));
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
 function openWorkoutShareModal(date) {
   const exMap = historyByDateCache.get(date);
   if (!exMap) return;
@@ -2824,126 +2705,15 @@ function openWorkoutShareModal(date) {
   const dayVol = doneRows.reduce((sum, l) => sum + workoutSetVolume(l, plan?.bodyWeightKg), 0);
   const dayMissingBw = !hasBw && doneRows.some((l) => bodyweightLoadFactor(l.exercise) != null);
   const hasVol = dayVol > 0 || !dayMissingBw;
-  const volumeNumber = hasVol ? Math.round(dayVol).toLocaleString("ko-KR") : "-";
-  const volumeUnit = hasVol ? "kg" : "";
-  const partSummary = workoutHistoryPartSummary(dayRows, plan, targetMuscles);
-  const stimulated = workoutDayStimulatedParts(dayRows, plan, targetMuscles);
-  const streakWeeks = workoutStreakWeeks(historyLogs || [], date, plan?.bodyWeightKg).current;
-  const exercises = buildWorkoutShareExercises(exs, plan?.bodyWeightKg);
-  const basePayload = {
+  showWorkoutShareModal({
     date,
-    partSummary,
-    volumeNumber,
-    volumeUnit,
+    partSummary: workoutHistoryPartSummary(dayRows, plan, targetMuscles),
+    volumeNumber: hasVol ? Math.round(dayVol).toLocaleString("ko-KR") : "-",
+    volumeUnit: hasVol ? "kg" : "",
     doneSets: doneRows.length,
-    streakWeeks,
-    exercises,
-    stimulated,
-  };
-  let shareTheme = "light"; // light = 흰색 글자(어두운 사진 위), dark = 검정 글자(밝은 사진 위)
-  let previewUrl = null;
-  const revokePreview = () => {
-    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
-  };
-  openInfoModal({
-    title: `${fmtDate(date)} 기록 공유`,
-    sub: "투명 배경 PNG · 복사해서 사진이나 스토리에 바로 붙여넣기할 수 있습니다.",
-    bodyHtml: `
-      <div class="workout-share-modal">
-        <div class="workout-share-top">
-          <span class="workout-share-badge">TRANSPARENT PNG</span>
-          <div class="workout-share-theme">${segTabs(
-            [{ id: "light", label: "흰색 텍스트" }, { id: "dark", label: "검정 텍스트" }],
-            shareTheme, { dataAttr: "workout-share-theme", label: "공유 이미지 텍스트 색상" })}</div>
-        </div>
-        <div class="workout-share-stage theme-light" data-workout-share-stage>
-          <img class="workout-share-preview" data-workout-share-img alt="투명 배경 운동 기록 공유 미리보기">
-        </div>
-        <div class="workout-share-actions">
-          <button type="button" class="btn btn-primary" data-workout-share-copy>클립보드 복사</button>
-          <button type="button" class="btn" data-workout-share-download>PNG 다운로드</button>
-        </div>
-        <p class="card-desc workout-share-status" data-workout-share-status aria-live="polite">사진 배경 밝기에 맞춰 흰색/검정 텍스트를 전환할 수 있습니다.</p>
-      </div>`,
-  });
-  const modal = $("#info-modal");
-  const imgEl = modal?.querySelector("[data-workout-share-img]");
-  const stageEl = modal?.querySelector("[data-workout-share-stage]");
-  const statusEl = modal?.querySelector("[data-workout-share-status]");
-  const copyBtn = modal?.querySelector("[data-workout-share-copy]");
-  const dlBtn = modal?.querySelector("[data-workout-share-download]");
-  const setStatus = (t) => { if (statusEl) statusEl.textContent = t; };
-  const getSvg = () => buildWorkoutShareSvg({ ...basePayload, theme: shareTheme });
-  const refreshPreview = () => {
-    revokePreview();
-    const blob = new Blob([getSvg()], { type: "image/svg+xml;charset=utf-8" });
-    previewUrl = URL.createObjectURL(blob);
-    if (imgEl) imgEl.src = previewUrl;
-    if (stageEl) {
-      stageEl.classList.toggle("theme-light", shareTheme === "light");
-      stageEl.classList.toggle("theme-dark", shareTheme === "dark");
-    }
-    modal?.querySelectorAll("[data-workout-share-theme]").forEach((b) => {
-      const active = b.dataset.workoutShareTheme === shareTheme;
-      b.classList.toggle("active", active);
-      b.setAttribute("aria-selected", String(active));
-    });
-    syncIndicatorNow(modal?.querySelector(".workout-share-theme .seg"));
-  };
-  refreshPreview();
-  modal?.querySelectorAll("[data-workout-share-theme]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const next = b.dataset.workoutShareTheme;
-      if (!next || next === shareTheme) return;
-      shareTheme = next;
-      refreshPreview();
-    }));
-  const triggerDownload = (blob) => {
-    const u = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = u;
-    a.download = `workout-${date}-${shareTheme}.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(u), 1000);
-  };
-  copyBtn?.addEventListener("click", async () => {
-    copyBtn.disabled = true;
-    setStatus("투명 PNG 이미지를 생성하는 중입니다.");
-    try {
-      const pngBlob = await renderShareSvgToPngBlob(getSvg());
-      if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
-        setStatus("클립보드에 투명 PNG를 복사했습니다. 스토리나 메신저에 바로 붙여넣기하세요.");
-      } else {
-        triggerDownload(pngBlob);
-        setStatus("이 브라우저는 이미지 클립보드 복사를 지원하지 않아 PNG 파일로 다운로드했습니다.");
-      }
-    } catch {
-      try {
-        const pngBlob = await renderShareSvgToPngBlob(getSvg());
-        triggerDownload(pngBlob);
-        setStatus("클립보드 복사 권한이 없어 PNG 파일로 대신 다운로드했습니다.");
-      } catch {
-        setStatus("공유 이미지를 만들지 못했습니다. 잠시 후 다시 시도해 주세요.");
-      }
-    } finally {
-      copyBtn.disabled = false;
-    }
-  });
-  dlBtn?.addEventListener("click", async () => {
-    dlBtn.disabled = true;
-    setStatus("투명 PNG를 준비하는 중입니다.");
-    try {
-      const pngBlob = await renderShareSvgToPngBlob(getSvg());
-      triggerDownload(pngBlob);
-      setStatus("투명 PNG 파일을 다운로드했습니다.");
-    } catch {
-      setStatus("PNG 다운로드에 실패했습니다.");
-    } finally {
-      dlBtn.disabled = false;
-    }
+    streakWeeks: workoutStreakWeeks(historyLogs || [], date, plan?.bodyWeightKg).current,
+    exercises: buildWorkoutShareExercises(exs, plan?.bodyWeightKg),
+    stimulated: workoutDayStimulatedParts(dayRows, plan, targetMuscles),
   });
 }
 
@@ -3059,90 +2829,109 @@ function routineTabHtml() {
 
 function draw(el, monday) {
   const tab = workoutTab();
-  if (tab === "today") selectedDate = todayIso(); // 운동 탭은 오늘 기록만
-  const isToday = selectedDate === todayIso();
-  const readOnly = !isToday; // 다른 요일은 보기만, 기록은 오늘만 저장한다
-  const routine = routineOf(selectedDate);
-  const stats = dayStats(selectedDate);
-  const weekDays = Array.from({ length: 7 }, (_, i) => addDaysIso(monday, i));
-  const weekDone = weekDays.reduce((s, d) => s + dayStats(d).done, 0);
-  const weekTotal = weekDays.reduce((s, d) => s + dayStats(d).total, 0);
-  const restDows = workoutRestDows(plan);
+  const today = todayIso();
+  if (tab === "today") selectedDate = today; // 운동 탭은 오늘 기록만
+  const normPlan = normalizeWorkoutPlan(plan);
+  const hasRoutine = normPlan.routines.length > 0;
+  const restDows = workoutRestDows(normPlan);
 
-  const weekStrip = `<div class="workout-week stack" role="tablist" aria-label="요일 선택">
-    ${weekDays.map((d) => {
-      const r = routineOf(d);
-      const st = dayStats(d);
-      const pctDone = st.total ? st.done / st.total : 0;
-      return `<button type="button" role="tab" aria-selected="${d === selectedDate}"
-        class="workout-day ${d === selectedDate ? "active" : ""} ${d === todayIso() ? "today" : ""}"
-        data-workout-date="${d}">
-        <span class="workout-day-dow">${DOW[dowOf(d)]}</span>
-        <span class="workout-day-num">${Number(d.slice(8))}</span>
-        <span class="workout-day-label">${r ? `DAY ${r.day}` : "휴식"}</span>
-        <span class="workout-day-part">${r ? esc(r.title) : ""}</span>
-        <span class="workout-day-bar">${r ? progressBar(pctDone) : ""}</span>
-      </button>`;
-    }).join("")}
-  </div>`;
-
-  const hasRoutine = normalizeWorkoutPlan(plan).routines.length > 0;
   const head = pageHead("운동", tab === "today" ? "오늘 운동만 기록합니다."
     : tab === "exercises" ? "종목 DB에서 타깃 근육 비율을 확인합니다."
     : tab === "history" ? "이전 운동 기록을 날짜별로 확인합니다."
     : tab === "routine" ? "체중·골격근량과 일주일 사이클 루틴을 관리합니다."
     : !hasRoutine ? "루틴이 없습니다. 빈 루틴이나 기본 루틴으로 시작할 수 있습니다."
     : restDows.length === 0
-    ? `휴식 없이 DAY 1부터 DAY ${normalizeWorkoutPlan(plan).cycleDays}까지 순서대로 진행합니다.`
-    : `${restDaysLabel(plan)}은 쉬는 날입니다. DAY 1부터 DAY ${normalizeWorkoutPlan(plan).cycleDays}까지 순서대로 진행합니다.`,
+    ? `휴식 없이 DAY 1부터 DAY ${normPlan.cycleDays}까지 순서대로 진행합니다.`
+    : `${restDaysLabel(normPlan)}은 쉬는 날입니다. DAY 1부터 DAY ${normPlan.cycleDays}까지 순서대로 진행합니다.`,
     `<div class="workout-head-actions">
       ${segTabs(WORKOUT_TABS, tab, { dataAttr: "workout-tab", label: "운동 탭" })}
     </div>`);
 
-  const failureRatio = stats.done ? stats.failure / stats.done : 0;
-  const summary = `<div class="grid grid-4 stack workout-summary">
-    <div class="card">${statBlock({ label: isToday ? "오늘 진행" : "선택일 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
-      sub: routine ? `${fmtDate(selectedDate)} · DAY ${routine.day} ${routine.title}` : fmtDate(selectedDate),
-      bar: routine ? { ratio: stats.total ? stats.done / stats.total : 0 } : null })}</div>
-    <div class="card" data-workout-summary-volume>${statBlock({ label: isToday ? "오늘 볼륨" : "선택일 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
-      sub: "완료 세트의 무게 × 횟수 합계입니다." })}</div>
-    <div class="card">${statBlock({ label: "이번 주 진행", value: `${weekDone} / ${weekTotal}세트`,
-      sub: `이번 주 운동일 ${7 - restDows.length}일 기준입니다.`,
-      bar: { ratio: weekTotal ? weekDone / weekTotal : 0 } })}</div>
-    <div class="card">${statBlock({ label: "실패지점 비율",
-      value: routine && stats.done ? `${Math.round(failureRatio * 100)}%` : "-",
-      sub: routine ? `완료 ${stats.done}세트 중 ${stats.failure}세트를 실패지점까지 했습니다.` : "휴식일입니다.",
-      bar: routine ? { ratio: failureRatio } : null })}</div>
-  </div>`;
+  let contentHtml;
+  if (tab === "home") {
+    const isToday = selectedDate === today;
+    const logIndex = buildLogIndexes(logs);
+    const weekDays = Array.from({ length: 7 }, (_, i) => addDaysIso(monday, i));
+    let weekDone = 0;
+    let weekTotal = 0;
+    let selectedEntry = null;
+    const weekInfo = weekDays.map((d) => {
+      const r = routineOf(d);
+      const st = dayStats(d, logIndex, r);
+      weekDone += st.done;
+      weekTotal += st.total;
+      const entry = { d, r, st };
+      if (d === selectedDate) selectedEntry = entry;
+      return entry;
+    });
+    const routine = selectedEntry ? selectedEntry.r : routineOf(selectedDate);
+    const stats = selectedEntry ? selectedEntry.st : dayStats(selectedDate, logIndex, routine);
 
-  let body;
-  if (!hasRoutine) {
-    body = `<div class="card stack"><div class="workout-rest">
-      <p class="workout-rest-title">루틴이 없습니다.</p>
-      <p class="card-desc">빈 루틴으로 새로 만들거나 기본 루틴으로 시작할 수 있습니다. 운동 기록은 그대로 남아 있습니다.</p>
-      <span class="workout-routine-add-actions">
-        <button type="button" class="btn" data-workout-routine-add-empty>+ 빈 루틴 추가</button>
-        <button type="button" class="btn" data-workout-routine-add-default>+ 기본 루틴 추가</button>
-      </span>
-    </div></div>`;
-  } else if (!routine) {
-    body = `<div class="card stack"><div class="workout-rest">
-      <p class="workout-rest-title">${isToday ? "오늘은" : `${fmtDate(selectedDate)}은`} 쉬는 날입니다.</p>
-      <p class="card-desc">${restDaysLabel(plan)}은 휴식입니다. 다른 요일은 보기만 할 수 있고, 기록은 오늘만 저장됩니다.</p>
-    </div></div>`;
+    const weekStrip = `<div class="workout-week stack" role="tablist" aria-label="요일 선택">
+      ${weekInfo.map(({ d, r, st }) => {
+        const pctDone = st.total ? st.done / st.total : 0;
+        return `<button type="button" role="tab" aria-selected="${d === selectedDate}"
+          class="workout-day ${d === selectedDate ? "active" : ""} ${d === today ? "today" : ""}"
+          data-workout-date="${d}">
+          <span class="workout-day-dow">${DOW[dowOf(d)]}</span>
+          <span class="workout-day-num">${Number(d.slice(8))}</span>
+          <span class="workout-day-label">${r ? `DAY ${r.day}` : "휴식"}</span>
+          <span class="workout-day-part">${r ? esc(r.title) : ""}</span>
+          <span class="workout-day-bar">${r ? progressBar(pctDone) : ""}</span>
+        </button>`;
+      }).join("")}
+    </div>`;
+
+    const failureRatio = stats.done ? stats.failure / stats.done : 0;
+    const summary = `<div class="grid grid-4 stack workout-summary">
+      <div class="card">${statBlock({ label: isToday ? "오늘 진행" : "선택일 진행", value: routine ? `${stats.done} / ${stats.total}세트` : "휴식",
+        sub: routine ? `${fmtDate(selectedDate)} · DAY ${routine.day} ${routine.title}` : fmtDate(selectedDate),
+        bar: routine ? { ratio: stats.total ? stats.done / stats.total : 0 } : null })}</div>
+      <div class="card" data-workout-summary-volume>${statBlock({ label: isToday ? "오늘 볼륨" : "선택일 볼륨", value: `${Math.round(stats.volume).toLocaleString("ko-KR")}kg`,
+        sub: "완료 세트의 무게 × 횟수 합계입니다." })}</div>
+      <div class="card">${statBlock({ label: "이번 주 진행", value: `${weekDone} / ${weekTotal}세트`,
+        sub: `이번 주 운동일 ${7 - restDows.length}일 기준입니다.`,
+        bar: { ratio: weekTotal ? weekDone / weekTotal : 0 } })}</div>
+      <div class="card">${statBlock({ label: "실패지점 비율",
+        value: routine && stats.done ? `${Math.round(failureRatio * 100)}%` : "-",
+        sub: routine ? `완료 ${stats.done}세트 중 ${stats.failure}세트를 실패지점까지 했습니다.` : "휴식일입니다.",
+        bar: routine ? { ratio: failureRatio } : null })}</div>
+    </div>`;
+
+    contentHtml = `${overviewHtml()}${weekStrip}${summary}${fatigueHtml()}
+        <p class="workout-save-state" data-workout-state aria-live="polite"></p>`;
+  } else if (tab === "today") {
+    const isToday = selectedDate === today;
+    const readOnly = !isToday; // 다른 요일은 보기만, 기록은 오늘만 저장한다
+    const routine = routineOf(selectedDate);
+    let body;
+    if (!hasRoutine) {
+      body = `<div class="card stack"><div class="workout-rest">
+        <p class="workout-rest-title">루틴이 없습니다.</p>
+        <p class="card-desc">빈 루틴으로 새로 만들거나 기본 루틴으로 시작할 수 있습니다. 운동 기록은 그대로 남아 있습니다.</p>
+        <span class="workout-routine-add-actions">
+          <button type="button" class="btn" data-workout-routine-add-empty>+ 빈 루틴 추가</button>
+          <button type="button" class="btn" data-workout-routine-add-default>+ 기본 루틴 추가</button>
+        </span>
+      </div></div>`;
+    } else if (!routine) {
+      body = `<div class="card stack"><div class="workout-rest">
+        <p class="workout-rest-title">${isToday ? "오늘은" : `${fmtDate(selectedDate)}은`} 쉬는 날입니다.</p>
+        <p class="card-desc">${restDaysLabel(normPlan)}은 휴식입니다. 다른 요일은 보기만 할 수 있고, 기록은 오늘만 저장됩니다.</p>
+      </div></div>`;
+    } else {
+      const logIndex = buildLogIndexes(logs);
+      body = exerciseCardsHtml({ day: routine, planArg: plan,
+        routineId: normPlan.activeRoutineId, mode: "home", readOnly, logIndex });
+    }
+    contentHtml = `<p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`;
   } else {
-    body = exerciseCardsHtml({ day: routine, planArg: plan,
-      routineId: normalizeWorkoutPlan(plan).activeRoutineId, mode: "home", readOnly });
-  }
-
-  el.innerHTML = tab === "home"
-    ? `${head}${overviewHtml()}${weekStrip}${summary}${fatigueHtml()}
-        <p class="workout-save-state" data-workout-state aria-live="polite"></p>`
-    : tab === "today"
-    ? `${head}<p class="workout-save-state" data-workout-state aria-live="polite"></p>${body}`
-    : `${head}<p class="workout-save-state" data-workout-state aria-live="polite"></p>${
+    contentHtml = `<p class="workout-save-state" data-workout-state aria-live="polite"></p>${
       tab === "exercises" ? exercisesTabHtml()
       : tab === "history" ? historyTabHtml() : routineTabHtml()}`;
+  }
+
+  el.innerHTML = `${head}${contentHtml}`;
   bind(el, monday);
 }
 

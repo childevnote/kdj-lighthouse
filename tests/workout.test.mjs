@@ -507,6 +507,7 @@ check("서버 체중 명시적 null 삭제", r.status === 200 && r.data.plan.bod
   check("일반 루틴 저장은 변경 기록 남김", r.status === 200 && histCount() === beforeHist + 1);
 }
 const workoutTabSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
+const workoutShareSrc = readFileSync(new URL("../public/js/workout-share.js", import.meta.url), "utf8");
 check("기록 탭 읽기 전용", workoutTabSrc.includes("이전 기록은 읽기 전용입니다")
   && !workoutTabSrc.includes("data-workout-history-delete"));
 check("기록 탭 날짜별 부위 설명(자극 총량 기준)·기본 접힘·전체 펼치기/접기", (() => {
@@ -537,7 +538,7 @@ check("기록 탭 날짜별 부위 설명(자극 총량 기준)·기본 접힘·
     && workoutHistoryPartSummary(unweightedPush, null, {}) === "어깨 43% · 가슴 39% · 팔 11%"
     && workoutHistoryPartSummary([{ exercise: "모르는 종목", exercise_id: "custom:y", reps: 10 }], null, {})
       === "부위 정보 없음"
-    && workoutTabSrc.includes("주요 부위 ${esc(workoutHistoryPartSummary(dayRows, plan, targetMuscles))}")
+    && workoutTabSrc.includes("주요 부위 ${esc(formatHistoryTopParts(topPartsByDate.get(date)))}")
     && workoutTabSrc.includes("let historyOpenDates = new Set()")
     && workoutTabSrc.includes('if (id === "history") historyOpenDates = new Set()')
     && workoutTabSrc.includes("data-workout-history-toggle")
@@ -1561,9 +1562,9 @@ check("요약 카드 글자·바 배치 통일",
     workoutTabSrc.includes('name: "workout-history-group"')
     && workoutTabSrc.includes("data-workout-history-share")
     && workoutTabSrc.includes("openWorkoutShareModal")
-    && workoutTabSrc.includes("data-workout-share-copy")
-    && workoutTabSrc.includes("data-workout-share-download")
-    && workoutTabSrc.includes("data-workout-share-theme")
+    && workoutShareSrc.includes("data-workout-share-copy")
+    && workoutShareSrc.includes("data-workout-share-download")
+    && workoutShareSrc.includes("data-workout-share-theme")
     && styleCss.includes(".workout-share-stage.theme-light")
     && styleCss.includes(".workout-share-stage.theme-dark"));
 }
@@ -1615,6 +1616,26 @@ check("요약 카드 글자·바 배치 통일",
     && exercisesOfPlan(workoutDaysOf(stdAfterDel1)[0], stdAfterDel1)[0].name === "풀업"
     && workoutTabSrc.includes("data-routine-day-add")
     && workoutTabSrc.includes("data-routine-day-delete"));
+}
+
+// 최적화·리팩토링 검증: 날짜 유효성, 동일 값 PUT no-op 생략, 프런트 캐시·지연 렌더
+{
+  const badDate = await call("GET", "/api/workouts?from=2026-02-30&to=2026-03-01");
+  check("GET /api/workouts 존재하지 않는 날짜(2026-02-30) 400 거부", badDate.status === 400);
+
+  const histCount = () => sqlite.prepare("SELECT COUNT(*) AS c FROM history WHERE entity = 'workout_logs'").get().c;
+  const noopBody = { date: todayKst, exercise: "덤벨 숄더프레스", exercise_id: "custom:noop_test", set_no: 9, weight: 20, reps: 10, done: 1, to_failure: 0 };
+  const first = await call("PUT", "/api/workouts", noopBody);
+  const afterFirstHist = histCount();
+  const second = await call("PUT", "/api/workouts", noopBody);
+  const afterSecondHist = histCount();
+  const third = await call("PUT", "/api/workouts", { ...noopBody, reps: 9 });
+  check("PUT /api/workouts 동일 값 재전송 시 DB 쓰기·변경 이력 생략(unchanged: true)",
+    first.status === 200
+    && second.status === 200 && second.data?.unchanged === true
+    && afterSecondHist === afterFirstHist
+    && third.status === 200 && !third.data?.unchanged && third.data?.item?.reps === 9
+    && histCount() === afterSecondHist + 1);
 }
 
 finish();

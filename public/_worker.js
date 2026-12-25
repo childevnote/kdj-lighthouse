@@ -6697,21 +6697,24 @@ const EXERCISE_ALIASES_DDL = `CREATE TABLE IF NOT EXISTS exercise_target_aliases
 const workoutReadyByDb = new WeakSet();
 function ensureWorkouts(db) {
   return ensureOnce(workoutReadyByDb, db, async () => {
-      await db.prepare(WORKOUT_DDL).run();
-      await db.prepare(EXERCISE_TARGETS_DDL).run();
-      await db.prepare(EXERCISE_ALIASES_DDL).run();
-      await db.prepare(
-        "CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date)"
-      ).run();
-      // 종목 고정 ID(exercise_id) 마이그레이션: db:<targets.id> / custom:<uuid>.
-      // 기존 기록은 종목명·별칭으로 DB ID를 찾아 채우고, DB에 없으면 custom:<이름>.
+      const baseDdls = [
+        { sql: WORKOUT_DDL, binds: [] },
+        { sql: EXERCISE_TARGETS_DDL, binds: [] },
+        { sql: EXERCISE_ALIASES_DDL, binds: [] },
+        { sql: "CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date)", binds: [] },
+      ];
+      const exIdIdxSql = `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
+         ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`;
+      // 최신 DB는 DDL·인덱스 5개를 1회 batch 왕복으로 끝내고, exercise_id 열이 없는 구 DB만 ALTER 후 인덱스를 만든다.
       try {
-        await db.prepare("ALTER TABLE workout_logs ADD COLUMN exercise_id TEXT").run();
-      } catch { /* 이미 있음 */ }
-      await db.prepare(
-        `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
-         ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`
-      ).run();
+        await execBatch(db, [...baseDdls, { sql: exIdIdxSql, binds: [] }]);
+      } catch {
+        await execBatch(db, baseDdls);
+        try {
+          await db.prepare("ALTER TABLE workout_logs ADD COLUMN exercise_id TEXT").run();
+        } catch { /* 이미 있음 */ }
+        await db.prepare(exIdIdxSql).run();
+      }
       const uid = uidOf(db);
       const migrated = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_logs_migrated'"
@@ -6724,25 +6727,32 @@ function ensureWorkouts(db) {
         const targetCount = (await db.prepare(
           "SELECT COUNT(*) AS c FROM exercise_muscle_targets").first())?.c || 0;
         if (targetCount > 0) {
-          await db.prepare(
-            `UPDATE workout_logs SET exercise_id = 'db:' || (
-               SELECT id FROM exercise_muscle_targets
-               WHERE exercise = workout_logs.exercise)
-             WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
-               SELECT 1 FROM exercise_muscle_targets
-               WHERE exercise = workout_logs.exercise)`).bind(uid).run();
-          await db.prepare(
-            `UPDATE workout_logs SET exercise_id = 'db:' || (
-               SELECT t.id FROM exercise_target_aliases a
-               JOIN exercise_muscle_targets t ON t.exercise = a.exercise
-               WHERE a.alias = workout_logs.exercise)
-             WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
-               SELECT 1 FROM exercise_target_aliases a
-               JOIN exercise_muscle_targets t ON t.exercise = a.exercise
-               WHERE a.alias = workout_logs.exercise)`).bind(uid).run();
-          await db.prepare(
-            "UPDATE workout_logs SET exercise_id = 'custom:' || exercise WHERE user_id = ? AND exercise_id IS NULL"
-          ).bind(uid).run();
+          await execBatch(db, [
+            {
+              sql: `UPDATE workout_logs SET exercise_id = 'db:' || (
+                      SELECT id FROM exercise_muscle_targets
+                      WHERE exercise = workout_logs.exercise)
+                    WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
+                      SELECT 1 FROM exercise_muscle_targets
+                      WHERE exercise = workout_logs.exercise)`,
+              binds: [uid],
+            },
+            {
+              sql: `UPDATE workout_logs SET exercise_id = 'db:' || (
+                      SELECT t.id FROM exercise_target_aliases a
+                      JOIN exercise_muscle_targets t ON t.exercise = a.exercise
+                      WHERE a.alias = workout_logs.exercise)
+                    WHERE user_id = ? AND exercise_id IS NULL AND EXISTS (
+                      SELECT 1 FROM exercise_target_aliases a
+                      JOIN exercise_muscle_targets t ON t.exercise = a.exercise
+                      WHERE a.alias = workout_logs.exercise)`,
+              binds: [uid],
+            },
+            {
+              sql: "UPDATE workout_logs SET exercise_id = 'custom:' || exercise WHERE user_id = ? AND exercise_id IS NULL",
+              binds: [uid],
+            },
+          ]);
         }
         await db.prepare(
           `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_logs_migrated', '1')
@@ -6757,20 +6767,22 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
   // 운동 기록은 로그인 세션 전용 (API 토큰 화이트리스트에도 없음)
   if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
   await ensureWorkouts(db);
-  // 종목 타깃 비율: 종목명과 별칭(루틴 표기) 모두 같은 비율로 내려준다
+  // 종목 타깃 비율: 종목명과 별칭(루틴 표기) 모두 같은 비율로 내려준다 (2개 SELECT 병렬 실행)
   if (segs.length === 2 && segs[1] === "targets" && request.method === "GET") {
-    const rows = (await db.prepare(
-      "SELECT id, exercise, status, targets FROM exercise_muscle_targets ORDER BY id"
-    ).all()).results;
-    const aliases = (await db.prepare(
-      "SELECT alias, exercise FROM exercise_target_aliases"
-    ).all()).results;
+    const [targetRes, aliasRes] = await Promise.all([
+      db.prepare("SELECT id, exercise, status, targets FROM exercise_muscle_targets ORDER BY id").all(),
+      db.prepare("SELECT alias, exercise FROM exercise_target_aliases").all(),
+    ]);
+    const rows = targetRes.results || [];
+    const aliases = aliasRes.results || [];
     const targets = {};
     const status = {};
     const ids = {};
+    let mapped = 0;
     for (const row of rows) {
       status[row.exercise] = row.status;
       ids[row.exercise] = row.id;
+      if (row.status === "mapped") mapped += 1;
       try {
         targets[row.exercise] = JSON.parse(row.targets)
           .map((t) => [t.muscle, t.percentage]);
@@ -6784,8 +6796,8 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     }
     return json({
       count: rows.length,
-      mapped: rows.filter((r) => r.status === "mapped").length,
-      excluded: rows.filter((r) => r.status !== "mapped").length,
+      mapped,
+      excluded: rows.length - mapped,
       targets, aliases: aliasMap, status, ids,
     });
   }
@@ -7223,7 +7235,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
   if (request.method === "GET" && segs.length === 1) {
     const from = url.searchParams.get("from") || "";
     const to = url.searchParams.get("to") || "";
-    if (!WORKOUT_DATE_RE.test(from) || !WORKOUT_DATE_RE.test(to) || from > to) {
+    if (!isValidDateStr(from) || !isValidDateStr(to) || from > to) {
       throw new HttpError(400, "조회 기간이 올바르지 않습니다.");
     }
     const rows = (await db.prepare(
@@ -7260,13 +7272,14 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
     }
     const toFailure = b.to_failure ? 1 : 0;
     const done = b.done ? 1 : 0;
+    const uid = uidOf(db);
     const findWorkoutBefore = () => exerciseId
       ? db.prepare(
         "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise_id = ? AND set_no = ?"
-      ).bind(uidOf(db), date, exerciseId, setNo).first()
+      ).bind(uid, date, exerciseId, setNo).first()
       : db.prepare(
         "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
-      ).bind(uidOf(db), date, exercise, setNo).first();
+      ).bind(uid, date, exercise, setNo).first();
     // 기록 연결은 종목 고정 ID 기준 (구버전 클라이언트는 종목명 폴백)
     let before = await findWorkoutBefore();
     // 횟수가 0이거나 비어 있으면 기록하지 않는다. 기존 기록이 있으면 지운다.
@@ -7274,37 +7287,50 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
       if (before) {
         await atomicWrite(db, [{
           sql: "DELETE FROM workout_logs WHERE id = ? AND user_id = ?",
-          binds: [before.id, uidOf(db)],
+          binds: [before.id, uid],
         }], [rowChangeDesc(actor, "workout_logs", before, null)]);
       }
       return json({ ok: true, deleted: !!before, item: null });
     }
     const now = new Date().toISOString();
-    if (before) {
-      const after = { ...before, user_id: uidOf(db), date, exercise,
-        exercise_id: exerciseId ?? before?.exercise_id ?? null,
+    const updateExistingWorkout = async (existing) => {
+      const nextExId = exerciseId ?? existing.exercise_id ?? null;
+      // 동일 값 재전송은 불필요한 D1 쓰기와 변경 기록 중복을 건너뛴다.
+      if (existing.exercise === exercise
+        && (existing.exercise_id ?? null) === nextExId
+        && (existing.weight ?? null) === weight
+        && (existing.reps ?? null) === reps
+        && Number(existing.to_failure || 0) === toFailure
+        && Number(existing.done || 0) === done) {
+        return json({ ok: true, item: existing, unchanged: true });
+      }
+      const after = {
+        ...existing, user_id: uid, date, exercise, exercise_id: nextExId,
         set_no: setNo, weight, reps, to_failure: toFailure, done,
-        created_at: before.created_at || now, updated_at: now };
+        created_at: existing.created_at || now, updated_at: now,
+      };
       await atomicWrite(db, [{
         sql: `UPDATE workout_logs
               SET exercise = ?, exercise_id = ?, weight = ?, reps = ?,
                   to_failure = ?, done = ?, updated_at = ?
               WHERE id = ? AND user_id = ?`,
-        binds: [exercise, after.exercise_id, weight, reps, toFailure, done, now, before.id, uidOf(db)],
-      }], [rowChangeDesc(actor, "workout_logs", before, after)]);
+        binds: [exercise, after.exercise_id, weight, reps, toFailure, done, now, existing.id, uid],
+      }], [rowChangeDesc(actor, "workout_logs", existing, after)]);
       return json({ ok: true, item: after });
-    }
+    };
+    if (before) return updateExistingWorkout(before);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const after = { id: null, user_id: uidOf(db), date, exercise,
-        exercise_id: exerciseId ?? null,
+      const after = {
+        id: null, user_id: uid, date, exercise, exercise_id: exerciseId ?? null,
         set_no: setNo, weight, reps, to_failure: toFailure, done,
-        created_at: now, updated_at: now };
+        created_at: now, updated_at: now,
+      };
       try {
         const results = await atomicWrite(db, [{
           sql: `INSERT INTO workout_logs
              (user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          binds: [uidOf(db), date, exercise, after.exercise_id, setNo, weight, reps,
+          binds: [uid, date, exercise, after.exercise_id, setNo, weight, reps,
             toFailure, done, now, now],
         }], [rowChangeDesc(actor, "workout_logs", null, after, null, false, true)]);
         after.id = Number(results[0]?.meta?.last_row_id);
@@ -7313,21 +7339,8 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         const msg = String(e?.message || e);
         if (!/UNIQUE constraint failed/i.test(msg)) throw e;
         before = await findWorkoutBefore();
-        if (before) {
-          const updated = { ...before, user_id: uidOf(db), date, exercise,
-            exercise_id: exerciseId ?? before.exercise_id ?? null,
-            set_no: setNo, weight, reps, to_failure: toFailure, done,
-            created_at: before.created_at || now, updated_at: now };
-          await atomicWrite(db, [{
-            sql: `UPDATE workout_logs
-                  SET exercise = ?, exercise_id = ?, weight = ?, reps = ?,
-                      to_failure = ?, done = ?, updated_at = ?
-                  WHERE id = ? AND user_id = ?`,
-            binds: [exercise, updated.exercise_id, weight, reps, toFailure, done, now, before.id, uidOf(db)],
-          }], [rowChangeDesc(actor, "workout_logs", before, updated)]);
-          return json({ ok: true, item: updated });
-        }
-        if (attempt === 2) throw e;
+        if (before) return updateExistingWorkout(before);
+        if (attempt === 1) throw e;
       }
     }
   }

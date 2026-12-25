@@ -138,9 +138,10 @@ check("RULES.md 존재 및 WORKOUT_RULES.md 연결",
   read("RULES.md").includes("동시 수정 잠금") && read("RULES.md").includes("WORKOUT_RULES.md"));
 
 // --- 운동 공식·규칙 정본 체계 (WORKOUT_RULES.md + public/js/workout-rules.js) ---
-const { WORKOUT_RULES } = await import("../public/js/workout-rules.js");
+const { WORKOUT_RULES, BODY_SHAPE_GROUPS } = await import("../public/js/workout-rules.js");
 const workoutRulesDoc = read("WORKOUT_RULES.md");
 const workoutViewSrc = read("public/js/views/workout.js");
+const workoutShareModSrc = read("public/js/workout-share.js");
 check("WORKOUT_RULES.md 정본 문서 및 핵심 공식 기재",
   workoutRulesDoc.includes("public/js/workout-rules.js")
   && workoutRulesDoc.includes("Brzycki")
@@ -150,12 +151,16 @@ check("WORKOUT_RULES.md 정본 문서 및 핵심 공식 기재",
 check("WORKOUT_RULES 정본 객체 동결·구간별 1RM·자극 총량·피로도 구성",
   Object.isFrozen(WORKOUT_RULES)
   && Object.isFrozen(WORKOUT_RULES.oneRm.tiers)
+  && Object.isFrozen(BODY_SHAPE_GROUPS)
   && WORKOUT_RULES.oneRm.tiers.map((t) => t.id).join("/") === "brzycki/epley/oconner"
   && WORKOUT_RULES.stimulus.loadRefKg > 0
   && WORKOUT_RULES.routine.minCycleDays === 2
   && WORKOUT_RULES.routine.maxCycleDays === 7);
-check("workout.js는 workout-rules.js 정본을 참조하고 공식을 중복 하드코딩하지 않음",
+check("workout.js는 workout-rules.js·workout-share.js 정본을 참조하고 공식을 중복 하드코딩하지 않음",
   workoutViewSrc.includes('from "../workout-rules.js"')
+  && workoutViewSrc.includes('from "../workout-share.js"')
+  && workoutShareModSrc.includes("BODY_SHAPE_GROUPS")
+  && !workoutViewSrc.includes("const SHAPE_GROUPS =")
   && workoutViewSrc.includes("workoutCalcSummaryRows()")
   && !workoutViewSrc.includes("export function estimateSet1RM(")
   && !workoutViewSrc.includes("export function workoutSetStimulus(")

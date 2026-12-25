@@ -206,6 +206,14 @@ export const MAX_WORKOUT_REST_DAYS = WORKOUT_RULES.routine.maxRestDays;
 export const MIN_WORKOUT_CYCLE_DAYS = WORKOUT_RULES.routine.minCycleDays;
 export const MAX_WORKOUT_CYCLE_DAYS = WORKOUT_RULES.routine.maxCycleDays;
 export const FATIGUE_TYPE_I = WORKOUT_RULES.fatigue.typeI;
+// 신체도 SVG 구획 하나가 여러 세부 근육을 묶는 영역 정본 (피로도·공유 카드 공통)
+export const BODY_SHAPE_GROUPS = deepFreeze({
+  "전완": ["전완 굴곡근", "전완 신전근"],
+  "승모근 중·하부": ["승모근 중부", "승모근 하부"],
+  "광배근 상·하부": ["광배근 상부", "광배근 하부"],
+  "대둔근·중둔근": ["대둔근", "중둔근"],
+  "반건양근·반막양근": ["반건양근", "반막양근"],
+});
 
 export function fatigueRecoveryOf(part) {
   const { defaultTypeI, tauBase, tauSlope, typeI: typeIMap, susceptibility } = WORKOUT_RULES.fatigue;

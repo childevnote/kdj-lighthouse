@@ -85,8 +85,8 @@ KDJ Lighthouse 운동 메뉴의 계산 공식·계수·데이터 규칙 정본.
 - **오늘만 종목 추가 (`dailyExtra`)**: 운동 탭에서 추가한 종목은 해당 날짜 `dailyExtra`에만 저장해 루틴 원본을 수정하지 않는다(최대 `60일` 보관).
 - **자극 비율 정본**: D1 `exercise_muscle_targets` · `exercise_target_aliases` (`scripts/seed_exercise_targets.py`). `custom:` ID는 자극 비율을 비워 피로도·주요 부위 계산에서 제외한다.
 
-## 7. 기록 공유 카드 (`WORKOUT_RULES.share`)
+## 7. 기록 공유 카드 (`WORKOUT_RULES.share` · `public/js/workout-share.js`)
 
-- 투명 배경 PNG (`width: 1080`, `minHeight: 1350`, 종목 수에 따라 세로 동적 확장).
-- 포함 요소: 날짜, 주요 부위(자극 총량 기준), 총 볼륨, 완료 세트, 연속 운동주(`N주째`), 전/후면 자극 신체도, 종목별 세트 상세(`N세트 무게 × 횟수`) + 종목 총볼륨 + (의미 있는 종목만) `e1RM`.
+- 투명 배경 PNG (`width: 1080`, `minHeight: 1350`, 종목 수에 따라 세로 동적 확장). SVG 생성·PNG 변환·공유 모달은 `public/js/workout-share.js`에 분리되어 있다.
+- 포함 요소: 날짜, 주요 부위(자극 총량 기준), 총 볼륨, 완료 세트, 연속 운동주(`N주째`), 전/후면 자극 신체도(`BODY_SHAPE_GROUPS` 공유), 종목별 세트 상세(`N세트 무게 × 횟수`) + 종목 총볼륨 + (의미 있는 종목만) `e1RM`.
 - **제외 요소**: 브랜드 워터마크(`KDJ LIGHTHOUSE`), `종목` 문구/개수 요약, 실패지점 표기.
