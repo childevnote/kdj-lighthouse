@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
-import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, estimateSet1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
+import { WORKOUT_DAYS, workoutRoutineForDate, workoutRestDow, workoutRestDows, workoutPlanWithRestDows, MAX_WORKOUT_REST_DAYS, muscleFatigue, muscleText, exercisesOfPlan, exercisesOfPlanForDate, withDailyExtra, removeDailyExtraItem, normalizeDailyExtra, FATIGUE_FRONT_GROUPS, FATIGUE_BACK_GROUPS, expandMuscleParts, MUSCLE_UNMAPPED, exerciseMuscles, routineTargetParts, normalizeWorkoutPlan, workoutPlanPayload, WORKOUT_TABS, workoutVolumeSeries, workoutStreakWeeks, WORKOUT_VOLUME_MODES, bodyweightLoadFactor, workoutSetVolume, isAssistedExercise, isBodyweightExercise, isDumbbellExercise, estimateSet1RM, estimateBig3, big3MuscleSimilarity, routineWeeklyStats, parseRoutineTargetReps, WORKOUT_ROUTINE_STAT_MODES, normalizeWeightsMap, workoutSetLoadLabel, isWorkoutSetRecorded, emptyWorkoutRoutineFields, workoutPlanWithRoutine, isRoutineDraftDirty, normalizeRoutineDraft, WORKOUT_MUSCLE_GROUPS, WORKOUT_GROUP_MIN_SHARE, exerciseGroupShare, muscleGroupOfPart, workoutHistoryPartSummary, fatigueRecoveryOf, FATIGUE_TYPE_I, createLatestWinsQueue, workoutDaysOf } from "../public/js/views/workout.js";
 import { skeletonHtml, viewShellHtml } from "../public/js/ui.js";
 
 const { check, finish } = createChecker();
@@ -1192,6 +1192,132 @@ check("요약 카드 글자·바 배치 통일",
     && workoutTabSrc.includes('dataAttr: "routine-stat-mode"')
     && workoutTabSrc.includes("patchRoutineStatsUi")
     && workoutTabSrc.includes("bindRoutineStats"));
+}
+
+// 운동 탭 오늘만 종목 추가(dailyExtra): 루틴 자체를 수정하지 않고 날짜별로 분리
+{
+  const basePlan = normalizeWorkoutPlan({
+    name: "푸시풀하체",
+    activeRoutineId: "r-daily",
+    routines: [{
+      id: "r-daily", name: "푸시풀하체", rest: true, restDows: [1], offset: 0,
+      extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {},
+      blank: false, cycleDays: 6,
+      dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"],
+    }],
+  });
+  const dateA = "2026-12-22";
+  const dateB = "2026-12-29";
+  const addedOnce = withDailyExtra(basePlan, dateA, (list) => [
+    ...list,
+    { name: "케이블 크런치", sets: 3, target: "12~15", id: "db:55", muscles: [["상복근", 60], ["하복근", 40]], insertAt: 1 },
+    { name: "행잉 레그 레이즈", sets: 2, target: "", id: "custom:daily-1", muscles: [], insertAt: 3 },
+    { name: "플랭크", sets: 1, target: "60", id: "custom:daily-2", muscles: [] },
+  ]);
+  const listA = exercisesOfPlanForDate(WORKOUT_DAYS[0], addedOnce, dateA);
+  const listB = exercisesOfPlanForDate(WORKOUT_DAYS[0], addedOnce, dateB);
+  const routineOnly = exercisesOfPlan(WORKOUT_DAYS[0], addedOnce.routines[0]);
+  const payload = workoutPlanPayload(addedOnce);
+  check("오늘만 종목 추가: 해당 날짜에만 삽입되고 루틴·다른 날짜는 그대로",
+    listA.length === WORKOUT_DAYS[0].exercises.length + 3
+    && listA[1].name === "케이블 크런치" && listA[1].todayOnly === true && listA[1].custom === false
+    && listA[3].name === "행잉 레그 레이즈"
+    && listA.at(-1).name === "플랭크"
+    && listB.length === WORKOUT_DAYS[0].exercises.length
+    && routineOnly.length === WORKOUT_DAYS[0].exercises.length
+    && !("dailyExtra" in payload.routines[0])
+    && Object.keys(payload.routines[0].extra || {}).length === 0
+    && Object.keys(payload.routines[0].targets || {}).length === 0
+    && Object.keys(payload.routines[0].order || {}).length === 0
+    && !isRoutineDraftDirty(basePlan.routines[0], addedOnce.routines[0]));
+
+  // 첫 번째 끼워넣기 항목 삭제 시 뒤 항목의 insertAt이 1 줄어 원래 자리 유지
+  const afterRemove = withDailyExtra(addedOnce, dateA, (list) => removeDailyExtraItem(list, "케이블 크런치"));
+  const listAfterRemove = exercisesOfPlanForDate(WORKOUT_DAYS[0], afterRemove, dateA);
+  check("오늘만 종목 삭제 시 뒤 항목 위치 유지·빈 날짜 정리",
+    listAfterRemove[2].name === "행잉 레그 레이즈"
+    && listAfterRemove.at(-1).name === "플랭크"
+    && Object.keys(withDailyExtra(afterRemove, dateA, () => []).dailyExtra).length === 0);
+
+  // 중복 이름(루틴과 겹침) 스킵, 비DB/별칭 자극 비율 조회, 타깃 부위 포함
+  const withDup = withDailyExtra(basePlan, dateA, () => [
+    { name: "바벨 벤치프레스", sets: 3, target: "8", id: "db:4", muscles: [["대흉근 중부", 100]] },
+    { name: "별칭 복근", sets: 4, target: "15", id: "db:777", muscles: [["상복근", 100]] },
+  ]);
+  check("오늘만 추가 중복 스킵·자극 비율 및 오늘 타깃 부위 반영",
+    exercisesOfPlanForDate(WORKOUT_DAYS[0], withDup, dateA).length === WORKOUT_DAYS[0].exercises.length + 1
+    && exerciseMuscles("별칭 복근", withDup, {}, "db:777")[0]?.[0] === "상복근"
+    && routineTargetParts(WORKOUT_DAYS[0], withDup, {}, dateA).has("상복근")
+    && !routineTargetParts(WORKOUT_DAYS[0], withDup, {}, dateB).has("상복근"));
+
+  // 최대 60일 보관 상한
+  const manyDates = {};
+  for (let i = 1; i <= 70; i++) {
+    const d = `2026-01-${String(((i - 1) % 28) + 1).padStart(2, "0")}`;
+    const m = i <= 28 ? "01" : i <= 56 ? "02" : "03";
+    manyDates[`2026-${m}-${d.slice(8)}`] = [{ name: "테스트", sets: 1, target: "" }];
+  }
+  const capped = normalizeDailyExtra(manyDates);
+  check("dailyExtra 최대 60일 보관",
+    Object.keys(capped).length === 60
+    && !("2026-01-01" in capped)
+    && "2026-03-14" in capped);
+
+  // 서버 API: 저장·루틴 미수정·생략 시 유지·null 삭제·유효성 검증
+  const baseApiPlan = {
+    name: "푸시풀하체",
+    activeRoutineId: "r-api-daily",
+    routines: [{
+      id: "r-api-daily", name: "푸시풀하체", rest: true, restDows: [1], offset: 0,
+      extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {},
+      blank: false, cycleDays: 6,
+      dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"],
+    }],
+    dailyExtra: {
+      [todayKst]: [
+        { name: "케이블 크런치", sets: 3, target: "12~15", id: "db:55", muscles: [["상복근", 60], ["하복근", 40]], insertAt: 2 },
+      ],
+    },
+  };
+  let rd = await call("PUT", "/api/workouts/plan", { ...baseApiPlan, skip_history: true });
+  check("서버 dailyExtra 저장 및 루틴 분리",
+    rd.status === 200
+    && rd.data.plan.dailyExtra?.[todayKst]?.[0]?.name === "케이블 크런치"
+    && rd.data.plan.dailyExtra[todayKst][0].insertAt === 2
+    && !("dailyExtra" in rd.data.plan.routines[0])
+    && Object.keys(rd.data.plan.routines[0].extra || {}).length === 0);
+
+  const { dailyExtra: _omitted, ...withoutDaily } = baseApiPlan;
+  rd = await call("PUT", "/api/workouts/plan", withoutDaily);
+  check("서버 dailyExtra 생략 시 기존 값 유지",
+    rd.status === 200 && rd.data.plan.dailyExtra?.[todayKst]?.[0]?.name === "케이블 크런치");
+
+  rd = await call("GET", "/api/workouts/plan");
+  check("서버 dailyExtra 조회 유지",
+    rd.status === 200 && rd.data.plan.dailyExtra?.[todayKst]?.[0]?.name === "케이블 크런치");
+
+  rd = await call("PUT", "/api/workouts/plan", { ...baseApiPlan, dailyExtra: { "2026-02-30": [{ name: "x", sets: 1 }] } });
+  check("서버 dailyExtra 잘못된 날짜 거부 400", rd.status === 400);
+
+  rd = await call("PUT", "/api/workouts/plan", { ...baseApiPlan, dailyExtra: { [todayKst]: [{ name: "x", sets: 3, insertAt: 99 }] } });
+  check("서버 dailyExtra 잘못된 위치 거부 400", rd.status === 400);
+
+  rd = await call("PUT", "/api/workouts/plan", { ...baseApiPlan, dailyExtra: { [todayKst]: [{ name: "중복", sets: 1 }, { name: "중복", sets: 2 }] } });
+  check("서버 dailyExtra 중복 종목명 거부 400", rd.status === 400);
+
+  rd = await call("PUT", "/api/workouts/plan", { ...baseApiPlan, dailyExtra: null });
+  check("서버 dailyExtra 명시적 null 전체 비우기",
+    rd.status === 200 && Object.keys(rd.data.plan.dailyExtra || {}).length === 0);
+
+  // UI 계약: 운동 탭은 오늘만 추가 문구·배지·dailyExtra 경로 사용
+  check("운동 탭 오늘만 추가 UI 및 분기",
+    workoutTabSrc.includes('+ 오늘만 종목 추가')
+    && workoutTabSrc.includes('오늘만 추가')
+    && workoutTabSrc.includes('data-today-only="1"')
+    && workoutTabSrc.includes('if (isTodayMode)')
+    && workoutTabSrc.includes('if (current.todayOnly)')
+    && workoutTabSrc.includes('if (btn.dataset.todayOnly === "1")')
+    && workoutTabSrc.includes("루틴 자체는 수정되지 않습니다"));
 }
 
 finish();

@@ -6802,12 +6802,55 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
           offset: 0, extra: {}, sets: {}, replace: {}, targets: {}, weights: {}, order: {}, cycleDays: 6,
           dayTitles: ["푸시", "풀", "하체", "푸시", "풀", "하체·복근"] }],
         bodyWeightKg: null, skeletalMuscleKg: null,
-        bodyWeightHistory: [], skeletalMuscleHistory: [] };
+        bodyWeightHistory: [], skeletalMuscleHistory: [], dailyExtra: {} };
       if (row) { try { plan = { ...plan, ...JSON.parse(row.value) }; } catch { /* 기본값 유지 */ } }
       return json({ plan });
     }
     if (request.method === "PUT") {
       const b = await parseJsonBody(request);
+      const parseExtraItem = (item, { defaultTarget = "10~12", allowInsertAt = false } = {}) => {
+        const name = String(item?.name || "").trim();
+        const sets = Number(item?.sets);
+        const target = item?.target == null ? defaultTarget : String(item.target).trim();
+        if (!name || name.length > 80) throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
+        if (!Number.isInteger(sets) || sets < 0 || sets > 10) {
+          throw new HttpError(400, "세트 수가 올바르지 않습니다.");
+        }
+        if (target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
+        let muscles;
+        if (item?.muscles != null) {
+          if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
+            throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
+          }
+          muscles = item.muscles.map((m) => {
+            const part = String(Array.isArray(m) ? m[0] : "").trim();
+            const pct = Number(Array.isArray(m) ? m[1] : NaN);
+            if (!part || part.length > 40 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
+              throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
+            }
+            return [part, pct];
+          });
+          // 빈 배열은 DB에 없는 종목(피로도 제외)을 뜻한다
+          if (muscles.length && muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
+            throw new HttpError(400, "자극 비율 합계는 100%여야 합니다.");
+          }
+        }
+        const exId = item?.id == null ? null : String(item.id).trim();
+        if (exId != null && !/^(db:\d+|custom:[^\s]{1,80})$/.test(exId)) {
+          throw new HttpError(400, "종목 ID 형식이 올바르지 않습니다.");
+        }
+        let insertAt;
+        if (allowInsertAt && item?.insertAt != null) {
+          const idx = Number(item.insertAt);
+          if (!Number.isInteger(idx) || idx < 0 || idx > 40) {
+            throw new HttpError(400, "오늘 추가 종목 위치가 올바르지 않습니다.");
+          }
+          insertAt = idx;
+        }
+        return { name, sets, target, ...(exId ? { id: exId } : {}),
+          ...(muscles ? { muscles } : {}),
+          ...(insertAt !== undefined ? { insertAt } : {}) };
+      };
       // 루틴 하나 = 일주일 사이클(휴식일·할당·DAY별 패턴). routines 목록 전체를
       // 검증해 저장하고, 최상위 필드는 현재 루틴 복사본으로 유지한다.
       const parseRoutine = (src) => {
@@ -6861,40 +6904,7 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         if (!/^[1-6]$/.test(dayKey) || Number(dayKey) > cycleDays || !Array.isArray(list) || list.length > 20) {
           throw new HttpError(400, "추가 종목 형식이 올바르지 않습니다.");
         }
-        extra[dayKey] = list.map((item) => {
-          const name = String(item?.name || "").trim();
-          const sets = Number(item?.sets);
-          const target = item?.target == null ? "10~12" : String(item.target).trim();
-          if (!name || name.length > 80) throw new HttpError(400, "운동 이름이 올바르지 않습니다.");
-          if (!Number.isInteger(sets) || sets < 0 || sets > 10) {
-            throw new HttpError(400, "세트 수가 올바르지 않습니다.");
-          }
-          if (target.length > 20) throw new HttpError(400, "목표 횟수가 올바르지 않습니다.");
-          let muscles;
-          if (item?.muscles != null) {
-            if (!Array.isArray(item.muscles) || item.muscles.length > 12) {
-              throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
-            }
-            muscles = item.muscles.map((m) => {
-              const part = String(Array.isArray(m) ? m[0] : "").trim();
-              const pct = Number(Array.isArray(m) ? m[1] : NaN);
-              if (!part || part.length > 40 || !Number.isFinite(pct) || pct < 0 || pct > 100) {
-                throw new HttpError(400, "자극 비율 형식이 올바르지 않습니다.");
-              }
-              return [part, pct];
-            });
-            // 빈 배열은 DB에 없는 종목(피로도 제외)을 뜻한다
-            if (muscles.length && muscles.reduce((sum, [, pct]) => sum + pct, 0) !== 100) {
-              throw new HttpError(400, "자극 비율 합계는 100%여야 합니다.");
-            }
-          }
-          const exId = item?.id == null ? null : String(item.id).trim();
-          if (exId != null && !/^(db:\d+|custom:[^\s]{1,80})$/.test(exId)) {
-            throw new HttpError(400, "종목 ID 형식이 올바르지 않습니다.");
-          }
-          return { name, sets, target, ...(exId ? { id: exId } : {}),
-            ...(muscles ? { muscles } : {}) };
-        });
+        extra[dayKey] = list.map((item) => parseExtraItem(item, { defaultTarget: "10~12" }));
       }
       // 기본 종목 세트 수 조정: sets[DAY][종목명] = 0~10 (0이면 종목 삭제)
       const setsIn = src?.sets && typeof src.sets === "object" && !Array.isArray(src.sets) ? src.sets : {};
@@ -7118,10 +7128,51 @@ async function handleWorkouts(request, env, db, url, segs, actor) {
         "체중은 20~300kg 사이여야 합니다.");
       const sm = resolveBodyMetric("skeletalMuscleKg", "skeletalMuscleHistory", 5, 150,
         "골격근량은 5~150kg 사이여야 합니다.");
+      // 운동 탭에서 오늘만 추가한 종목(날짜별): 루틴 자체(routines[])는 수정하지 않는다.
+      // PUT이어도 필드를 생략하면 기존 값을 유지한다 (명시적 null은 전체 비우기).
+      const sanitizeDailyExtra = (raw, { strict = true } = {}) => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          if (strict) throw new HttpError(400, "오늘 추가 종목 형식이 올바르지 않습니다.");
+          return {};
+        }
+        const entries = [];
+        for (const [dateKey, list] of Object.entries(raw)) {
+          if (!isValidDateStr(dateKey)) {
+            if (strict) throw new HttpError(400, "오늘 추가 종목 날짜가 올바르지 않습니다.");
+            continue;
+          }
+          if (!Array.isArray(list) || list.length > 20) {
+            if (strict) throw new HttpError(400, "오늘 추가 종목 형식이 올바르지 않습니다.");
+            continue;
+          }
+          const items = [];
+          for (const item of list) {
+            try {
+              items.push(parseExtraItem(item, { defaultTarget: "", allowInsertAt: true }));
+            } catch (e) {
+              if (strict) throw e;
+            }
+          }
+          if (new Set(items.map((x) => x.name)).size !== items.length) {
+            if (strict) throw new HttpError(400, "오늘 추가 종목 이름이 중복됩니다.");
+            continue;
+          }
+          if (items.length) entries.push([dateKey, items]);
+        }
+        entries.sort((a, c) => a[0].localeCompare(c[0]));
+        const out = {};
+        for (const [dateKey, items] of entries.slice(-60)) out[dateKey] = items;
+        return out;
+      };
+      const hasDailyExtra = Object.prototype.hasOwnProperty.call(b, "dailyExtra") && b.dailyExtra !== undefined;
+      const dailyExtra = hasDailyExtra
+        ? (b.dailyExtra === null ? {} : sanitizeDailyExtra(b.dailyExtra, { strict: true }))
+        : sanitizeDailyExtra(prevPlan?.dailyExtra, { strict: false });
       const plan = {
         ...fields, name, activeRoutineId, routines,
         bodyWeightKg: bw.val, skeletalMuscleKg: sm.val,
         bodyWeightHistory: bw.hist, skeletalMuscleHistory: sm.hist,
+        dailyExtra,
       };
       // 종목 교체처럼 사용자가 화면에서 한 가벼운 변경은 변경 기록을 남기지 않는다.
       // 기록 생략은 세션 사용자 요청에서만 허용한다 (API 토큰·스킬은 항상 기록).
