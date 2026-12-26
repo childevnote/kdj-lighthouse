@@ -7108,168 +7108,7 @@ async function handleReports(request, env, db, url, segs, actor) {
   return null;
 }
 
-// src/worker/index.js
-async function handleAdminHistory(request, env, db, url, segs) {
-  if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-  await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
-  if (request.method === "GET" && segs.length === 2) {
-    const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
-    const offset = clampInt(url.searchParams.get("offset"), 0, 0, 1e5);
-    const menu = (url.searchParams.get("menu") || "").trim();
-    const actor = (url.searchParams.get("actor") || "").trim();
-    const q = (url.searchParams.get("q") || "").trim();
-    const from = (url.searchParams.get("from") || "").trim();
-    const to = (url.searchParams.get("to") || "").trim();
-    let where = "user_id = ?";
-    const binds = [uidOf(db)];
-    if (menu) {
-      where += " AND menu = ?";
-      binds.push(menu);
-    }
-    if (actor) {
-      where += " AND actor = ?";
-      binds.push(actor);
-    }
-    if (q) {
-      where += " AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')";
-      binds.push(likePat(q), likePat(q));
-    }
-    if (from) {
-      where += " AND created_at >= ?";
-      binds.push(from);
-    }
-    if (to) {
-      where += " AND created_at <= ?";
-      binds.push(to);
-    }
-    const [rowsRes, countRes, menusRes] = await Promise.all([
-      db.prepare(`SELECT id, created_at, actor, entity, entity_id, menu, title, action,
-                    summary, batch_id, restored_from,
-                    (before_json IS NOT NULL) AS has_before,
-                    (after_json IS NOT NULL) AS has_after
-                  FROM history WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all(),
-      db.prepare(`SELECT COUNT(*) AS c FROM history WHERE ${where}`).bind(...binds).first(),
-      db.prepare("SELECT DISTINCT menu FROM history WHERE user_id = ? ORDER BY menu").bind(uidOf(db)).all()
-    ]);
-    return json({
-      history: rowsRes.results,
-      total: countRes?.c ?? 0,
-      menus: menusRes.results.map((r) => r.menu)
-    });
-  }
-  if (segs.length === 3 && segs[2] === "prune" && request.method === "POST") {
-    const cutoff = historyCutoffIso();
-    const stat = await db.prepare(
-      `SELECT COUNT(*) AS c, MIN(created_at) AS oldest, MAX(created_at) AS newest,
-              COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS bytes
-       FROM history WHERE user_id = ? AND created_at < ?`
-    ).bind(uidOf(db), cutoff).first();
-    const count = stat?.c ?? 0;
-    if (count > 0) {
-      await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?").bind(uidOf(db), cutoff).run();
-      markHistoryPruned(uidOf(db));
-      await recordHistory(db, {
-        actor: "\uC0AC\uC6A9\uC790",
-        entity: "history",
-        entityId: null,
-        menu: "\uAD00\uB9AC",
-        title: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC",
-        action: "\uC0AD\uC81C",
-        summary: `\uC624\uB798\uB41C \uBCC0\uACBD \uAE30\uB85D ${count}\uAC74 \uC815\uB9AC (${HISTORY_RETENTION_DAYS}\uC77C \uC774\uC804, \uBCF5\uC6D0 \uBD88\uAC00)`,
-        before: { pruned: count, cutoff, oldest: stat.oldest, newest: stat.newest },
-        after: null
-      });
-    }
-    return json({
-      ok: true,
-      deleted: count,
-      cutoff,
-      retention_days: HISTORY_RETENTION_DAYS,
-      freed_est_bytes: stat?.bytes ?? 0,
-      oldest: stat?.oldest ?? null,
-      newest: stat?.newest ?? null
-    });
-  }
-  if (segs.length === 4 && segs[3] === "preview" && request.method === "GET") {
-    const id = parsePositiveInt(segs[2]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const mode = url.searchParams.get("mode") === "point" ? "point" : "single";
-    const target = await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).first();
-    if (!target) return json({ error: "not found" }, 404);
-    if (target.entity === "passkeys") {
-      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (target.entity === "files") {
-      return json({ error: "\uC0AD\uC81C\uB41C \uD30C\uC77C\uC740 \uB370\uC774\uD130\uAC00 \uBCF4\uAD00\uB418\uC9C0 \uC54A\uC544 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (target.entity === "history") {
-      return json({ error: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (mode === "single" && isUnrestorableSettingRow(target)) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const rows = mode === "point" ? (await db.prepare(
-      "SELECT id, created_at, actor, menu, title, action, summary FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
-    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : [target];
-    const laterSame = mode === "single" ? (await db.prepare(
-      "SELECT COUNT(*) AS c FROM history WHERE user_id = ? AND entity = ? AND entity_id IS ? AND id > ?"
-    ).bind(uidOf(db), target.entity, target.entity_id, id).first())?.c ?? 0 : 0;
-    return json({
-      mode,
-      count: rows.length,
-      over_limit: rows.length > RESTORE_POINT_LIMIT,
-      later_same_entity: laterSame,
-      items: rows.slice(0, 50).map((r) => ({
-        id: r.id,
-        created_at: r.created_at,
-        actor: r.actor,
-        menu: r.menu,
-        title: r.title,
-        action: r.action,
-        summary: r.summary
-      }))
-    });
-  }
-  if (segs.length === 4 && segs[3] === "restore" && request.method === "POST") {
-    const id = parsePositiveInt(segs[2]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const b = await parseJsonBody(request).catch(() => ({}));
-    const mode = b.mode === "point" ? "point" : "single";
-    const rows = mode === "point" ? (await db.prepare(
-      "SELECT * FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
-    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : (await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).all()).results;
-    if (!rows.length) return json({ error: "not found" }, 404);
-    if (rows.length > RESTORE_POINT_LIMIT) {
-      return json({ error: `\uD55C \uBC88\uC5D0 ${RESTORE_POINT_LIMIT}\uAC74\uAE4C\uC9C0\uB9CC \uBCF5\uC6D0\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uB354 \uCD5C\uADFC \uC2DC\uC810\uC744 \uC120\uD0DD\uD574\uC8FC\uC138\uC694.` }, 400);
-    }
-    if (rows.some((r) => r.entity === "passkeys")) {
-      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (rows.some((r) => r.entity === "files" || r.entity === "history")) {
-      return json({ error: "\uD30C\uC77C \uC0AD\uC81C\xB7\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (mode === "single" && isUnrestorableSettingRow(rows[0])) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const restorableRows = mode === "point" ? rows.filter((r) => !isUnrestorableSettingRow(r)) : rows;
-    if (!restorableRows.length) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const batchId = "restore-" + Date.now().toString(36) + "-" + crypto.randomUUID().slice(0, 8);
-    const descs = [];
-    for (const row of restorableRows) {
-      const current = await currentStateOf(db, row);
-      descs.push(...inverseDescs(row, current, batchId, uidOf(db)));
-    }
-    await execBatch(db, descs);
-    return json({ ok: true, restored: restorableRows.length, batch_id: batchId });
-  }
-  return null;
-}
-async function sha256Hex(text) {
-  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
+// src/worker/lib/expense_parsers.js
 var EXPENSE_TYPE_RULES = [
   [["\uC8FC\uC810", "\uD638\uD504", "\uC220\uC9D1", "\uBC14", "\uD3EC\uCC28", "\uC774\uC790\uCE74\uC57C"], "\uC8FC\uC810"],
   [["\uC2A4\uD0C0\uBC85\uC2A4", "\uCEE4\uD53C", "\uCE74\uD398", "\uD22C\uC378", "\uC774\uB514\uC57C", "\uBA54\uAC00\uCEE4\uD53C", "\uCEF4\uD3EC\uC988"], "\uCEE4\uD53C\uC804\uBB38\uC810"],
@@ -7979,6 +7818,254 @@ function parsePhotoExpenseOcr(text) {
   });
   return { format: "toss", items, skipped, diag: tossDiag() };
 }
+var MERCHANT_ALIASES = [
+  [/지에스/g, "gs"],
+  [/씨유/g, "cu"],
+  [/세븐일레븐/g, "7eleven"],
+  [/이마트/g, "emart"],
+  [/스타벅스/g, "starbucks"],
+  [/맥도날드/g, "mcdonalds"],
+  [/버거킹/g, "burgerking"],
+  [/올리브영/g, "oliveyoung"],
+  [/다이소/g, "daiso"]
+];
+function normalizeMerchant(s) {
+  let t = String(s || "").toLowerCase().replace(/\([^)]*\)/g, "").replace(/주식회사|㈜/g, "");
+  for (const [re, rep] of MERCHANT_ALIASES) t = t.replace(re, rep);
+  return t.replace(/[\s·•・.,()[\]{}'"“”‘’\-_/\\|&+*<>]/g, "");
+}
+function parseTossPointOcr(text) {
+  const flat = String(text || "").replace(/\s+/g, " ").trim();
+  const items = [];
+  let skipped = 0;
+  const skippedReasons = { unattributable: 0, point_payment: 0, no_amount: 0, no_merchant: 0, no_date: 0 };
+  const skip = (reason) => {
+    skipped++;
+    skippedReasons[reason]++;
+  };
+  const isForm = /토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기/.test(flat) && !/\d{4}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}\s*거래/.test(flat);
+  if (!isForm) return { isForm: false, items, skipped, skipped_reasons: skippedReasons };
+  const now = kstNow();
+  const pad = (n) => String(n).padStart(2, "0");
+  const titleRe = /(토스프라임\s*캐시백|페이스페이\s*적립|카드\s*캐시백|쓸\s*때마다\s*돌려받기|캐시백|적립|결제)/g;
+  const titles = [...flat.matchAll(titleRe)];
+  const markerRe = /(\d{1,2})\s*월\s*(\d{1,2})\s*일|(\d{1,2})\s*월|(\d{1,2})\s*일/g;
+  const markers = [...flat.matchAll(markerRe)].map((m) => ({
+    index: m.index,
+    end: m.index + m[0].length,
+    mo: m[1] ? Number(m[1]) : m[3] ? Number(m[3]) : null,
+    d: m[2] ? Number(m[2]) : m[4] ? Number(m[4]) : null
+  })).filter((m) => (m.mo == null || m.mo >= 1 && m.mo <= 12) && (m.d == null || m.d >= 1 && m.d <= 31));
+  const cleanMerchant = (seg) => seg.replace(/[-+−–—]?\s*\d[\d,]*\s*원/g, " ").replace(/(?<![\d,:])\d{1,6}(?![\d,:])/g, " ").replace(/\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}\s*월|\d{1,2}\s*일/g, " ").replace(/\d{1,2}:\d{2}/g, " ").replace(/포인트\s*잔액|잔액|포인트\s*내역|내역|전체/g, " ").replace(/[·•|]/g, " ").replace(/\s+/g, " ").trim();
+  const state = { mo: null, d: null };
+  const consumed = /* @__PURE__ */ new Set();
+  const applyMarker = (m) => {
+    if (m.mo != null && m.d != null) {
+      state.mo = m.mo;
+      state.d = m.d;
+    } else if (m.mo != null) {
+      state.mo = m.mo;
+      state.d = null;
+    } else if (m.d != null) {
+      state.d = m.d;
+    }
+  };
+  const amountRe = /([-+−–—])?\s*(\d{1,3}(?:,\s?\d{3})+|\d[\d,]*)\s*원|([-+−–—])?\s*(\d{1,3}(?:,\s?\d{3})+)(?!\s*일)/g;
+  const allAmounts = [...flat.matchAll(amountRe)].map((m) => ({
+    index: m.index,
+    end: m.index + m[0].length,
+    negative: !!(m[1] || m[3]) && (m[1] || m[3]) !== "+",
+    value: Number((m[2] || m[4]).replace(/[,\s]/g, ""))
+  }));
+  const bareNumbers = [...flat.matchAll(/(?<![\d,:])(\d{1,6})(?![\d,:])/g)].map((m) => ({ index: m.index, end: m.index + m[0].length, value: Number(m[1]) })).filter((n) => n.value > 0 && !allAmounts.some((a) => n.index >= a.index && n.index < a.end) && !markers.some((mk) => n.index >= mk.index && n.index < mk.end));
+  const entries = titles.map((tm, ti) => {
+    const title = tm[1].replace(/\s+/g, " ");
+    const segStart = tm.index + tm[0].length;
+    const segEnd = ti + 1 < titles.length ? titles[ti + 1].index : flat.length;
+    const seg = flat.slice(segStart, segEnd);
+    for (const m of markers) {
+      if (m.index < tm.index && !consumed.has(m)) {
+        applyMarker(m);
+        consumed.add(m);
+      }
+    }
+    for (const m of markers) {
+      if (m.index < segStart || m.index >= segEnd || consumed.has(m)) continue;
+      const after = cleanMerchant(flat.slice(m.end, segEnd));
+      if (after && (state.d == null || state.mo == null)) {
+        applyMarker(m);
+        consumed.add(m);
+      }
+    }
+    let merchant = cleanMerchant(seg);
+    if (!merchant) {
+      const prevEnd = ti > 0 ? titles[ti - 1].index + titles[ti - 1][0].length : 0;
+      const before = cleanMerchant(flat.slice(prevEnd, tm.index));
+      const parts = before.split(" ").filter(Boolean);
+      merchant = parts.length ? parts[parts.length - 1] : "";
+    }
+    return {
+      title,
+      merchant,
+      mo: state.mo,
+      d: state.d,
+      segStart,
+      segEnd,
+      segAmounts: allAmounts.filter((a) => a.index >= segStart && a.index < segEnd),
+      amount: null
+    };
+  });
+  const segAssigned = entries.filter((e) => e.segAmounts.length === 1).length;
+  if (allAmounts.length === entries.length && segAssigned < entries.length) {
+    entries.forEach((e, i) => {
+      e.amount = allAmounts[i];
+    });
+  } else {
+    const orphans = allAmounts.filter((a) => !entries.some((e) => e.segAmounts[0] === a));
+    for (const e of entries) {
+      e.amount = e.segAmounts[0] || orphans.shift() || null;
+      if (!e.amount) {
+        const segStart = e.segStart, segEnd = e.segEnd;
+        const bare = bareNumbers.find((n) => n.index >= segStart && n.index < segEnd);
+        if (bare) e.amount = { ...bare, negative: false };
+      }
+    }
+  }
+  for (const e of entries) {
+    if (/쓸\s*때마다/.test(e.title)) {
+      skip("unattributable");
+      continue;
+    }
+    if (e.title === "\uACB0\uC81C") {
+      skip("point_payment");
+      continue;
+    }
+    if (!e.amount || e.amount.negative || e.amount.value <= 0) {
+      skip("no_amount");
+      continue;
+    }
+    const merchant = e.merchant;
+    if (!merchant || merchant.length > 40 || !/[가-힣A-Za-z]/.test(merchant)) {
+      skip("no_merchant");
+      continue;
+    }
+    if (e.mo == null || e.d == null) {
+      skip("no_date");
+      continue;
+    }
+    let y = now.getUTCFullYear();
+    if (e.mo === 12 && now.getUTCMonth() === 0) y -= 1;
+    if (e.mo === 1 && now.getUTCMonth() === 11) y += 1;
+    const date = `${y}-${pad(e.mo)}-${pad(e.d)}`;
+    items.push({ date, merchant, amount: e.amount.value, kind: "prime", component: e.title });
+  }
+  const diagTokens = [];
+  const scanRe = /(토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기|카드\s*캐시백|캐시백|적립|결제)|(\d{1,2})\s*월|(\d{1,2})\s*일|([-+−–—])?\s*(?:\d{1,3}(?:,\s?\d{3})+|\d[\d,]*)\s*원|([-+−–—])?\s*\d{1,3}(?:,\s?\d{3})+|(?<![\d,:])\d{1,6}(?![\d,:])|([가-힣A-Za-z][가-힣A-Za-z ]*)/g;
+  for (const m of flat.matchAll(scanRe)) {
+    if (m[1]) diagTokens.push(/토스프라임/.test(m[1]) ? "P" : /페이스페이/.test(m[1]) ? "F" : /쓸/.test(m[1]) ? "U" : m[1] === "\uACB0\uC81C" ? "X" : /캐시백/.test(m[1]) ? "C" : "E");
+    else if (m[2]) diagTokens.push("M");
+    else if (m[3]) diagTokens.push("D");
+    else if (m[6]) diagTokens.push("t");
+    else if (/원/.test(m[0]) || m[0].includes(",")) diagTokens.push((m[4] || m[5]) && (m[4] || m[5]) !== "+" ? "a" : "A");
+    else diagTokens.push("N");
+  }
+  const diag = {
+    titles: titles.length,
+    amounts: allAmounts.length,
+    bare_numbers: bareNumbers.length,
+    pattern: diagTokens.join("").slice(0, 300)
+  };
+  return { isForm: true, items, skipped, skipped_reasons: skippedReasons, diag };
+}
+function parseBenefitOcr(text) {
+  const normalized = String(text || "").replace(/(\d{4}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}\s*거래)/g, "\n$1").replace(/(총\s*받은\s*(?:할인|캐시백|적립|혜택))/g, "\n$1");
+  const lines = normalized.split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const amounts = [];
+  const kindWords = [];
+  const dates = [];
+  let lastTextLine = "";
+  let skipNextAmount = false;
+  const kindWordOf = (l) => {
+    const ms = [...l.matchAll(/할인|캐시백|적립/g)];
+    return ms.length ? ms[ms.length - 1][0] : null;
+  };
+  const dateRe = /^(?:(\d{4})\s*[.\-/]\s*)?(\d{1,2})\s*[.\-/]\s*(\d{1,2})\s*(?:거래)?\s*(?:[·•・|\-]\s*)?(.*)$/;
+  for (const line of lines) {
+    const dm = line.match(dateRe);
+    const isDateLine = dm && (line.includes("\uAC70\uB798") || /[·•・|]/.test(line) || /^\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}$/.test(line));
+    if (isDateLine) {
+      let [, y, mo, d, merchant] = dm;
+      mo = Number(mo);
+      d = Number(d);
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) continue;
+      if (!y) {
+        const now = kstNow();
+        y = now.getUTCFullYear();
+        if (mo === 12 && now.getUTCMonth() === 0) y -= 1;
+      }
+      const pad = (n2) => String(n2).padStart(2, "0");
+      const date = `${y}-${pad(mo)}-${pad(d)}`;
+      merchant = (merchant || "").replace(/[>›»]+$/g, "").trim();
+      if (!merchant || /^(토스프라임|프라임|포인트|혜택|프로모션|캐시백|적립|할인)$/.test(merchant) || /^(토스프라임|페이스페이).*(캐시백|적립|할인)$/.test(merchant)) {
+        merchant = lastTextLine;
+      }
+      if (merchant) {
+        dates.push({ date, merchant });
+        lastTextLine = "";
+      }
+      continue;
+    }
+    const am = line.match(/([+\-−–—])?\s*(\d[\d,]*)\s*원/);
+    const isNegAmount = Boolean(am && /[\-−–—]/.test(am[1] || ""));
+    if (/총\s*받은|합계|총액/.test(line)) {
+      if (!am) skipNextAmount = true;
+      continue;
+    }
+    const isTabLine = !am && !line.includes("%") && (/^(즉시|결제일)\s*할인$/.test(line) || /^(카드|이벤트)\s*캐시백$/.test(line) || (line.match(/할인/g) || []).length >= 2 && /즉시|결제일/.test(line) || (line.match(/캐시백/g) || []).length >= 2 && /카드|이벤트/.test(line));
+    const kw = isTabLine ? null : kindWordOf(line);
+    if (kw) kindWords.push(kw);
+    if (am) {
+      const amount = Number(am[2].replace(/,/g, ""));
+      if (skipNextAmount) {
+        skipNextAmount = false;
+        const looksLikeItem = dates.length > 0 || /%|할인|적립|캐시백/.test(line);
+        if (!looksLikeItem) continue;
+      }
+      if (!isNegAmount && amount > 0) amounts.push(amount);
+      continue;
+    }
+    if (!kw && !/^\d{4}[.\-/]/.test(line) && !/%|카드|페이스페이|토스페이|프로모션|혜택|이번달/.test(line)) {
+      lastTextLine = line.replace(/[>›»]+$/g, "").trim();
+    }
+  }
+  if (!amounts.length || !dates.length || !kindWords.length) return [];
+  let kinds = kindWords;
+  while (kinds.length > amounts.length) {
+    const dupAt = kinds.findIndex((k, i) => i > 0 && k === kinds[i - 1]);
+    if (dupAt < 0) break;
+    kinds = kinds.filter((_, i) => i !== dupAt);
+  }
+  if (kinds.length > amounts.length) kinds = kinds.slice(kinds.length - amounts.length);
+  while (kinds.length < amounts.length) kinds.push(kinds[kinds.length - 1]);
+  const items = [];
+  const n = Math.min(amounts.length, dates.length);
+  for (let i = 0; i < n; i++) {
+    const word = kinds[i];
+    items.push({
+      ...dates[i],
+      amount: amounts[i],
+      kind: word === "\uD560\uC778" ? "discount" : "prime",
+      component: word
+    });
+  }
+  return items;
+}
+
+// src/worker/domains/expenses.js
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 async function verifyShortcutToken(request, db) {
   const retryAfter = await authRateRetryAfter(db, "shortcut", request);
   if (retryAfter) return { denied: tooManyAttempts(retryAfter), userId: null };
@@ -8310,248 +8397,6 @@ async function handleShortcutExpense(request, env, db) {
     amount: item.amount,
     paid_at: item.paid_at
   });
-}
-var MERCHANT_ALIASES = [
-  [/지에스/g, "gs"],
-  [/씨유/g, "cu"],
-  [/세븐일레븐/g, "7eleven"],
-  [/이마트/g, "emart"],
-  [/스타벅스/g, "starbucks"],
-  [/맥도날드/g, "mcdonalds"],
-  [/버거킹/g, "burgerking"],
-  [/올리브영/g, "oliveyoung"],
-  [/다이소/g, "daiso"]
-];
-function normalizeMerchant(s) {
-  let t = String(s || "").toLowerCase().replace(/\([^)]*\)/g, "").replace(/주식회사|㈜/g, "");
-  for (const [re, rep] of MERCHANT_ALIASES) t = t.replace(re, rep);
-  return t.replace(/[\s·•・.,()[\]{}'"“”‘’\-_/\\|&+*<>]/g, "");
-}
-function parseTossPointOcr(text) {
-  const flat = String(text || "").replace(/\s+/g, " ").trim();
-  const items = [];
-  let skipped = 0;
-  const skippedReasons = { unattributable: 0, point_payment: 0, no_amount: 0, no_merchant: 0, no_date: 0 };
-  const skip = (reason) => {
-    skipped++;
-    skippedReasons[reason]++;
-  };
-  const isForm = /토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기/.test(flat) && !/\d{4}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}\s*거래/.test(flat);
-  if (!isForm) return { isForm: false, items, skipped, skipped_reasons: skippedReasons };
-  const now = kstNow();
-  const pad = (n) => String(n).padStart(2, "0");
-  const titleRe = /(토스프라임\s*캐시백|페이스페이\s*적립|카드\s*캐시백|쓸\s*때마다\s*돌려받기|캐시백|적립|결제)/g;
-  const titles = [...flat.matchAll(titleRe)];
-  const markerRe = /(\d{1,2})\s*월\s*(\d{1,2})\s*일|(\d{1,2})\s*월|(\d{1,2})\s*일/g;
-  const markers = [...flat.matchAll(markerRe)].map((m) => ({
-    index: m.index,
-    end: m.index + m[0].length,
-    mo: m[1] ? Number(m[1]) : m[3] ? Number(m[3]) : null,
-    d: m[2] ? Number(m[2]) : m[4] ? Number(m[4]) : null
-  })).filter((m) => (m.mo == null || m.mo >= 1 && m.mo <= 12) && (m.d == null || m.d >= 1 && m.d <= 31));
-  const cleanMerchant = (seg) => seg.replace(/[-+−–—]?\s*\d[\d,]*\s*원/g, " ").replace(/(?<![\d,:])\d{1,6}(?![\d,:])/g, " ").replace(/\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}\s*월|\d{1,2}\s*일/g, " ").replace(/\d{1,2}:\d{2}/g, " ").replace(/포인트\s*잔액|잔액|포인트\s*내역|내역|전체/g, " ").replace(/[·•|]/g, " ").replace(/\s+/g, " ").trim();
-  const state = { mo: null, d: null };
-  const consumed = /* @__PURE__ */ new Set();
-  const applyMarker = (m) => {
-    if (m.mo != null && m.d != null) {
-      state.mo = m.mo;
-      state.d = m.d;
-    } else if (m.mo != null) {
-      state.mo = m.mo;
-      state.d = null;
-    } else if (m.d != null) {
-      state.d = m.d;
-    }
-  };
-  const amountRe = /([-+−–—])?\s*(\d{1,3}(?:,\s?\d{3})+|\d[\d,]*)\s*원|([-+−–—])?\s*(\d{1,3}(?:,\s?\d{3})+)(?!\s*일)/g;
-  const allAmounts = [...flat.matchAll(amountRe)].map((m) => ({
-    index: m.index,
-    end: m.index + m[0].length,
-    negative: !!(m[1] || m[3]) && (m[1] || m[3]) !== "+",
-    value: Number((m[2] || m[4]).replace(/[,\s]/g, ""))
-  }));
-  const bareNumbers = [...flat.matchAll(/(?<![\d,:])(\d{1,6})(?![\d,:])/g)].map((m) => ({ index: m.index, end: m.index + m[0].length, value: Number(m[1]) })).filter((n) => n.value > 0 && !allAmounts.some((a) => n.index >= a.index && n.index < a.end) && !markers.some((mk) => n.index >= mk.index && n.index < mk.end));
-  const entries = titles.map((tm, ti) => {
-    const title = tm[1].replace(/\s+/g, " ");
-    const segStart = tm.index + tm[0].length;
-    const segEnd = ti + 1 < titles.length ? titles[ti + 1].index : flat.length;
-    const seg = flat.slice(segStart, segEnd);
-    for (const m of markers) {
-      if (m.index < tm.index && !consumed.has(m)) {
-        applyMarker(m);
-        consumed.add(m);
-      }
-    }
-    for (const m of markers) {
-      if (m.index < segStart || m.index >= segEnd || consumed.has(m)) continue;
-      const after = cleanMerchant(flat.slice(m.end, segEnd));
-      if (after && (state.d == null || state.mo == null)) {
-        applyMarker(m);
-        consumed.add(m);
-      }
-    }
-    let merchant = cleanMerchant(seg);
-    if (!merchant) {
-      const prevEnd = ti > 0 ? titles[ti - 1].index + titles[ti - 1][0].length : 0;
-      const before = cleanMerchant(flat.slice(prevEnd, tm.index));
-      const parts = before.split(" ").filter(Boolean);
-      merchant = parts.length ? parts[parts.length - 1] : "";
-    }
-    return {
-      title,
-      merchant,
-      mo: state.mo,
-      d: state.d,
-      segStart,
-      segEnd,
-      segAmounts: allAmounts.filter((a) => a.index >= segStart && a.index < segEnd),
-      amount: null
-    };
-  });
-  const segAssigned = entries.filter((e) => e.segAmounts.length === 1).length;
-  if (allAmounts.length === entries.length && segAssigned < entries.length) {
-    entries.forEach((e, i) => {
-      e.amount = allAmounts[i];
-    });
-  } else {
-    const orphans = allAmounts.filter((a) => !entries.some((e) => e.segAmounts[0] === a));
-    for (const e of entries) {
-      e.amount = e.segAmounts[0] || orphans.shift() || null;
-      if (!e.amount) {
-        const segStart = e.segStart, segEnd = e.segEnd;
-        const bare = bareNumbers.find((n) => n.index >= segStart && n.index < segEnd);
-        if (bare) e.amount = { ...bare, negative: false };
-      }
-    }
-  }
-  for (const e of entries) {
-    if (/쓸\s*때마다/.test(e.title)) {
-      skip("unattributable");
-      continue;
-    }
-    if (e.title === "\uACB0\uC81C") {
-      skip("point_payment");
-      continue;
-    }
-    if (!e.amount || e.amount.negative || e.amount.value <= 0) {
-      skip("no_amount");
-      continue;
-    }
-    const merchant = e.merchant;
-    if (!merchant || merchant.length > 40 || !/[가-힣A-Za-z]/.test(merchant)) {
-      skip("no_merchant");
-      continue;
-    }
-    if (e.mo == null || e.d == null) {
-      skip("no_date");
-      continue;
-    }
-    let y = now.getUTCFullYear();
-    if (e.mo === 12 && now.getUTCMonth() === 0) y -= 1;
-    if (e.mo === 1 && now.getUTCMonth() === 11) y += 1;
-    const date = `${y}-${pad(e.mo)}-${pad(e.d)}`;
-    items.push({ date, merchant, amount: e.amount.value, kind: "prime", component: e.title });
-  }
-  const diagTokens = [];
-  const scanRe = /(토스프라임\s*캐시백|페이스페이\s*적립|쓸\s*때마다\s*돌려받기|카드\s*캐시백|캐시백|적립|결제)|(\d{1,2})\s*월|(\d{1,2})\s*일|([-+−–—])?\s*(?:\d{1,3}(?:,\s?\d{3})+|\d[\d,]*)\s*원|([-+−–—])?\s*\d{1,3}(?:,\s?\d{3})+|(?<![\d,:])\d{1,6}(?![\d,:])|([가-힣A-Za-z][가-힣A-Za-z ]*)/g;
-  for (const m of flat.matchAll(scanRe)) {
-    if (m[1]) diagTokens.push(/토스프라임/.test(m[1]) ? "P" : /페이스페이/.test(m[1]) ? "F" : /쓸/.test(m[1]) ? "U" : m[1] === "\uACB0\uC81C" ? "X" : /캐시백/.test(m[1]) ? "C" : "E");
-    else if (m[2]) diagTokens.push("M");
-    else if (m[3]) diagTokens.push("D");
-    else if (m[6]) diagTokens.push("t");
-    else if (/원/.test(m[0]) || m[0].includes(",")) diagTokens.push((m[4] || m[5]) && (m[4] || m[5]) !== "+" ? "a" : "A");
-    else diagTokens.push("N");
-  }
-  const diag = {
-    titles: titles.length,
-    amounts: allAmounts.length,
-    bare_numbers: bareNumbers.length,
-    pattern: diagTokens.join("").slice(0, 300)
-  };
-  return { isForm: true, items, skipped, skipped_reasons: skippedReasons, diag };
-}
-function parseBenefitOcr(text) {
-  const normalized = String(text || "").replace(/(\d{4}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}\s*거래)/g, "\n$1").replace(/(총\s*받은\s*(?:할인|캐시백|적립|혜택))/g, "\n$1");
-  const lines = normalized.split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const amounts = [];
-  const kindWords = [];
-  const dates = [];
-  let lastTextLine = "";
-  let skipNextAmount = false;
-  const kindWordOf = (l) => {
-    const ms = [...l.matchAll(/할인|캐시백|적립/g)];
-    return ms.length ? ms[ms.length - 1][0] : null;
-  };
-  const dateRe = /^(?:(\d{4})\s*[.\-/]\s*)?(\d{1,2})\s*[.\-/]\s*(\d{1,2})\s*(?:거래)?\s*(?:[·•・|\-]\s*)?(.*)$/;
-  for (const line of lines) {
-    const dm = line.match(dateRe);
-    const isDateLine = dm && (line.includes("\uAC70\uB798") || /[·•・|]/.test(line) || /^\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}$/.test(line));
-    if (isDateLine) {
-      let [, y, mo, d, merchant] = dm;
-      mo = Number(mo);
-      d = Number(d);
-      if (mo < 1 || mo > 12 || d < 1 || d > 31) continue;
-      if (!y) {
-        const now = kstNow();
-        y = now.getUTCFullYear();
-        if (mo === 12 && now.getUTCMonth() === 0) y -= 1;
-      }
-      const pad = (n2) => String(n2).padStart(2, "0");
-      const date = `${y}-${pad(mo)}-${pad(d)}`;
-      merchant = (merchant || "").replace(/[>›»]+$/g, "").trim();
-      if (!merchant || /^(토스프라임|프라임|포인트|혜택|프로모션|캐시백|적립|할인)$/.test(merchant) || /^(토스프라임|페이스페이).*(캐시백|적립|할인)$/.test(merchant)) {
-        merchant = lastTextLine;
-      }
-      if (merchant) {
-        dates.push({ date, merchant });
-        lastTextLine = "";
-      }
-      continue;
-    }
-    const am = line.match(/([+\-−–—])?\s*(\d[\d,]*)\s*원/);
-    const isNegAmount = Boolean(am && /[\-−–—]/.test(am[1] || ""));
-    if (/총\s*받은|합계|총액/.test(line)) {
-      if (!am) skipNextAmount = true;
-      continue;
-    }
-    const isTabLine = !am && !line.includes("%") && (/^(즉시|결제일)\s*할인$/.test(line) || /^(카드|이벤트)\s*캐시백$/.test(line) || (line.match(/할인/g) || []).length >= 2 && /즉시|결제일/.test(line) || (line.match(/캐시백/g) || []).length >= 2 && /카드|이벤트/.test(line));
-    const kw = isTabLine ? null : kindWordOf(line);
-    if (kw) kindWords.push(kw);
-    if (am) {
-      const amount = Number(am[2].replace(/,/g, ""));
-      if (skipNextAmount) {
-        skipNextAmount = false;
-        const looksLikeItem = dates.length > 0 || /%|할인|적립|캐시백/.test(line);
-        if (!looksLikeItem) continue;
-      }
-      if (!isNegAmount && amount > 0) amounts.push(amount);
-      continue;
-    }
-    if (!kw && !/^\d{4}[.\-/]/.test(line) && !/%|카드|페이스페이|토스페이|프로모션|혜택|이번달/.test(line)) {
-      lastTextLine = line.replace(/[>›»]+$/g, "").trim();
-    }
-  }
-  if (!amounts.length || !dates.length || !kindWords.length) return [];
-  let kinds = kindWords;
-  while (kinds.length > amounts.length) {
-    const dupAt = kinds.findIndex((k, i) => i > 0 && k === kinds[i - 1]);
-    if (dupAt < 0) break;
-    kinds = kinds.filter((_, i) => i !== dupAt);
-  }
-  if (kinds.length > amounts.length) kinds = kinds.slice(kinds.length - amounts.length);
-  while (kinds.length < amounts.length) kinds.push(kinds[kinds.length - 1]);
-  const items = [];
-  const n = Math.min(amounts.length, dates.length);
-  for (let i = 0; i < n; i++) {
-    const word = kinds[i];
-    items.push({
-      ...dates[i],
-      amount: amounts[i],
-      kind: word === "\uD560\uC778" ? "discount" : "prime",
-      component: word
-    });
-  }
-  return items;
 }
 async function handleShortcutBenefit(request, env, db) {
   const auth = await verifyShortcutToken(request, db);
@@ -9156,6 +9001,165 @@ async function handleExpenses(request, db, url, segs, actor) {
       }
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
     }
+  }
+  return null;
+}
+
+// src/worker/index.js
+async function handleAdminHistory(request, env, db, url, segs) {
+  if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+  await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
+  if (request.method === "GET" && segs.length === 2) {
+    const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
+    const offset = clampInt(url.searchParams.get("offset"), 0, 0, 1e5);
+    const menu = (url.searchParams.get("menu") || "").trim();
+    const actor = (url.searchParams.get("actor") || "").trim();
+    const q = (url.searchParams.get("q") || "").trim();
+    const from = (url.searchParams.get("from") || "").trim();
+    const to = (url.searchParams.get("to") || "").trim();
+    let where = "user_id = ?";
+    const binds = [uidOf(db)];
+    if (menu) {
+      where += " AND menu = ?";
+      binds.push(menu);
+    }
+    if (actor) {
+      where += " AND actor = ?";
+      binds.push(actor);
+    }
+    if (q) {
+      where += " AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')";
+      binds.push(likePat(q), likePat(q));
+    }
+    if (from) {
+      where += " AND created_at >= ?";
+      binds.push(from);
+    }
+    if (to) {
+      where += " AND created_at <= ?";
+      binds.push(to);
+    }
+    const [rowsRes, countRes, menusRes] = await Promise.all([
+      db.prepare(`SELECT id, created_at, actor, entity, entity_id, menu, title, action,
+                    summary, batch_id, restored_from,
+                    (before_json IS NOT NULL) AS has_before,
+                    (after_json IS NOT NULL) AS has_after
+                  FROM history WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all(),
+      db.prepare(`SELECT COUNT(*) AS c FROM history WHERE ${where}`).bind(...binds).first(),
+      db.prepare("SELECT DISTINCT menu FROM history WHERE user_id = ? ORDER BY menu").bind(uidOf(db)).all()
+    ]);
+    return json({
+      history: rowsRes.results,
+      total: countRes?.c ?? 0,
+      menus: menusRes.results.map((r) => r.menu)
+    });
+  }
+  if (segs.length === 3 && segs[2] === "prune" && request.method === "POST") {
+    const cutoff = historyCutoffIso();
+    const stat = await db.prepare(
+      `SELECT COUNT(*) AS c, MIN(created_at) AS oldest, MAX(created_at) AS newest,
+              COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS bytes
+       FROM history WHERE user_id = ? AND created_at < ?`
+    ).bind(uidOf(db), cutoff).first();
+    const count = stat?.c ?? 0;
+    if (count > 0) {
+      await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?").bind(uidOf(db), cutoff).run();
+      markHistoryPruned(uidOf(db));
+      await recordHistory(db, {
+        actor: "\uC0AC\uC6A9\uC790",
+        entity: "history",
+        entityId: null,
+        menu: "\uAD00\uB9AC",
+        title: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC",
+        action: "\uC0AD\uC81C",
+        summary: `\uC624\uB798\uB41C \uBCC0\uACBD \uAE30\uB85D ${count}\uAC74 \uC815\uB9AC (${HISTORY_RETENTION_DAYS}\uC77C \uC774\uC804, \uBCF5\uC6D0 \uBD88\uAC00)`,
+        before: { pruned: count, cutoff, oldest: stat.oldest, newest: stat.newest },
+        after: null
+      });
+    }
+    return json({
+      ok: true,
+      deleted: count,
+      cutoff,
+      retention_days: HISTORY_RETENTION_DAYS,
+      freed_est_bytes: stat?.bytes ?? 0,
+      oldest: stat?.oldest ?? null,
+      newest: stat?.newest ?? null
+    });
+  }
+  if (segs.length === 4 && segs[3] === "preview" && request.method === "GET") {
+    const id = parsePositiveInt(segs[2]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const mode = url.searchParams.get("mode") === "point" ? "point" : "single";
+    const target = await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).first();
+    if (!target) return json({ error: "not found" }, 404);
+    if (target.entity === "passkeys") {
+      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (target.entity === "files") {
+      return json({ error: "\uC0AD\uC81C\uB41C \uD30C\uC77C\uC740 \uB370\uC774\uD130\uAC00 \uBCF4\uAD00\uB418\uC9C0 \uC54A\uC544 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (target.entity === "history") {
+      return json({ error: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (mode === "single" && isUnrestorableSettingRow(target)) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const rows = mode === "point" ? (await db.prepare(
+      "SELECT id, created_at, actor, menu, title, action, summary FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
+    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : [target];
+    const laterSame = mode === "single" ? (await db.prepare(
+      "SELECT COUNT(*) AS c FROM history WHERE user_id = ? AND entity = ? AND entity_id IS ? AND id > ?"
+    ).bind(uidOf(db), target.entity, target.entity_id, id).first())?.c ?? 0 : 0;
+    return json({
+      mode,
+      count: rows.length,
+      over_limit: rows.length > RESTORE_POINT_LIMIT,
+      later_same_entity: laterSame,
+      items: rows.slice(0, 50).map((r) => ({
+        id: r.id,
+        created_at: r.created_at,
+        actor: r.actor,
+        menu: r.menu,
+        title: r.title,
+        action: r.action,
+        summary: r.summary
+      }))
+    });
+  }
+  if (segs.length === 4 && segs[3] === "restore" && request.method === "POST") {
+    const id = parsePositiveInt(segs[2]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const b = await parseJsonBody(request).catch(() => ({}));
+    const mode = b.mode === "point" ? "point" : "single";
+    const rows = mode === "point" ? (await db.prepare(
+      "SELECT * FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
+    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : (await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).all()).results;
+    if (!rows.length) return json({ error: "not found" }, 404);
+    if (rows.length > RESTORE_POINT_LIMIT) {
+      return json({ error: `\uD55C \uBC88\uC5D0 ${RESTORE_POINT_LIMIT}\uAC74\uAE4C\uC9C0\uB9CC \uBCF5\uC6D0\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uB354 \uCD5C\uADFC \uC2DC\uC810\uC744 \uC120\uD0DD\uD574\uC8FC\uC138\uC694.` }, 400);
+    }
+    if (rows.some((r) => r.entity === "passkeys")) {
+      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (rows.some((r) => r.entity === "files" || r.entity === "history")) {
+      return json({ error: "\uD30C\uC77C \uC0AD\uC81C\xB7\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (mode === "single" && isUnrestorableSettingRow(rows[0])) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const restorableRows = mode === "point" ? rows.filter((r) => !isUnrestorableSettingRow(r)) : rows;
+    if (!restorableRows.length) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const batchId = "restore-" + Date.now().toString(36) + "-" + crypto.randomUUID().slice(0, 8);
+    const descs = [];
+    for (const row of restorableRows) {
+      const current = await currentStateOf(db, row);
+      descs.push(...inverseDescs(row, current, batchId, uidOf(db)));
+    }
+    await execBatch(db, descs);
+    return json({ ok: true, restored: restorableRows.length, batch_id: batchId });
   }
   return null;
 }
