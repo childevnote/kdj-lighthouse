@@ -1,168 +1,38 @@
-import {
-  DEFAULT_USER_ID,
-  SESSION_TTL_SEC,
-  CHALLENGE_TTL_SEC,
-  KST_OFFSET_MS,
-  CONTENT_SECURITY_POLICY,
-  SECURITY_HEADERS,
-  SAFE_INLINE_MIMES,
-  UPLOAD_IMAGE_MAX,
-  UPLOAD_VIDEO_MAX,
-  UPLOAD_IMAGE_MIMES,
-  UPLOAD_VIDEO_MIMES,
-  UPLOAD_FILE_MAX,
-  UPLOAD_FILE_MIMES,
-  EVENT_DATE_RE,
-  ISO_DATE_RE,
-  EVENT_PRIORITIES,
-  EVENT_FOCUSES,
-  NOTE_KINDS,
-  SETTING_KEY_RE,
-  PROTECTED_SETTING_KEYS,
-  D1_STORAGE_LIMIT_BYTES,
-  STORAGE_WARN_PCT,
-  enc,
-  dec,
-} from "./config.js";
+// KDJ Lighthouse API (Cloudflare Pages _worker.js, advanced mode)
+// 서버 코드 진입점 — 라우팅, 인증 가드, 텔레메트리 파이프라인.
+import { DEFAULT_USER_ID, SECURITY_HEADERS } from "./config.js";
 import {
   HttpError,
   json,
-  staticCacheControl,
   withStaticHeaders,
   withSecurityHeaders,
-  readTextLimited,
   parseJsonBody,
   parsePositiveInt,
-  clampInt,
-  pageParams,
-  numOrNull,
-  b64u,
-  b64ToBytes,
-  b64uDecode,
-  timingSafeEq,
 } from "./lib/http.js";
-import {
-  isValidDateStr,
-  isValidDateTimeStr,
-  likePat,
-  nextMonthIso,
-  addDaysIsoStr,
-  nextMinuteIso,
-  snippetSql,
-  validatePriorityFocus,
-  validateEvent,
-  normalizeExpenseMemo,
-  validateExpense,
-  validateNote,
-  kstNow,
-  kstToday,
-} from "./lib/validate.js";
 import {
   uidOf,
   withUserDb,
-  ensureOnce,
-  isDuplicateColErr,
-  isMissingSchemaErr,
   readWithSchemaFallback,
   trackedDb,
-  execBatch,
-  IDEMPOTENCY_DDL,
-  ensureIdempotency,
-  idempotencyKeyOf,
-  findIdempotent,
-  idempotencyDesc,
-  fetchRowById,
-  VERSIONED_TABLES,
   ensureVersionColumns,
   ensureNotePins,
-  versionConflict,
-  versionGuardSql,
-  FILE_REFS_DDL,
-  ensureFileRefs,
-  ensureFilesSchema,
-  extractFileIds,
-  fileRefSyncDescs,
-  ensureRegistry,
 } from "./lib/db.js";
-import {
-  HISTORY_DDL,
-  HISTORY_IDX_DDL,
-  HISTORY_BYTES_EXPR,
-  ensureHistory,
-  NOTE_KIND_LABELS,
-  ENTITY_COLUMNS,
-  ENTITY_META,
-  HISTORY_FIELD_LABELS,
-  changedFields,
-  historyInsertDesc,
-  recordHistory,
-  HISTORY_RETENTION_DAYS,
-  historyCutoffIso,
-  markHistoryPruned,
-  maybePruneHistory,
-  rowChangeDesc,
-  recordRowChange,
-  atomicWrite,
-  isUnrestorableSettingRow,
-  inverseDescs,
-  currentStateOf,
-  RESTORE_POINT_LIMIT,
-} from "./lib/history.js";
-
+import { recordHistory } from "./lib/history.js";
 import {
   authorized,
   tokenAllowed,
-  currentSessionVersion,
-  setSessionVersionCache,
   sessionPayload,
   sessionValid,
-  sessionCookie,
-  ensureAuthAttempts,
   authRateRetryAfter,
   recordAuthFailure,
-  clearAuthFailures,
-  tooManyAttempts,
   csrfDenied,
   authRoute,
 } from "./lib/auth.js";
-import {
-  ensureWorkouts,
-  ensureAssets,
-  ensureShortcutTokens,
-  ensureBenefitLedger,
-  ensureExpenseSource,
-  parseNameAliases,
-  withNameAlias,
-  expenseNameKey,
-  expenseNamesMatch6,
-  expenseRowNameMatches6,
-  EXPENSE_LOCKABLE_FIELDS,
-  parseLockedFields,
-  isFieldLocked,
-  withLockedFields,
-  expenseFieldEq,
-} from "./lib/schema.js";
+import { ensureAssets, ensureExpenseSource } from "./lib/schema.js";
 import {
   recordApiError,
   recordApiErrorThrottled,
-  classifyApiError,
-  summarizeApiErrors,
-  ensureReqStats,
-  ensureD1Usage,
-  CF_LIMITS,
-  PERF_BASELINE,
-  PERF_DAILY_LIMIT,
-  PERF_RETENTION_DAYS,
-  ensurePerfSamples,
-  perfInt,
-  perfMedian,
-  perfHistory,
-  pathGroup,
-  skipTelemetry,
   recordTelemetry,
-  fetchTableCounts,
-  skillStatuses,
-  evaluateAdminCondition,
   adminStats,
 } from "./lib/telemetry.js";
 import { ICON_PATHS, iconResponse, LOGIN_PAGE } from "./lib/static_assets.js";
@@ -174,7 +44,6 @@ import { handleSettings } from "./domains/settings.js";
 import { handleRegistry } from "./domains/registry.js";
 import { handleGlobalSearch } from "./domains/search.js";
 import {
-  handleFileUpload,
   handleFiles,
   handleAdminStorage,
   handleAdminFileDelete,
@@ -208,11 +77,6 @@ import {
   handleConditionReset,
   handleWeeklyDoc,
 } from "./domains/admin.js";
-
-
-// ============================================================================
-// Layer 4: Domain Services & API Handlers
-// ============================================================================
 
 // ---- API Dispatcher ----
 

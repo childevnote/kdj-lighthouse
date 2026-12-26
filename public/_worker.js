@@ -277,106 +277,6 @@ function timingSafeEq(a, b) {
   return diff === 0;
 }
 
-// src/worker/lib/validate.js
-var kstNow = () => new Date(Date.now() + KST_OFFSET_MS);
-function kstToday() {
-  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
-}
-function isValidDateStr(v) {
-  if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
-  const [y, m, d] = v.split("-").map(Number);
-  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-function isValidDateTimeStr(v) {
-  if (typeof v !== "string" || !EVENT_DATE_RE.test(v)) return false;
-  if (!isValidDateStr(v.slice(0, 10))) return false;
-  if (v.length > 10) {
-    const hh = Number(v.slice(11, 13)), mm = Number(v.slice(14, 16));
-    const ss = v.length > 16 ? Number(v.slice(17, 19)) : 0;
-    if (hh > 23 || mm > 59 || ss > 59) return false;
-  }
-  return true;
-}
-var likePat = (q) => "%" + String(q).replace(/[\\%_]/g, (c) => "\\" + c) + "%";
-function nextMonthIso(ym) {
-  const [y, m] = String(ym).split("-").map(Number);
-  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
-}
-function addDaysIsoStr(ymd, delta) {
-  const [y, m, d] = String(ymd).slice(0, 10).split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + delta));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-}
-function nextMinuteIso(ymhm) {
-  const str = String(ymhm).slice(0, 16);
-  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})([T ])(\d{2}):(\d{2})$/);
-  if (!m) return str + "\uFFFF";
-  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[5], +m[6] + 1));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}${m[4]}${String(dt.getUTCHours()).padStart(2, "0")}:${String(dt.getUTCMinutes()).padStart(2, "0")}`;
-}
-var snippetSql = (col) => `CASE WHEN instr(lower(COALESCE(${col}, '')), lower(?)) > 0
-  THEN substr(${col}, max(1, instr(lower(${col}), lower(?)) - 40), 140)
-  ELSE substr(COALESCE(${col}, ''), 1, 140) END`;
-function validatePriorityFocus(b) {
-  if (b.priority != null && b.priority !== "" && !EVENT_PRIORITIES.has(b.priority)) {
-    return "\uC911\uC694\uB3C4(priority) \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  }
-  if (b.focus != null && b.focus !== "" && !EVENT_FOCUSES.has(b.focus)) {
-    return "\uC9D1\uC911(focus) \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  }
-  return null;
-}
-function validateEvent(b) {
-  if (!b || !b.title || !String(b.title).trim()) return "\uC81C\uBAA9\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
-  if (!isValidDateTimeStr(b.date || "")) return "\uC2DC\uC791 \uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (b.end_date && !isValidDateTimeStr(b.end_date)) return "\uC885\uB8CC \uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (b.end_date && b.end_date.slice(0, 10) < b.date.slice(0, 10)) return "\uC885\uB8CC\uC77C\uC774 \uC2DC\uC791\uC77C\uBCF4\uB2E4 \uBE60\uB985\uB2C8\uB2E4.";
-  return null;
-}
-var normalizeExpenseMemo = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
-function validateExpense(b) {
-  if (!b || !b.name || !String(b.name).trim()) return "\uC774\uB984\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
-  if (b.paid_at && !isValidDateTimeStr(String(b.paid_at).slice(0, 16))) {
-    return "\uACB0\uC81C\uC77C\uC2DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  }
-  for (const f of ["amount", "actual", "card_discount", "prime"]) {
-    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && !Number.isFinite(Number(b[f]))) {
-      return `${f} \uAC12\uC740 \uC22B\uC790\uC5EC\uC57C \uD569\uB2C8\uB2E4.`;
-    }
-    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && Number(b[f]) < 0) {
-      return `${f} \uAC12\uC740 0 \uC774\uC0C1\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.`;
-    }
-  }
-  if (b.memo !== null && b.memo !== void 0 && b.memo !== "") {
-    if (typeof b.memo !== "string") return "\uBA54\uBAA8\uB294 \uBB38\uC790\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.";
-    if ([...b.memo.trim()].length > 100) return "\uBA54\uBAA8\uB294 \uCD5C\uB300 100\uC790\uAE4C\uC9C0 \uC785\uB825\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.";
-  }
-  const benefit = (Number(b.card_discount) || 0) + (Number(b.prime) || 0);
-  const base = Math.max(Number(b.amount) || 0, Number(b.actual) || 0);
-  if (benefit > 0 && base > 0 && benefit > base) {
-    return "\uD560\uC778+\uC801\uB9BD \uD569\uACC4\uAC00 \uACB0\uC81C \uAE08\uC561\uC744 \uB118\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.";
-  }
-  return null;
-}
-function validateNote(b, isUpdate = false) {
-  if (!b || !b.title || !String(b.title).trim()) return "\uC81C\uBAA9\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
-  if (!isUpdate && !NOTE_KINDS.has(b.kind)) return "\uBB38\uC11C \uC885\uB958(kind)\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (b.date && !isValidDateStr(b.date)) return "\uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  if (b.body !== void 0 && b.body !== null && typeof b.body !== "string") {
-    return "\uBCF8\uBB38\uC740 \uBB38\uC790\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.";
-  }
-  if (typeof b.meta === "string" && b.meta.trim() !== "") {
-    try {
-      JSON.parse(b.meta);
-    } catch {
-      return "\uBA54\uD0C0\uB370\uC774\uD130(meta) JSON \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-    }
-  }
-  return null;
-}
-
 // src/worker/lib/db.js
 function uidOf(dbOrCtx) {
   const n = Number(dbOrCtx?.__userId);
@@ -1727,6 +1627,106 @@ async function authRoute(request, env, url) {
     console.error("[authRoute]", e);
     return json({ error: "\uC778\uC99D \uCC98\uB9AC \uC911 \uC624\uB958\uAC00 \uBC1C\uC0DD\uD588\uC2B5\uB2C8\uB2E4." }, 500);
   }
+}
+
+// src/worker/lib/validate.js
+var kstNow = () => new Date(Date.now() + KST_OFFSET_MS);
+function kstToday() {
+  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
+}
+function isValidDateStr(v) {
+  if (typeof v !== "string" || !ISO_DATE_RE.test(v)) return false;
+  const [y, m, d] = v.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+function isValidDateTimeStr(v) {
+  if (typeof v !== "string" || !EVENT_DATE_RE.test(v)) return false;
+  if (!isValidDateStr(v.slice(0, 10))) return false;
+  if (v.length > 10) {
+    const hh = Number(v.slice(11, 13)), mm = Number(v.slice(14, 16));
+    const ss = v.length > 16 ? Number(v.slice(17, 19)) : 0;
+    if (hh > 23 || mm > 59 || ss > 59) return false;
+  }
+  return true;
+}
+var likePat = (q) => "%" + String(q).replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+function nextMonthIso(ym) {
+  const [y, m] = String(ym).split("-").map(Number);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+}
+function addDaysIsoStr(ymd, delta) {
+  const [y, m, d] = String(ymd).slice(0, 10).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+function nextMinuteIso(ymhm) {
+  const str = String(ymhm).slice(0, 16);
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})([T ])(\d{2}):(\d{2})$/);
+  if (!m) return str + "\uFFFF";
+  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[5], +m[6] + 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}${m[4]}${String(dt.getUTCHours()).padStart(2, "0")}:${String(dt.getUTCMinutes()).padStart(2, "0")}`;
+}
+var snippetSql = (col) => `CASE WHEN instr(lower(COALESCE(${col}, '')), lower(?)) > 0
+  THEN substr(${col}, max(1, instr(lower(${col}), lower(?)) - 40), 140)
+  ELSE substr(COALESCE(${col}, ''), 1, 140) END`;
+function validatePriorityFocus(b) {
+  if (b.priority != null && b.priority !== "" && !EVENT_PRIORITIES.has(b.priority)) {
+    return "\uC911\uC694\uB3C4(priority) \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  }
+  if (b.focus != null && b.focus !== "" && !EVENT_FOCUSES.has(b.focus)) {
+    return "\uC9D1\uC911(focus) \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  }
+  return null;
+}
+function validateEvent(b) {
+  if (!b || !b.title || !String(b.title).trim()) return "\uC81C\uBAA9\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
+  if (!isValidDateTimeStr(b.date || "")) return "\uC2DC\uC791 \uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (b.end_date && !isValidDateTimeStr(b.end_date)) return "\uC885\uB8CC \uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (b.end_date && b.end_date.slice(0, 10) < b.date.slice(0, 10)) return "\uC885\uB8CC\uC77C\uC774 \uC2DC\uC791\uC77C\uBCF4\uB2E4 \uBE60\uB985\uB2C8\uB2E4.";
+  return null;
+}
+var normalizeExpenseMemo = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
+function validateExpense(b) {
+  if (!b || !b.name || !String(b.name).trim()) return "\uC774\uB984\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
+  if (b.paid_at && !isValidDateTimeStr(String(b.paid_at).slice(0, 16))) {
+    return "\uACB0\uC81C\uC77C\uC2DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  }
+  for (const f of ["amount", "actual", "card_discount", "prime"]) {
+    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && !Number.isFinite(Number(b[f]))) {
+      return `${f} \uAC12\uC740 \uC22B\uC790\uC5EC\uC57C \uD569\uB2C8\uB2E4.`;
+    }
+    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && Number(b[f]) < 0) {
+      return `${f} \uAC12\uC740 0 \uC774\uC0C1\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.`;
+    }
+  }
+  if (b.memo !== null && b.memo !== void 0 && b.memo !== "") {
+    if (typeof b.memo !== "string") return "\uBA54\uBAA8\uB294 \uBB38\uC790\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.";
+    if ([...b.memo.trim()].length > 100) return "\uBA54\uBAA8\uB294 \uCD5C\uB300 100\uC790\uAE4C\uC9C0 \uC785\uB825\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.";
+  }
+  const benefit = (Number(b.card_discount) || 0) + (Number(b.prime) || 0);
+  const base = Math.max(Number(b.amount) || 0, Number(b.actual) || 0);
+  if (benefit > 0 && base > 0 && benefit > base) {
+    return "\uD560\uC778+\uC801\uB9BD \uD569\uACC4\uAC00 \uACB0\uC81C \uAE08\uC561\uC744 \uB118\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.";
+  }
+  return null;
+}
+function validateNote(b, isUpdate = false) {
+  if (!b || !b.title || !String(b.title).trim()) return "\uC81C\uBAA9\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
+  if (!isUpdate && !NOTE_KINDS.has(b.kind)) return "\uBB38\uC11C \uC885\uB958(kind)\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (b.date && !isValidDateStr(b.date)) return "\uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  if (b.body !== void 0 && b.body !== null && typeof b.body !== "string") {
+    return "\uBCF8\uBB38\uC740 \uBB38\uC790\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.";
+  }
+  if (typeof b.meta === "string" && b.meta.trim() !== "") {
+    try {
+      JSON.parse(b.meta);
+    } catch {
+      return "\uBA54\uD0C0\uB370\uC774\uD130(meta) JSON \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+    }
+  }
+  return null;
 }
 
 // src/worker/lib/schema.js
