@@ -6014,390 +6014,7 @@ async function getWeather(env, db) {
   return data;
 }
 
-// src/worker/index.js
-async function handleAdminHistory(request, env, db, url, segs) {
-  if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-  await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
-  if (request.method === "GET" && segs.length === 2) {
-    const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
-    const offset = clampInt(url.searchParams.get("offset"), 0, 0, 1e5);
-    const menu = (url.searchParams.get("menu") || "").trim();
-    const actor = (url.searchParams.get("actor") || "").trim();
-    const q = (url.searchParams.get("q") || "").trim();
-    const from = (url.searchParams.get("from") || "").trim();
-    const to = (url.searchParams.get("to") || "").trim();
-    let where = "user_id = ?";
-    const binds = [uidOf(db)];
-    if (menu) {
-      where += " AND menu = ?";
-      binds.push(menu);
-    }
-    if (actor) {
-      where += " AND actor = ?";
-      binds.push(actor);
-    }
-    if (q) {
-      where += " AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')";
-      binds.push(likePat(q), likePat(q));
-    }
-    if (from) {
-      where += " AND created_at >= ?";
-      binds.push(from);
-    }
-    if (to) {
-      where += " AND created_at <= ?";
-      binds.push(to);
-    }
-    const [rowsRes, countRes, menusRes] = await Promise.all([
-      db.prepare(`SELECT id, created_at, actor, entity, entity_id, menu, title, action,
-                    summary, batch_id, restored_from,
-                    (before_json IS NOT NULL) AS has_before,
-                    (after_json IS NOT NULL) AS has_after
-                  FROM history WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all(),
-      db.prepare(`SELECT COUNT(*) AS c FROM history WHERE ${where}`).bind(...binds).first(),
-      db.prepare("SELECT DISTINCT menu FROM history WHERE user_id = ? ORDER BY menu").bind(uidOf(db)).all()
-    ]);
-    return json({
-      history: rowsRes.results,
-      total: countRes?.c ?? 0,
-      menus: menusRes.results.map((r) => r.menu)
-    });
-  }
-  if (segs.length === 3 && segs[2] === "prune" && request.method === "POST") {
-    const cutoff = historyCutoffIso();
-    const stat = await db.prepare(
-      `SELECT COUNT(*) AS c, MIN(created_at) AS oldest, MAX(created_at) AS newest,
-              COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS bytes
-       FROM history WHERE user_id = ? AND created_at < ?`
-    ).bind(uidOf(db), cutoff).first();
-    const count = stat?.c ?? 0;
-    if (count > 0) {
-      await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?").bind(uidOf(db), cutoff).run();
-      markHistoryPruned(uidOf(db));
-      await recordHistory(db, {
-        actor: "\uC0AC\uC6A9\uC790",
-        entity: "history",
-        entityId: null,
-        menu: "\uAD00\uB9AC",
-        title: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC",
-        action: "\uC0AD\uC81C",
-        summary: `\uC624\uB798\uB41C \uBCC0\uACBD \uAE30\uB85D ${count}\uAC74 \uC815\uB9AC (${HISTORY_RETENTION_DAYS}\uC77C \uC774\uC804, \uBCF5\uC6D0 \uBD88\uAC00)`,
-        before: { pruned: count, cutoff, oldest: stat.oldest, newest: stat.newest },
-        after: null
-      });
-    }
-    return json({
-      ok: true,
-      deleted: count,
-      cutoff,
-      retention_days: HISTORY_RETENTION_DAYS,
-      freed_est_bytes: stat?.bytes ?? 0,
-      oldest: stat?.oldest ?? null,
-      newest: stat?.newest ?? null
-    });
-  }
-  if (segs.length === 4 && segs[3] === "preview" && request.method === "GET") {
-    const id = parsePositiveInt(segs[2]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const mode = url.searchParams.get("mode") === "point" ? "point" : "single";
-    const target = await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).first();
-    if (!target) return json({ error: "not found" }, 404);
-    if (target.entity === "passkeys") {
-      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (target.entity === "files") {
-      return json({ error: "\uC0AD\uC81C\uB41C \uD30C\uC77C\uC740 \uB370\uC774\uD130\uAC00 \uBCF4\uAD00\uB418\uC9C0 \uC54A\uC544 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (target.entity === "history") {
-      return json({ error: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (mode === "single" && isUnrestorableSettingRow(target)) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const rows = mode === "point" ? (await db.prepare(
-      "SELECT id, created_at, actor, menu, title, action, summary FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
-    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : [target];
-    const laterSame = mode === "single" ? (await db.prepare(
-      "SELECT COUNT(*) AS c FROM history WHERE user_id = ? AND entity = ? AND entity_id IS ? AND id > ?"
-    ).bind(uidOf(db), target.entity, target.entity_id, id).first())?.c ?? 0 : 0;
-    return json({
-      mode,
-      count: rows.length,
-      over_limit: rows.length > RESTORE_POINT_LIMIT,
-      later_same_entity: laterSame,
-      items: rows.slice(0, 50).map((r) => ({
-        id: r.id,
-        created_at: r.created_at,
-        actor: r.actor,
-        menu: r.menu,
-        title: r.title,
-        action: r.action,
-        summary: r.summary
-      }))
-    });
-  }
-  if (segs.length === 4 && segs[3] === "restore" && request.method === "POST") {
-    const id = parsePositiveInt(segs[2]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const b = await parseJsonBody(request).catch(() => ({}));
-    const mode = b.mode === "point" ? "point" : "single";
-    const rows = mode === "point" ? (await db.prepare(
-      "SELECT * FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
-    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : (await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).all()).results;
-    if (!rows.length) return json({ error: "not found" }, 404);
-    if (rows.length > RESTORE_POINT_LIMIT) {
-      return json({ error: `\uD55C \uBC88\uC5D0 ${RESTORE_POINT_LIMIT}\uAC74\uAE4C\uC9C0\uB9CC \uBCF5\uC6D0\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uB354 \uCD5C\uADFC \uC2DC\uC810\uC744 \uC120\uD0DD\uD574\uC8FC\uC138\uC694.` }, 400);
-    }
-    if (rows.some((r) => r.entity === "passkeys")) {
-      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (rows.some((r) => r.entity === "files" || r.entity === "history")) {
-      return json({ error: "\uD30C\uC77C \uC0AD\uC81C\xB7\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (mode === "single" && isUnrestorableSettingRow(rows[0])) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const restorableRows = mode === "point" ? rows.filter((r) => !isUnrestorableSettingRow(r)) : rows;
-    if (!restorableRows.length) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const batchId = "restore-" + Date.now().toString(36) + "-" + crypto.randomUUID().slice(0, 8);
-    const descs = [];
-    for (const row of restorableRows) {
-      const current = await currentStateOf(db, row);
-      descs.push(...inverseDescs(row, current, batchId, uidOf(db)));
-    }
-    await execBatch(db, descs);
-    return json({ ok: true, restored: restorableRows.length, batch_id: batchId });
-  }
-  return null;
-}
-function fxAverages(txRows, holdingUsdPrincipal) {
-  const buys = [];
-  const cancelBuckets = /* @__PURE__ */ new Map();
-  let buyCount = 0;
-  let cancelCount = 0;
-  for (const r of txRows) {
-    if (r.type === "\uD658\uC804\uC6D0\uD654\uCD9C\uAE08") {
-      buyCount++;
-      if (r.fx > 0) {
-        const item = { date: r.date, fx: r.fx, amount_krw: r.amount_krw, usd: r.amount_krw / r.fx, used: false };
-        buys.push(item);
-        const key = `${r.date}|${r.amount_krw}`;
-        let bucket = cancelBuckets.get(key);
-        if (!bucket) {
-          bucket = [];
-          cancelBuckets.set(key, bucket);
-        }
-        bucket.push(item);
-      }
-    }
-  }
-  for (const r of txRows) {
-    if (r.type !== "\uD658\uC804\uC6D0\uD654\uCD9C\uAE08\uCDE8\uC18C") continue;
-    cancelCount++;
-    const key = `${r.date}|${r.amount_krw}`;
-    const bucket = cancelBuckets.get(key);
-    const match = bucket?.find((b) => !b.used);
-    if (match) {
-      match.used = true;
-    } else if (r.fx > 0) {
-      buys.push({
-        date: r.date,
-        fx: r.fx,
-        amount_krw: -r.amount_krw,
-        usd: -r.amount_krw / r.fx,
-        used: false,
-        cancelOnly: true
-      });
-    }
-  }
-  const valid = buys.filter((b) => !b.used);
-  let totalKrw = 0;
-  let totalUsd = 0;
-  for (const b of valid) {
-    totalKrw += b.amount_krw;
-    totalUsd += b.usd;
-  }
-  const overallAvg = totalUsd > 0 ? totalKrw / totalUsd : null;
-  let need = holdingUsdPrincipal;
-  let lifoKrw = 0;
-  let lifoUsd = 0;
-  valid.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
-  for (const b of valid) {
-    if (need <= 0) break;
-    const take = Math.min(b.usd, need);
-    lifoKrw += take * b.fx;
-    lifoUsd += take;
-    need -= take;
-  }
-  const lifoAvg = lifoUsd > 0 ? lifoKrw / lifoUsd : null;
-  return {
-    valid_count: buyCount - cancelCount,
-    total_krw: Math.round(totalKrw),
-    total_usd: Math.round(totalUsd * 100) / 100,
-    overall_avg: overallAvg ? Math.round(overallAvg * 100) / 100 : null,
-    lifo_avg: lifoAvg ? Math.round(lifoAvg * 100) / 100 : null,
-    lifo_krw: Math.round(lifoKrw),
-    lifo_usd: Math.round(lifoUsd * 100) / 100
-  };
-}
-async function getSummary(db) {
-  const [holdingsRes, fxRes, latest] = await Promise.all([
-    db.prepare("SELECT * FROM holdings WHERE user_id = ? AND qty > 0").bind(uidOf(db)).all(),
-    db.prepare(
-      "SELECT date, type, fx, amount_krw FROM transactions WHERE user_id = ? AND type IN ('\uD658\uC804\uC6D0\uD654\uCD9C\uAE08','\uD658\uC804\uC6D0\uD654\uCD9C\uAE08\uCDE8\uC18C')"
-    ).bind(uidOf(db)).all(),
-    db.prepare(
-      "SELECT * FROM reports WHERE user_id = ? AND kind = '\uCD1D\uC218\uC775\uB960' ORDER BY date DESC LIMIT 1"
-    ).bind(uidOf(db)).first()
-  ]);
-  const holdings = holdingsRes.results;
-  let totalEval = 0;
-  let usdPrincipal = 0;
-  const byAccount = {};
-  const byMarket = {};
-  for (const h of holdings) {
-    const ev = h.eval_krw || 0;
-    totalEval += ev;
-    const acc = h.account || "\uAE30\uD0C0";
-    const mkt = h.market || "\uAE30\uD0C0";
-    byAccount[acc] = (byAccount[acc] || 0) + ev;
-    byMarket[mkt] = (byMarket[mkt] || 0) + ev;
-    if (h.currency === "USD") usdPrincipal += h.qty * (h.avg_price || 0);
-  }
-  return {
-    total_eval_krw: Math.round(totalEval),
-    by_account: byAccount,
-    by_market: byMarket,
-    holdings_count: holdings.length,
-    usd_principal: Math.round(usdPrincipal * 100) / 100,
-    fx: fxAverages(fxRes.results, usdPrincipal),
-    latest_report: latest || null
-  };
-}
-var FX_CACHE_TTL_MS = 10 * 60 * 1e3;
-var fxCache = { at: 0, data: null };
-var fxRound2 = (v) => Math.round(v * 100) / 100;
-function fxPayload(series, rate, asOf, source) {
-  const rateDate = String(asOf).slice(0, 10);
-  const prev = [...series].reverse().find((p) => p.date < rateDate) || series[series.length - 2] || null;
-  const prevRate = prev ? prev.rate : null;
-  return {
-    rate: fxRound2(rate),
-    prev_rate: prevRate ? fxRound2(prevRate) : null,
-    change: prevRate ? fxRound2(rate - prevRate) : null,
-    change_pct: prevRate ? Math.round((rate / prevRate - 1) * 1e4) / 100 : null,
-    series: series.slice(-30).map((p) => ({ date: p.date, rate: fxRound2(p.rate) })),
-    source,
-    as_of: asOf
-  };
-}
-async function fetchYahooChart(symbol) {
-  const r = await fetch(
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1mo&interval=1d`,
-    { headers: { "user-agent": "Mozilla/5.0" } }
-  );
-  if (!r.ok) throw new Error(`yahoo ${r.status}`);
-  const d = await r.json();
-  const res = d?.chart?.result?.[0];
-  const meta = res?.meta;
-  const ts = res?.timestamp || [];
-  const closes = res?.indicators?.quote?.[0]?.close || [];
-  const series = [];
-  for (let i = 0; i < ts.length; i++) {
-    if (closes[i] == null || !Number.isFinite(closes[i])) continue;
-    series.push({ date: new Date(ts[i] * 1e3).toISOString().slice(0, 10), rate: closes[i] });
-  }
-  const rate = meta?.regularMarketPrice;
-  if (!series.length || !Number.isFinite(rate)) throw new Error("yahoo empty");
-  const asOf = meta.regularMarketTime ? new Date(meta.regularMarketTime * 1e3).toISOString() : series[series.length - 1].date;
-  const today = asOf.slice(0, 10);
-  if (series[series.length - 1].date === today) series[series.length - 1].rate = rate;
-  else if (series[series.length - 1].date < today) series.push({ date: today, rate });
-  return fxPayload(series, rate, asOf, "yahoo");
-}
-var fetchFxYahoo = () => fetchYahooChart("KRW=X");
-var INDEX_SYMBOLS = [
-  { id: "nasdaq", symbol: "^IXIC" },
-  { id: "sp500", symbol: "^GSPC" }
-];
-var indicesCache = { at: 0, data: null };
-var indicesLastError = "";
-async function getIndices(db) {
-  if (indicesCache.data && Date.now() - indicesCache.at < FX_CACHE_TTL_MS) return indicesCache.data;
-  const data = {};
-  const reasons = [];
-  for (const { id, symbol } of INDEX_SYMBOLS) {
-    try {
-      data[id] = await fetchYahooChart(symbol);
-    } catch (e) {
-      reasons.push(`${id}: ${e?.message || e}`);
-    }
-  }
-  indicesLastError = reasons.join("; ");
-  if (!Object.keys(data).length) return null;
-  if (reasons.length) {
-    await recordApiErrorThrottled(db, {
-      root: "indices",
-      method: "GET",
-      status: 502,
-      message: `\uC9C0\uC218 \uC77C\uBD80 \uC870\uD68C \uC2E4\uD328 (${indicesLastError})`
-    });
-  }
-  indicesCache = { at: Date.now(), data };
-  return data;
-}
-async function fetchFxFrankfurter() {
-  const end = /* @__PURE__ */ new Date();
-  const start = new Date(end.getTime() - 45 * 864e5);
-  const iso = (d2) => d2.toISOString().slice(0, 10);
-  const r = await fetch(
-    `https://api.frankfurter.dev/v1/${iso(start)}..${iso(end)}?base=USD&symbols=KRW`
-  );
-  if (!r.ok) throw new Error(`frankfurter ${r.status}`);
-  const d = await r.json();
-  const series = Object.entries(d?.rates || {}).filter(([, v]) => Number.isFinite(v?.KRW)).map(([date, v]) => ({ date, rate: v.KRW })).sort((a, b) => a.date < b.date ? -1 : 1);
-  if (series.length < 2) throw new Error("frankfurter empty");
-  const last = series[series.length - 1];
-  return fxPayload(series, last.rate, last.date, "frankfurter");
-}
-async function fxFromReports(db) {
-  const rows = (await db.prepare(
-    `SELECT date, fx_rate FROM reports
-     WHERE user_id = ? AND kind = '\uCD1D\uC218\uC775\uB960' AND fx_rate IS NOT NULL
-     ORDER BY date DESC LIMIT 60`
-  ).bind(uidOf(db)).all()).results;
-  const byDate = /* @__PURE__ */ new Map();
-  for (const r of rows) if (!byDate.has(r.date)) byDate.set(r.date, r.fx_rate);
-  const series = [...byDate.entries()].map(([date, rate]) => ({ date, rate })).sort((a, b) => a.date < b.date ? -1 : 1);
-  if (!series.length) return null;
-  const last = series[series.length - 1];
-  return fxPayload(series, last.rate, last.date, "reports");
-}
-var fxLastError = "";
-async function getFx(db) {
-  if (fxCache.data && Date.now() - fxCache.at < FX_CACHE_TTL_MS) return fxCache.data;
-  let data = null;
-  const reasons = [];
-  try {
-    data = await fetchFxYahoo();
-  } catch (e) {
-    reasons.push(`yahoo: ${e?.message || e}`);
-  }
-  if (!data) {
-    try {
-      data = await fetchFxFrankfurter();
-    } catch (e) {
-      reasons.push(`frankfurter: ${e?.message || e}`);
-    }
-  }
-  fxLastError = reasons.join("; ");
-  if (!data) data = await fxFromReports(db);
-  if (!data) return null;
-  fxCache = { at: Date.now() - (data.source === "reports" ? FX_CACHE_TTL_MS - 6e4 : 0), data };
-  return data;
-}
+// src/worker/domains/news.js
 var NEWS_FRESH_MS = 30 * 60 * 1e3;
 var NEWS_STALE_MS = 6 * 60 * 60 * 1e3;
 var newsCache = /* @__PURE__ */ new Map();
@@ -6817,6 +6434,391 @@ async function getNews(tab, { ctx = null, origin = "https://kdj-lighthouse.pages
     await recordNewsError(db, tab, e);
     return entry ? { ...entry.data, stale: true } : null;
   }
+}
+
+// src/worker/index.js
+async function handleAdminHistory(request, env, db, url, segs) {
+  if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+  await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
+  if (request.method === "GET" && segs.length === 2) {
+    const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
+    const offset = clampInt(url.searchParams.get("offset"), 0, 0, 1e5);
+    const menu = (url.searchParams.get("menu") || "").trim();
+    const actor = (url.searchParams.get("actor") || "").trim();
+    const q = (url.searchParams.get("q") || "").trim();
+    const from = (url.searchParams.get("from") || "").trim();
+    const to = (url.searchParams.get("to") || "").trim();
+    let where = "user_id = ?";
+    const binds = [uidOf(db)];
+    if (menu) {
+      where += " AND menu = ?";
+      binds.push(menu);
+    }
+    if (actor) {
+      where += " AND actor = ?";
+      binds.push(actor);
+    }
+    if (q) {
+      where += " AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')";
+      binds.push(likePat(q), likePat(q));
+    }
+    if (from) {
+      where += " AND created_at >= ?";
+      binds.push(from);
+    }
+    if (to) {
+      where += " AND created_at <= ?";
+      binds.push(to);
+    }
+    const [rowsRes, countRes, menusRes] = await Promise.all([
+      db.prepare(`SELECT id, created_at, actor, entity, entity_id, menu, title, action,
+                    summary, batch_id, restored_from,
+                    (before_json IS NOT NULL) AS has_before,
+                    (after_json IS NOT NULL) AS has_after
+                  FROM history WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all(),
+      db.prepare(`SELECT COUNT(*) AS c FROM history WHERE ${where}`).bind(...binds).first(),
+      db.prepare("SELECT DISTINCT menu FROM history WHERE user_id = ? ORDER BY menu").bind(uidOf(db)).all()
+    ]);
+    return json({
+      history: rowsRes.results,
+      total: countRes?.c ?? 0,
+      menus: menusRes.results.map((r) => r.menu)
+    });
+  }
+  if (segs.length === 3 && segs[2] === "prune" && request.method === "POST") {
+    const cutoff = historyCutoffIso();
+    const stat = await db.prepare(
+      `SELECT COUNT(*) AS c, MIN(created_at) AS oldest, MAX(created_at) AS newest,
+              COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS bytes
+       FROM history WHERE user_id = ? AND created_at < ?`
+    ).bind(uidOf(db), cutoff).first();
+    const count = stat?.c ?? 0;
+    if (count > 0) {
+      await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?").bind(uidOf(db), cutoff).run();
+      markHistoryPruned(uidOf(db));
+      await recordHistory(db, {
+        actor: "\uC0AC\uC6A9\uC790",
+        entity: "history",
+        entityId: null,
+        menu: "\uAD00\uB9AC",
+        title: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC",
+        action: "\uC0AD\uC81C",
+        summary: `\uC624\uB798\uB41C \uBCC0\uACBD \uAE30\uB85D ${count}\uAC74 \uC815\uB9AC (${HISTORY_RETENTION_DAYS}\uC77C \uC774\uC804, \uBCF5\uC6D0 \uBD88\uAC00)`,
+        before: { pruned: count, cutoff, oldest: stat.oldest, newest: stat.newest },
+        after: null
+      });
+    }
+    return json({
+      ok: true,
+      deleted: count,
+      cutoff,
+      retention_days: HISTORY_RETENTION_DAYS,
+      freed_est_bytes: stat?.bytes ?? 0,
+      oldest: stat?.oldest ?? null,
+      newest: stat?.newest ?? null
+    });
+  }
+  if (segs.length === 4 && segs[3] === "preview" && request.method === "GET") {
+    const id = parsePositiveInt(segs[2]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const mode = url.searchParams.get("mode") === "point" ? "point" : "single";
+    const target = await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).first();
+    if (!target) return json({ error: "not found" }, 404);
+    if (target.entity === "passkeys") {
+      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (target.entity === "files") {
+      return json({ error: "\uC0AD\uC81C\uB41C \uD30C\uC77C\uC740 \uB370\uC774\uD130\uAC00 \uBCF4\uAD00\uB418\uC9C0 \uC54A\uC544 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (target.entity === "history") {
+      return json({ error: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (mode === "single" && isUnrestorableSettingRow(target)) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const rows = mode === "point" ? (await db.prepare(
+      "SELECT id, created_at, actor, menu, title, action, summary FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
+    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : [target];
+    const laterSame = mode === "single" ? (await db.prepare(
+      "SELECT COUNT(*) AS c FROM history WHERE user_id = ? AND entity = ? AND entity_id IS ? AND id > ?"
+    ).bind(uidOf(db), target.entity, target.entity_id, id).first())?.c ?? 0 : 0;
+    return json({
+      mode,
+      count: rows.length,
+      over_limit: rows.length > RESTORE_POINT_LIMIT,
+      later_same_entity: laterSame,
+      items: rows.slice(0, 50).map((r) => ({
+        id: r.id,
+        created_at: r.created_at,
+        actor: r.actor,
+        menu: r.menu,
+        title: r.title,
+        action: r.action,
+        summary: r.summary
+      }))
+    });
+  }
+  if (segs.length === 4 && segs[3] === "restore" && request.method === "POST") {
+    const id = parsePositiveInt(segs[2]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const b = await parseJsonBody(request).catch(() => ({}));
+    const mode = b.mode === "point" ? "point" : "single";
+    const rows = mode === "point" ? (await db.prepare(
+      "SELECT * FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
+    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : (await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).all()).results;
+    if (!rows.length) return json({ error: "not found" }, 404);
+    if (rows.length > RESTORE_POINT_LIMIT) {
+      return json({ error: `\uD55C \uBC88\uC5D0 ${RESTORE_POINT_LIMIT}\uAC74\uAE4C\uC9C0\uB9CC \uBCF5\uC6D0\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uB354 \uCD5C\uADFC \uC2DC\uC810\uC744 \uC120\uD0DD\uD574\uC8FC\uC138\uC694.` }, 400);
+    }
+    if (rows.some((r) => r.entity === "passkeys")) {
+      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (rows.some((r) => r.entity === "files" || r.entity === "history")) {
+      return json({ error: "\uD30C\uC77C \uC0AD\uC81C\xB7\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (mode === "single" && isUnrestorableSettingRow(rows[0])) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const restorableRows = mode === "point" ? rows.filter((r) => !isUnrestorableSettingRow(r)) : rows;
+    if (!restorableRows.length) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const batchId = "restore-" + Date.now().toString(36) + "-" + crypto.randomUUID().slice(0, 8);
+    const descs = [];
+    for (const row of restorableRows) {
+      const current = await currentStateOf(db, row);
+      descs.push(...inverseDescs(row, current, batchId, uidOf(db)));
+    }
+    await execBatch(db, descs);
+    return json({ ok: true, restored: restorableRows.length, batch_id: batchId });
+  }
+  return null;
+}
+function fxAverages(txRows, holdingUsdPrincipal) {
+  const buys = [];
+  const cancelBuckets = /* @__PURE__ */ new Map();
+  let buyCount = 0;
+  let cancelCount = 0;
+  for (const r of txRows) {
+    if (r.type === "\uD658\uC804\uC6D0\uD654\uCD9C\uAE08") {
+      buyCount++;
+      if (r.fx > 0) {
+        const item = { date: r.date, fx: r.fx, amount_krw: r.amount_krw, usd: r.amount_krw / r.fx, used: false };
+        buys.push(item);
+        const key = `${r.date}|${r.amount_krw}`;
+        let bucket = cancelBuckets.get(key);
+        if (!bucket) {
+          bucket = [];
+          cancelBuckets.set(key, bucket);
+        }
+        bucket.push(item);
+      }
+    }
+  }
+  for (const r of txRows) {
+    if (r.type !== "\uD658\uC804\uC6D0\uD654\uCD9C\uAE08\uCDE8\uC18C") continue;
+    cancelCount++;
+    const key = `${r.date}|${r.amount_krw}`;
+    const bucket = cancelBuckets.get(key);
+    const match = bucket?.find((b) => !b.used);
+    if (match) {
+      match.used = true;
+    } else if (r.fx > 0) {
+      buys.push({
+        date: r.date,
+        fx: r.fx,
+        amount_krw: -r.amount_krw,
+        usd: -r.amount_krw / r.fx,
+        used: false,
+        cancelOnly: true
+      });
+    }
+  }
+  const valid = buys.filter((b) => !b.used);
+  let totalKrw = 0;
+  let totalUsd = 0;
+  for (const b of valid) {
+    totalKrw += b.amount_krw;
+    totalUsd += b.usd;
+  }
+  const overallAvg = totalUsd > 0 ? totalKrw / totalUsd : null;
+  let need = holdingUsdPrincipal;
+  let lifoKrw = 0;
+  let lifoUsd = 0;
+  valid.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
+  for (const b of valid) {
+    if (need <= 0) break;
+    const take = Math.min(b.usd, need);
+    lifoKrw += take * b.fx;
+    lifoUsd += take;
+    need -= take;
+  }
+  const lifoAvg = lifoUsd > 0 ? lifoKrw / lifoUsd : null;
+  return {
+    valid_count: buyCount - cancelCount,
+    total_krw: Math.round(totalKrw),
+    total_usd: Math.round(totalUsd * 100) / 100,
+    overall_avg: overallAvg ? Math.round(overallAvg * 100) / 100 : null,
+    lifo_avg: lifoAvg ? Math.round(lifoAvg * 100) / 100 : null,
+    lifo_krw: Math.round(lifoKrw),
+    lifo_usd: Math.round(lifoUsd * 100) / 100
+  };
+}
+async function getSummary(db) {
+  const [holdingsRes, fxRes, latest] = await Promise.all([
+    db.prepare("SELECT * FROM holdings WHERE user_id = ? AND qty > 0").bind(uidOf(db)).all(),
+    db.prepare(
+      "SELECT date, type, fx, amount_krw FROM transactions WHERE user_id = ? AND type IN ('\uD658\uC804\uC6D0\uD654\uCD9C\uAE08','\uD658\uC804\uC6D0\uD654\uCD9C\uAE08\uCDE8\uC18C')"
+    ).bind(uidOf(db)).all(),
+    db.prepare(
+      "SELECT * FROM reports WHERE user_id = ? AND kind = '\uCD1D\uC218\uC775\uB960' ORDER BY date DESC LIMIT 1"
+    ).bind(uidOf(db)).first()
+  ]);
+  const holdings = holdingsRes.results;
+  let totalEval = 0;
+  let usdPrincipal = 0;
+  const byAccount = {};
+  const byMarket = {};
+  for (const h of holdings) {
+    const ev = h.eval_krw || 0;
+    totalEval += ev;
+    const acc = h.account || "\uAE30\uD0C0";
+    const mkt = h.market || "\uAE30\uD0C0";
+    byAccount[acc] = (byAccount[acc] || 0) + ev;
+    byMarket[mkt] = (byMarket[mkt] || 0) + ev;
+    if (h.currency === "USD") usdPrincipal += h.qty * (h.avg_price || 0);
+  }
+  return {
+    total_eval_krw: Math.round(totalEval),
+    by_account: byAccount,
+    by_market: byMarket,
+    holdings_count: holdings.length,
+    usd_principal: Math.round(usdPrincipal * 100) / 100,
+    fx: fxAverages(fxRes.results, usdPrincipal),
+    latest_report: latest || null
+  };
+}
+var FX_CACHE_TTL_MS = 10 * 60 * 1e3;
+var fxCache = { at: 0, data: null };
+var fxRound2 = (v) => Math.round(v * 100) / 100;
+function fxPayload(series, rate, asOf, source) {
+  const rateDate = String(asOf).slice(0, 10);
+  const prev = [...series].reverse().find((p) => p.date < rateDate) || series[series.length - 2] || null;
+  const prevRate = prev ? prev.rate : null;
+  return {
+    rate: fxRound2(rate),
+    prev_rate: prevRate ? fxRound2(prevRate) : null,
+    change: prevRate ? fxRound2(rate - prevRate) : null,
+    change_pct: prevRate ? Math.round((rate / prevRate - 1) * 1e4) / 100 : null,
+    series: series.slice(-30).map((p) => ({ date: p.date, rate: fxRound2(p.rate) })),
+    source,
+    as_of: asOf
+  };
+}
+async function fetchYahooChart(symbol) {
+  const r = await fetch(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1mo&interval=1d`,
+    { headers: { "user-agent": "Mozilla/5.0" } }
+  );
+  if (!r.ok) throw new Error(`yahoo ${r.status}`);
+  const d = await r.json();
+  const res = d?.chart?.result?.[0];
+  const meta = res?.meta;
+  const ts = res?.timestamp || [];
+  const closes = res?.indicators?.quote?.[0]?.close || [];
+  const series = [];
+  for (let i = 0; i < ts.length; i++) {
+    if (closes[i] == null || !Number.isFinite(closes[i])) continue;
+    series.push({ date: new Date(ts[i] * 1e3).toISOString().slice(0, 10), rate: closes[i] });
+  }
+  const rate = meta?.regularMarketPrice;
+  if (!series.length || !Number.isFinite(rate)) throw new Error("yahoo empty");
+  const asOf = meta.regularMarketTime ? new Date(meta.regularMarketTime * 1e3).toISOString() : series[series.length - 1].date;
+  const today = asOf.slice(0, 10);
+  if (series[series.length - 1].date === today) series[series.length - 1].rate = rate;
+  else if (series[series.length - 1].date < today) series.push({ date: today, rate });
+  return fxPayload(series, rate, asOf, "yahoo");
+}
+var fetchFxYahoo = () => fetchYahooChart("KRW=X");
+var INDEX_SYMBOLS = [
+  { id: "nasdaq", symbol: "^IXIC" },
+  { id: "sp500", symbol: "^GSPC" }
+];
+var indicesCache = { at: 0, data: null };
+var indicesLastError = "";
+async function getIndices(db) {
+  if (indicesCache.data && Date.now() - indicesCache.at < FX_CACHE_TTL_MS) return indicesCache.data;
+  const data = {};
+  const reasons = [];
+  for (const { id, symbol } of INDEX_SYMBOLS) {
+    try {
+      data[id] = await fetchYahooChart(symbol);
+    } catch (e) {
+      reasons.push(`${id}: ${e?.message || e}`);
+    }
+  }
+  indicesLastError = reasons.join("; ");
+  if (!Object.keys(data).length) return null;
+  if (reasons.length) {
+    await recordApiErrorThrottled(db, {
+      root: "indices",
+      method: "GET",
+      status: 502,
+      message: `\uC9C0\uC218 \uC77C\uBD80 \uC870\uD68C \uC2E4\uD328 (${indicesLastError})`
+    });
+  }
+  indicesCache = { at: Date.now(), data };
+  return data;
+}
+async function fetchFxFrankfurter() {
+  const end = /* @__PURE__ */ new Date();
+  const start = new Date(end.getTime() - 45 * 864e5);
+  const iso = (d2) => d2.toISOString().slice(0, 10);
+  const r = await fetch(
+    `https://api.frankfurter.dev/v1/${iso(start)}..${iso(end)}?base=USD&symbols=KRW`
+  );
+  if (!r.ok) throw new Error(`frankfurter ${r.status}`);
+  const d = await r.json();
+  const series = Object.entries(d?.rates || {}).filter(([, v]) => Number.isFinite(v?.KRW)).map(([date, v]) => ({ date, rate: v.KRW })).sort((a, b) => a.date < b.date ? -1 : 1);
+  if (series.length < 2) throw new Error("frankfurter empty");
+  const last = series[series.length - 1];
+  return fxPayload(series, last.rate, last.date, "frankfurter");
+}
+async function fxFromReports(db) {
+  const rows = (await db.prepare(
+    `SELECT date, fx_rate FROM reports
+     WHERE user_id = ? AND kind = '\uCD1D\uC218\uC775\uB960' AND fx_rate IS NOT NULL
+     ORDER BY date DESC LIMIT 60`
+  ).bind(uidOf(db)).all()).results;
+  const byDate = /* @__PURE__ */ new Map();
+  for (const r of rows) if (!byDate.has(r.date)) byDate.set(r.date, r.fx_rate);
+  const series = [...byDate.entries()].map(([date, rate]) => ({ date, rate })).sort((a, b) => a.date < b.date ? -1 : 1);
+  if (!series.length) return null;
+  const last = series[series.length - 1];
+  return fxPayload(series, last.rate, last.date, "reports");
+}
+var fxLastError = "";
+async function getFx(db) {
+  if (fxCache.data && Date.now() - fxCache.at < FX_CACHE_TTL_MS) return fxCache.data;
+  let data = null;
+  const reasons = [];
+  try {
+    data = await fetchFxYahoo();
+  } catch (e) {
+    reasons.push(`yahoo: ${e?.message || e}`);
+  }
+  if (!data) {
+    try {
+      data = await fetchFxFrankfurter();
+    } catch (e) {
+      reasons.push(`frankfurter: ${e?.message || e}`);
+    }
+  }
+  fxLastError = reasons.join("; ");
+  if (!data) data = await fxFromReports(db);
+  if (!data) return null;
+  fxCache = { at: Date.now() - (data.source === "reports" ? FX_CACHE_TTL_MS - 6e4 : 0), data };
+  return data;
 }
 async function handleHoldings(request, env, db, segs, actor) {
   if (request.method !== "GET") await ensureVersionColumns(db);
