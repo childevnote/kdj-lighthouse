@@ -1,6 +1,6 @@
 import { STORAGE_WARN_PCT } from "../config.js";
 import { kstNow, kstToday } from "./validate.js";
-import { uidOf, ensureOnce } from "./db.js";
+import { uidOf, ensureOnce, readWithSchemaFallback } from "./db.js";
 import { HISTORY_BYTES_EXPR } from "./history.js";
 import { sessionPayload } from "./auth.js";
 
@@ -168,6 +168,9 @@ export const PERF_BASELINE = {
 // 실시간 계측만으로는 개선 추이를 볼 수 없어 DB에 쌓는다 (RULES.md).
 export const PERF_DAILY_LIMIT = 20;
 export const PERF_RETENTION_DAYS = 365;
+// api_ms 정의 버전: 1=관리 통계+핑 합산(구), 2=핑 3회 순차 측정 중앙값(현행).
+// 정의가 다른 값은 중앙값·개선치에서 섞지 않는다.
+export const PERF_API_DEF = 2;
 const PERF_SAMPLES_DDL = `CREATE TABLE IF NOT EXISTS perf_samples (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,
@@ -175,6 +178,7 @@ const PERF_SAMPLES_DDL = `CREATE TABLE IF NOT EXISTS perf_samples (
   created_at TEXT NOT NULL,
   ttfb_ms INTEGER,
   api_ms INTEGER,
+  api_def INTEGER NOT NULL DEFAULT 1,
   db_ms INTEGER,
   stats_ms INTEGER,
   font_bytes INTEGER,
@@ -186,6 +190,8 @@ const perfSamplesReadyByDb = new WeakSet();
 export function ensurePerfSamples(db) {
   return ensureOnce(perfSamplesReadyByDb, db, async () => {
     await db.prepare(PERF_SAMPLES_DDL).run();
+    try { await db.prepare("ALTER TABLE perf_samples ADD COLUMN api_def INTEGER NOT NULL DEFAULT 1").run(); }
+    catch { /* 이미 있음 */ }
     await db.prepare(PERF_SAMPLES_IDX_DDL).run();
   });
 }
@@ -204,10 +210,13 @@ export async function perfHistory(db) {
   const today = kstToday();
   const since = new Date(kstNow().getTime() - 29 * 86400000).toISOString().slice(0, 10);
   const [rows, totalRow] = await Promise.all([
-    db.prepare(
-      `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
-       WHERE user_id = ? AND day >= ? ORDER BY day, id`
-    ).bind(uidOf(db), since).all().then((r) => r.results),
+    readWithSchemaFallback(
+      () => db.prepare(
+        `SELECT day, ttfb_ms, api_ms, api_def, db_ms, stats_ms, font_bytes FROM perf_samples
+         WHERE user_id = ? AND day >= ? ORDER BY day, id`
+      ).bind(uidOf(db), since).all().then((r) => r.results),
+      () => ensurePerfSamples(db),
+    ),
     db.prepare(
       "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
     ).bind(uidOf(db)).first(),
@@ -221,13 +230,14 @@ export async function perfHistory(db) {
     day,
     count: rs.length,
     ttfb_ms: perfMedian(rs.map((r) => r.ttfb_ms)),
-    api_ms: perfMedian(rs.map((r) => r.api_ms)),
+    api_ms: perfMedian(rs.filter((r) => Number(r.api_def) === PERF_API_DEF).map((r) => r.api_ms)),
     db_ms: perfMedian(rs.map((r) => r.db_ms)),
     stats_ms: perfMedian(rs.map((r) => r.stats_ms)),
     font_bytes: perfMedian(rs.map((r) => r.font_bytes)),
   }));
   const windowMedian = (fromAgo, toAgo, key) => {
     const vals = rows.filter((r) => {
+      if (key === "api_ms" && Number(r.api_def) !== PERF_API_DEF) return false;
       const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 86400000);
       return ago >= fromAgo && ago <= toAgo;
     }).map((r) => r[key]);
@@ -480,8 +490,17 @@ export function skillStatuses(evidence, k) {
     const elapsedMin = lastExpected ? Math.max(0, (k.getTime() - lastExpected.getTime()) / 60000) : 0;
     let status = "unknown";
     let delayHours = null;
+    // 평일 전용 스킬(ts)은 주말에 실행하지 않는다. 금요일 예정 이후 다음
+    // 예정(월요일) 전까지는 근거 날짜가 금요일보다 오래됐어도 지연으로 보지
+    // 않는다. 월요일 예정 시각이 지나면 유예 시간 뒤부터 지연 판정이 재개된다.
+    const weekdayOnly = Array.isArray(skill.days) && skill.days.length === 5
+      && [1, 2, 3, 4, 5].every((d) => skill.days.includes(d));
+    const weekendGap = weekdayOnly && lastExpected && nextExpected
+      && nextExpected.getTime() - lastExpected.getTime() >= 48 * 3600000
+      && k.getTime() < nextExpected.getTime();
     if (skill.evidence) {
       if (evDate && lastExpectedDate && evDate >= lastExpectedDate) status = "ok";
+      else if (weekendGap) status = "ok";
       else if (lastExpected && elapsedMin < (skill.graceMin ?? 120)) status = "due";
       else {
         status = "late";

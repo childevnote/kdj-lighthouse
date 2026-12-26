@@ -197,7 +197,8 @@ CREATE TABLE IF NOT EXISTS perf_samples (
   day TEXT NOT NULL,              -- KST YYYY-MM-DD (하루 최대 20건)
   created_at TEXT NOT NULL,       -- ISO8601 (UTC)
   ttfb_ms INTEGER,                -- 문서 TTFB (클라이언트 navigation timing)
-  api_ms INTEGER,                 -- 관리 통계+핑 왕복 (클라이언트 실측)
+  api_ms INTEGER,                 -- API 핑 왕복 (클라이언트 실측, 정의는 api_def)
+  api_def INTEGER NOT NULL DEFAULT 1, -- 1=통계+핑 합산(구), 2=핑 3회 순차 중앙값
   db_ms INTEGER,                  -- DB 핑 (서버 실측)
   stats_ms INTEGER,               -- 통계 집계 (서버 실측)
   font_bytes INTEGER,             -- 이번 로드 폰트 전송량 (0=캐시)

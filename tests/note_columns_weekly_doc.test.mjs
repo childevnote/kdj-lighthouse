@@ -138,12 +138,13 @@ const dayIso = (ago) => new Date(Date.now() + 9 * 3600000 - ago * 86400000)
   .toISOString().slice(0, 10);
 sqlite.exec(`CREATE TABLE IF NOT EXISTS perf_samples (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, day TEXT NOT NULL,
-  created_at TEXT NOT NULL, ttfb_ms INTEGER, api_ms INTEGER, db_ms INTEGER,
+  created_at TEXT NOT NULL, ttfb_ms INTEGER, api_ms INTEGER,
+  api_def INTEGER NOT NULL DEFAULT 1, db_ms INTEGER,
   stats_ms INTEGER, font_bytes INTEGER, viewport_w INTEGER
 )`);
 const ins = sqlite.prepare(
-  `INSERT INTO perf_samples (user_id, day, created_at, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes)
-   VALUES (1, ?, datetime('now'), ?, ?, ?, ?, ?)`);
+  `INSERT INTO perf_samples (user_id, day, created_at, ttfb_ms, api_ms, api_def, db_ms, stats_ms, font_bytes)
+   VALUES (1, ?, datetime('now'), ?, ?, 2, ?, ?, ?)`);
 ins.run(dayIso(1), 100, 100, 50, 80, 10240);
 ins.run(dayIso(8), 200, 200, 25, 80, 20480);
 r = await call("POST", "/api/admin/weekly-doc", {});
@@ -159,7 +160,7 @@ check("이번 주 문서 강제 갱신 제거(force 무시·멱등)",
 // ---- 수동 성능실측 스냅샷 생성 (전 버전 대비 개선치) ----
 const m1 = await call("POST", "/api/admin/weekly-doc", {
   manual: true,
-  perf: { ttfb_ms: 200, api_ms: 150, font_bytes: 20480 },
+  perf: { ttfb_ms: 200, api_ms: 150, api_def: 2, font_bytes: 20480 },
 });
 check("수동 생성 1차(새 문서 생성·기존 주간 문서 미덮어쓰기)",
   m1.status === 200 && m1.data.created === true && m1.data.manual === true
@@ -167,7 +168,7 @@ check("수동 생성 1차(새 문서 생성·기존 주간 문서 미덮어쓰�
   JSON.stringify(m1.data));
 const m2 = await call("POST", "/api/admin/weekly-doc", {
   manual: true,
-  perf: { ttfb_ms: 100, api_ms: 180, font_bytes: 10240 },
+  perf: { ttfb_ms: 100, api_ms: 180, api_def: 2, font_bytes: 10240 },
 });
 check("수동 생성 2차(직전 수동 문서 대비 개선치: TTFB +50%, API -20%, 폰트 +50%)",
   m2.status === 200 && m2.data.created === true && m2.data.id !== m1.data.id
@@ -183,6 +184,26 @@ check("수동 생성 본문에 기록 시각·비교 기준·개선치 표",
   && m2Full.data.body.includes("+50.0%")
   && m2Full.data.body.includes("-20.0%"),
   m2Full.data.body.slice(0, 400));
+
+// 정의가 다른 이전 문서와는 API 개선치를 표시하지 않는다
+sqlite.prepare(
+  `INSERT INTO notes (user_id, kind, title, date, meta, body)
+   VALUES (1, 'admindoc', '구 정의 문서', ?, ?, '본문')`)
+  .run(dayIso(0), JSON.stringify({
+    perf_values: { ttfb_ms: 100, api_ms: 752, db_ms: 10, stats_ms: 10, font_bytes: 10240 },
+  }));
+const mDef = await call("POST", "/api/admin/weekly-doc", {
+  manual: true,
+  perf: { ttfb_ms: 100, api_ms: 20, api_def: 2, font_bytes: 10240 },
+});
+check("이전 문서 API 정의 다르면 개선치 미표시·버전 기록",
+  mDef.status === 200 && mDef.data.perf_api_def === 2
+  && mDef.data.perf_values.api_ms === 20
+  && mDef.data.perf_prev_values.api_ms === null
+  && mDef.data.perf_improvement.api_ms === null,
+  JSON.stringify(mDef.data));
+sqlite.prepare("DELETE FROM notes WHERE id = ?").run(mDef.data.id);
+sqlite.prepare("DELETE FROM notes WHERE title = '구 정의 문서'").run();
 
 r = await call("GET", "/api/notes?kind=admindoc");
 check("문서 목록 시스템 컬럼(성능 개선치·컨디션)",
@@ -221,11 +242,11 @@ check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.statu
   // 별도 정렬 검증용 행 3건 (m1=200ms/null, m2=100ms/+50%, m3=150ms/-50% → 개선치순과 기록값순이 다름)
   const m3 = await call("POST", "/api/admin/weekly-doc", {
     manual: true,
-    perf: { ttfb_ms: 150, api_ms: 120, font_bytes: 0 },
+    perf: { ttfb_ms: 150, api_ms: 120, api_def: 2, font_bytes: 0 },
   });
   const m4 = await call("POST", "/api/admin/weekly-doc", {
     manual: true,
-    perf: { ttfb_ms: 50, api_ms: 250 },
+    perf: { ttfb_ms: 50, api_ms: 250, api_def: 2 },
   });
   const ascRes = await call("GET", "/api/notes?kind=admindoc&sort=col:perf_ttfb&dir=asc");
   const ttfbAscVals = ascRes.data.notes.map((n) => JSON.parse(n.meta).perf_values?.ttfb_ms ?? null);

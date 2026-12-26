@@ -5,6 +5,7 @@ import { createHmac } from "node:crypto";
 import worker from "../public/_worker.js";
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
 import { skeletonHtml } from "../public/js/ui.js";
+import { skillStatuses } from "../src/worker/lib/telemetry.js";
 
 const { check, finish } = createChecker();
 const admin = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
@@ -66,20 +67,30 @@ const noAuth = await postSample({ api_ms: 100 }, {});
 check("적재는 세션 전용 (비인증 401)", noAuth.status === 401);
 const empty = await postSample({});
 check("값 없는 적재 거부", empty.status === 400);
-const first = await postSample({ ttfb_ms: 120, api_ms: 180, db_ms: 12, stats_ms: 40, font_bytes: 0, viewport_w: 1400 });
+const first = await postSample({ ttfb_ms: 120, api_ms: 180, api_def: 2, db_ms: 12, stats_ms: 40, font_bytes: 0, viewport_w: 1400 });
 check("첫 적재 기록", first.status === 200 && first.body.recorded === true &&
   first.body.history?.today_count === 1 && first.body.history?.daily_limit === 20 &&
   first.body.history?.total === 1);
 check("일별 중앙값 집계", first.body.history?.daily?.length === 1 &&
   first.body.history.daily[0].api_ms === 180 && first.body.history.daily[0].count === 1);
+const legacy = await postSample({ api_ms: 752, db_ms: 10 });
+check("구 정의 샘플은 현행 API 중앙값에서 제외",
+  legacy.body.recorded === true && legacy.body.history.daily[0].api_ms === 180
+  && legacy.body.history.recent7_api.median === 180
+  && legacy.body.history.recent7_api.count === 1,
+  JSON.stringify(legacy.body.history));
+const defRows = sqlite.prepare("SELECT api_def, COUNT(*) AS c FROM perf_samples GROUP BY api_def ORDER BY api_def").all();
+check("샘플 정의 버전 기록(구 클라이언트=1·현행=2)",
+  defRows.length === 2 && defRows[0].api_def === 1 && defRows[1].api_def === 2,
+  JSON.stringify(defRows));
 let last = null;
-for (let i = 0; i < 19; i++) last = await postSample({ api_ms: 100 + i, db_ms: 10 });
+for (let i = 0; i < 18; i++) last = await postSample({ api_ms: 100 + i, api_def: 2, db_ms: 10 });
 check("하루 20건까지 적재", last.body.recorded === true && last.body.history.today_count === 20);
 const over = await postSample({ api_ms: 999, db_ms: 10 });
 check("21건째는 상한으로 미기록", over.status === 200 && over.body.recorded === false &&
   over.body.history.today_count === 20 && over.body.history.total === 20);
 const rows = sqlite.prepare("SELECT COUNT(*) AS c, MAX(api_ms) AS mx FROM perf_samples").get();
-check("DB 행수 20 · 상한 초과 값 미저장", rows.c === 20 && rows.mx < 999);
+check("DB 행수 20 · 상한 초과 값 미저장", rows.c === 20 && rows.mx === 752);
 const res2 = await worker.fetch(new Request(HOST + "/api/admin/stats", {
   headers: { cookie },
 }), env, ctx);
@@ -103,5 +114,31 @@ check("스켈레톤에 막대 추이 카드 없음",
 check("클라이언트가 열 때마다 적재 요청",
   admin.includes('"/api/admin/perf-samples"') && admin.includes("하루 최대 20건") &&
   admin.includes("perf-spark-wrap") && admin.includes("오늘 ${perfHist.today_count}/${perfHist.daily_limit}건"));
+
+check("API 핑은 통계와 분리해 3회 순차 중앙값 측정",
+  admin.includes("async function measureApiPingMedian()")
+  && admin.includes("for (let i = 0; i < 3; i++)")
+  && admin.includes("api_def: API_PING_DEF")
+  && admin.includes("API 핑 왕복 · 3회 중앙값")
+  && admin.includes("API 핑 왕복 기준")
+  && !admin.includes("통계 + 핑 합산")
+  && !admin.includes("관리 통계+핑 왕복 기준")
+  && !admin.includes("Promise.all([\n    api(\"/api/admin/stats\"),\n    api(\"/api/ping\")"));
+
+// ts 주말 오탐: 금요일 근거가 오래됐어도 월요일 16:00 전까지 정상,
+// 월요일 유예(2시간)가 지나면 지연 판정 재개. k는 KST 벽시계 Date(UTC 필드).
+const tsAt = (y, mo, d, h, mi = 0, evidence = "2026-12-24") =>
+  skillStatuses({ report_date: evidence }, new Date(Date.UTC(y, mo, d, h, mi)))
+    .find((x) => x.id === "ts");
+check("ts 토요일 지연 아님", tsAt(2026, 11, 26, 23, 24).status === "ok",
+  JSON.stringify(tsAt(2026, 11, 26, 23, 24)));
+check("ts 일요일 지연 아님", tsAt(2026, 11, 27, 12).status === "ok");
+check("ts 월요일 16:00 전 정상", tsAt(2026, 11, 28, 15, 59).status === "ok");
+check("ts 월요일 유예 중 실행 대기", tsAt(2026, 11, 28, 17).status === "due");
+check("ts 월요일 유예 후 지연 재개", tsAt(2026, 11, 28, 18, 1).status === "late");
+check("ts 금요일 근거 있으면 주말 정상",
+  tsAt(2026, 11, 26, 23, 24, "2026-12-25").status === "ok");
+check("ts 평일 미실행은 기존대로 지연",
+  tsAt(2026, 11, 29, 18, 1, "2026-12-24").status === "late");
 
 finish();

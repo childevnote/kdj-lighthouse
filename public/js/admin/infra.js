@@ -243,8 +243,11 @@ export function computeInfraStatuses(d, ping, pingMs, hasFont, relTime = (v) => 
     shortcut: hx.shortcut?.tokens > 0
       ? (hx.shortcut?.fresh ? { state: "ok", label: "최근 사용 " + relTime(hx.shortcut.fresh) } : { state: "warn", label: "토큰 있으나 사용 기록 없음" })
       : { state: "bad", label: "단축어 토큰 없음" },
-    pages: ping?.ok ? { state: "ok", label: "화면·API 응답 정상" } : { state: "warn", label: "API 핑 실패" },
-    worker: ping?.ok ? { state: "ok", label: `API 핑 ${pingMs}ms` } : { state: "bad", label: "API 핑 실패" },
+    // ping === undefined는 백그라운드 측정 전, null은 측정 실패다.
+    pages: ping === undefined ? { state: "checking", label: "API 핑 측정 중입니다" }
+      : ping?.ok ? { state: "ok", label: "화면·API 응답 정상" } : { state: "warn", label: "API 핑 실패" },
+    worker: ping === undefined ? { state: "checking", label: "API 핑 측정 중입니다" }
+      : ping?.ok ? { state: "ok", label: `API 핑 ${pingMs}ms` } : { state: "bad", label: "API 핑 실패" },
     d1: h.db_ok ? { state: "ok", label: `응답 ${h.db_ms}ms` } : { state: "bad", label: "DB 응답 없음" },
     newscron: newsOk ? { state: "ok", label: "최근 수집 " + relTime(hx.news?.fresh) } : { state: "bad", label: "최근 26시간 수집 없음" },
     workersai: newsOk ? { state: "ok", label: "최근 정리본 저장됨" } : { state: "unknown", label: "최근 정리 기록 없음" },
@@ -379,4 +382,11 @@ export function bindInfra(el, statuses = {}, onRefresh = null) {
       render(true);
     }
   });
+  return {
+    update(next) {
+      if (!next || checking) return;
+      currentStatuses = next;
+      render(true);
+    },
+  };
 }

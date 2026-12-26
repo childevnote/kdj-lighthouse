@@ -31,6 +31,23 @@ function relTime(v) {
   return `${rel} · ${abs}`;
 }
 
+// API 왕복 정의 v2: 통계 로딩과 분리해 핑만 3회 순차 측정하고 중앙값을 쓴다.
+// 순차 측정은 통계 응답과의 연결 경합으로 핑 시간이 오염되는 것을 막는다.
+const API_PING_DEF = 2;
+async function measureApiPingMedian() {
+  const vals = [];
+  for (let i = 0; i < 3; i++) {
+    const t = performance.now();
+    try {
+      const res = await api("/api/ping");
+      if (res?.ok) vals.push(Math.round(performance.now() - t));
+    } catch { /* 실패한 회차는 중앙값에서 제외합니다 */ }
+  }
+  if (!vals.length) return { ok: false, ms: null };
+  vals.sort((a, b) => a - b);
+  return { ok: true, ms: vals[Math.floor(vals.length / 2)] };
+}
+
 const fmtBytes = (b) =>
   b == null ? "-"
   : b >= 1048576 ? (b / 1048576).toFixed(1) + "MB"
@@ -763,13 +780,11 @@ export async function renderAdmin() {
   histLoaded = false;
   const el = $("#view-admin");
   if (!el.querySelector("[data-admin-panel]")) el.innerHTML = viewShellHtml("admin");
-  const t0 = performance.now();
-  const [d, ping] = await Promise.all([
-    api("/api/admin/stats"),
-    api("/api/ping").catch(() => null),
-  ]);
+  const d = await api("/api/admin/stats");
   if (seq !== adminRenderSeq || !el.isConnected) return;
-  const pingMs = Math.round(performance.now() - t0);
+  // 핑은 렌더링을 막지 않고 백그라운드에서 측정해 값 자리만 갱신합니다.
+  let ping = undefined;
+  let pingMs = null;
   const r = d.requests;
   const h = d.health;
 
@@ -875,10 +890,10 @@ export async function renderAdmin() {
     now == null || !before ? null : Math.round(((before - now) / before) * 100);
   const perfBadge = (text, ok = false) =>
     `<span class="badge perf-badge${ok ? " perf-badge-ok" : ""}">${esc(text)}</span>`;
-  const perfTile = ({ label, badge, value, unit = "", sub, footLeft, footRight, ratio = null, trend = "" }) => `
+  const perfTile = ({ label, badge, value, unit = "", sub, footLeft, footRight, ratio = null, trend = "", valueRole = "" }) => `
     <div class="perf-tile">
       <div class="perf-tile-head"><span class="stat-label">${esc(label)}</span>${badge}</div>
-      <div class="perf-value">${esc(value)}${unit ? `<span class="perf-unit">${esc(unit)}</span>` : ""}</div>
+      <div class="perf-value"><span${valueRole ? ` data-role="${esc(valueRole)}"` : ""}>${esc(value)}</span>${unit ? `<span class="perf-unit">${esc(unit)}</span>` : ""}</div>
       <p class="perf-sub">${esc(sub)}</p>
       ${trend}
       <div class="perf-foot">
@@ -957,7 +972,8 @@ export async function renderAdmin() {
         })}
         ${perfTile({
           label: "API 왕복", badge: perfBadge("신규 실측"),
-          value: String(pingMs), unit: "ms", sub: "통계 + 핑 합산",
+          value: pingMs == null ? "-" : String(pingMs), unit: "ms",
+          sub: "API 핑 왕복 · 3회 중앙값", valueRole: "api-ping-value",
           footLeft: "기준선 없음", footRight: "이번 로드",
           trend: perfSpark("api_ms", (v) => `${num(v, 0)}ms`),
         })}
@@ -1031,7 +1047,7 @@ export async function renderAdmin() {
   const healthHtml = card("헬스체크", "서버 " + new Date(d.server_time).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }) + " KST", `
     <div class="legend" style="gap:12px">
       <div class="legend-row"><span class="name">데이터베이스 (D1)</span>${healthBadge(h.db_ok, h.db_ms + "ms")}</div>
-      <div class="legend-row"><span class="name">API 핑</span>${healthBadge(!!ping?.ok, pingMs + "ms")}</div>
+      <div class="legend-row"><span class="name">API 핑</span><span data-role="api-ping-health"><span class="badge tag-gray">측정 중입니다</span></span></div>
       <div class="legend-row"><span class="name">뉴스 크론 (매시 수집)</span>${healthBadge(newsOk, hx.news?.fresh ? "최근 " + relTime(hx.news.fresh) : "수집 기록 없음")}</div>
       <div class="legend-row"><span class="name">단축어 (승인문자·사진)</span><span class="amt">토큰 ${num(hx.shortcut?.tokens, 0)}개 · 최근 사용 ${relTime(hx.shortcut?.fresh)}</span></div>
       <div class="legend-row"><span class="name">로그인 세션</span>${healthBadge(!!h.session_exp, sessionLeft)}</div>
@@ -1141,7 +1157,7 @@ export async function renderAdmin() {
       ${statCard("최근 7일 요청", num(r.d7, 0) + "건", "최근 30일 " + num(r.d30, 0) + "건")}
       ${statCard("전체 데이터", num(menuRows.reduce((s, m) => s + (m.count || 0), 0), 0) + "건",
         `노트 ${num(totalNotes, 0)}건 · 본문 ${num(totalChars, 0)}자 · 파일 ${fmtBytes(fileMenu?.bytes)}`)}
-      ${statCard("응답 지연", pingMs + "ms", "관리 통계+핑 왕복 기준")}
+      ${statCard("응답 지연", '<span data-role="api-ping-value">-</span>ms', "API 핑 왕복 기준")}
     </div>
     <div class="stack">${perfHtml}</div>
     <div class="grid grid-2 stack admin-quota-grid">${quotaHtml}<div class="admin-health-col">${healthHtml}<div class="stack">${statusHtml}</div></div></div>
@@ -1246,13 +1262,10 @@ export async function renderAdmin() {
     }
   };
   bindAdminTabs(el, loadAdminTab);
-  bindInfra(el, infraStatuses, async () => {
-    const t1 = performance.now();
-    const [d2, ping2] = await Promise.all([
-      api("/api/admin/stats"),
-      api("/api/ping").catch(() => null),
-    ]);
-    return computeInfraStatuses(d2, ping2, Math.round(performance.now() - t1), fontRes.length > 0, relTime);
+  const infraCtl = bindInfra(el, infraStatuses, async () => {
+    const d2 = await api("/api/admin/stats");
+    const ping2 = await measureApiPingMedian();
+    return computeInfraStatuses(d2, ping2.ok ? ping2 : null, ping2.ms, fontRes.length > 0, relTime);
   });
   bindTips(el);
   $('[data-role="condition-reset"]', el)?.addEventListener("click", async (e) => {
@@ -1281,14 +1294,13 @@ export async function renderAdmin() {
     const prevLabel = btn.textContent;
     btn.textContent = "측정 중…";
     try {
-      const tPing = performance.now();
-      const pingOk = await api("/api/ping").then(() => true, () => false);
-      const livePingMs = pingOk ? Math.round(performance.now() - tPing) : null;
+      const livePing = await measureApiPingMedian();
       await apiWrite("/api/admin/weekly-doc", "POST", {
         manual: true,
         perf: {
           ttfb_ms: navTtfb,
-          api_ms: livePingMs,
+          api_ms: livePing.ms,
+          api_def: API_PING_DEF,
           font_bytes: fontBytes,
         },
       }, { silent: true });
@@ -1304,18 +1316,36 @@ export async function renderAdmin() {
     }
   });
   loadAdminTab(tab);
-  // 실측 적재는 페이지 세션당 1회만 첫 표시를 막지 않게 백그라운드로 보낸다.
-  // 응답이 오면 적재 건수 배지·안내 문구·스파크라인만 부분 갱신한다.
-  if (!perfSampleSent) {
-    perfSampleSent = true;
-    apiWrite("/api/admin/perf-samples", "POST", {
+  // 핑 측정은 렌더링 뒤 백그라운드에서 하고, 값 자리와 구성도 상태만 갱신합니다.
+  // 실측 적재는 페이지 세션당 1회만 보내며, 응답이 오면 배지·추이만 부분 갱신합니다.
+  const shouldRecordSample = !perfSampleSent;
+  perfSampleSent = true;
+  measureApiPingMedian().then(async (measured) => {
+    ping = measured.ok ? measured : null;
+    pingMs = measured.ms;
+    if (seq === adminRenderSeq && el.isConnected) {
+      el.querySelectorAll('[data-role="api-ping-value"]').forEach((node) => {
+        node.textContent = pingMs == null ? "-" : String(pingMs);
+      });
+      const healthNode = el.querySelector('[data-role="api-ping-health"]');
+      if (healthNode) {
+        healthNode.innerHTML = pingMs == null
+          ? '<span class="badge tag-red">이상 · 측정 실패</span>'
+          : healthBadge(true, pingMs + "ms");
+      }
+      infraCtl?.update(computeInfraStatuses(d, ping, pingMs, fontRes.length > 0, relTime));
+    }
+    if (!shouldRecordSample) return null;
+    return apiWrite("/api/admin/perf-samples", "POST", {
       ttfb_ms: navTtfb,
       api_ms: pingMs,
+      api_def: API_PING_DEF,
       db_ms: perf.current?.db_ms ?? h.db_ms,
       stats_ms: perf.current?.stats_ms,
       font_bytes: fontBytes,
       viewport_w: window.innerWidth,
-    }, { silent: true }).then((rec) => {
+    }, { silent: true });
+  }).then((rec) => {
       if (seq !== adminRenderSeq || !el.isConnected || !rec) return;
       const badge = $("#perf-count-badge", el);
       if (badge && rec.history) {
@@ -1339,6 +1369,5 @@ export async function renderAdmin() {
         const card = $(".perf-card", el);
         if (card) { mountLineCharts(card); bindTips(card); }
       }
-    }).catch(() => { /* 적재 실패 시 기존 추이 유지 */ });
-  }
+  }).catch(() => { /* 적재 실패 시 기존 추이 유지 */ });
 }

@@ -48,6 +48,7 @@ import {
 import {
   PERF_DAILY_LIMIT,
   PERF_RETENTION_DAYS,
+  PERF_API_DEF,
   ensurePerfSamples,
   perfInt,
   perfMedian,
@@ -430,6 +431,8 @@ export async function handlePerfSample(request, db) {
     stats_ms: perfInt(body?.stats_ms, 60000),
     font_bytes: perfInt(body?.font_bytes, 10 * 1024 * 1024),
     viewport_w: perfInt(body?.viewport_w, 10000),
+    // 구 클라이언트(정의 미전송)는 1로 기록해 현행 중앙값에서 제외한다.
+    api_def: Number(body?.api_def) === PERF_API_DEF ? PERF_API_DEF : 1,
   };
   if (sample.api_ms == null && sample.db_ms == null && sample.ttfb_ms == null) {
     return json({ error: "성능 실측 값이 없습니다." }, 400);
@@ -439,11 +442,11 @@ export async function handlePerfSample(request, db) {
   // 하루 상한을 INSERT 한 문장 안에서 검사해 동시 요청에도 20건을 넘지 않는다.
   const ins = await db.prepare(
     `INSERT INTO perf_samples
-       (user_id, day, created_at, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes, viewport_w)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+       (user_id, day, created_at, ttfb_ms, api_ms, api_def, db_ms, stats_ms, font_bytes, viewport_w)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
      WHERE (SELECT COUNT(*) FROM perf_samples WHERE user_id = ? AND day = ?) < ?`
   ).bind(uidOf(db), today, new Date().toISOString(),
-    sample.ttfb_ms, sample.api_ms, sample.db_ms, sample.stats_ms,
+    sample.ttfb_ms, sample.api_ms, sample.api_def, sample.db_ms, sample.stats_ms,
     sample.font_bytes, sample.viewport_w,
     uidOf(db), today, PERF_DAILY_LIMIT).run();
   const recorded = (ins.meta?.changes ?? 0) > 0;
@@ -514,7 +517,7 @@ export async function handleWeeklyDoc(request, env, db, actor) {
   const since14 = new Date(Date.parse(today) - 13 * 86400000).toISOString().slice(0, 10);
   const [samples, prevDoc] = await Promise.all([
     db.prepare(
-      `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
+      `SELECT day, ttfb_ms, api_ms, api_def, db_ms, stats_ms, font_bytes FROM perf_samples
        WHERE user_id = ? AND day >= ? ORDER BY day, id`).bind(uidOf(db), since14).all().then((r) => r.results),
     // 수동 생성은 직전 문서(같은 날 포함)와, 주간 생성은 이전 주간 문서와 비교
     manual
@@ -526,12 +529,15 @@ export async function handleWeeklyDoc(request, env, db, actor) {
            ORDER BY date DESC, id DESC LIMIT 1`).bind(uidOf(db), monday).first(),
   ]);
   const medianWindow = (fromAgo, toAgo, key) => perfMedian(samples.filter((r) => {
+    if (key === "api_ms" && Number(r.api_def) !== PERF_API_DEF) return false;
     const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 86400000);
     return ago >= fromAgo && ago <= toAgo;
   }).map((r) => r[key]));
   const perfValues = {}, perfPrev7 = {};
   const clientPerf = manual && body?.perf && typeof body.perf === "object" ? body.perf : null;
   const latestSample = samples.length ? samples[samples.length - 1] : null;
+  const latestApiSample = [...samples].reverse()
+    .find((r) => Number(r.api_def) === PERF_API_DEF) || null;
   const serverPerf = {
     db_ms: pickPerfNum(stats.perf?.current?.db_ms ?? stats.health?.db_ms),
     stats_ms: pickPerfNum(stats.perf?.current?.stats_ms),
@@ -540,6 +546,11 @@ export async function handleWeeklyDoc(request, env, db, actor) {
     if (manual) {
       if (key === "db_ms" || key === "stats_ms") {
         perfValues[key] = serverPerf[key] ?? pickPerfNum(clientPerf?.[key]) ?? pickPerfNum(latestSample?.[key]);
+      } else if (key === "api_ms") {
+        // 현행 정의(핑 3회 중앙값)로 잰 값만 문서에 기록한다.
+        perfValues[key] = Number(clientPerf?.api_def) === PERF_API_DEF
+          ? pickPerfNum(clientPerf?.api_ms) ?? pickPerfNum(latestApiSample?.api_ms)
+          : pickPerfNum(latestApiSample?.api_ms);
       } else {
         perfValues[key] = pickPerfNum(clientPerf?.[key]) ?? pickPerfNum(latestSample?.[key]);
       }
@@ -550,11 +561,15 @@ export async function handleWeeklyDoc(request, env, db, actor) {
   }
   let prevValues = perfPrev7;
   let prevDocTitle = null;
+  let prevApiDef = null;
   try {
     const pm = prevDoc?.meta ? JSON.parse(prevDoc.meta) : null;
     if (pm?.perf_values && typeof pm.perf_values === "object") {
       prevValues = { ...perfPrev7, ...pm.perf_values };
       prevDocTitle = prevDoc.title || null;
+      prevApiDef = Number(pm.perf_api_def) || 1;
+      // 정의가 다른 이전 API 값은 이전 기록·개선치 모두 표시하지 않는다.
+      if (prevApiDef !== PERF_API_DEF) prevValues = { ...prevValues, api_ms: null };
     }
   } catch { /* 이전 문서 메타가 깨졌으면 지난 7일 기준 */ }
   const improvement = {};
@@ -625,7 +640,8 @@ export async function handleWeeklyDoc(request, env, db, actor) {
     trigger: manual ? "manual" : "weekly",
     ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
     perf_values: perfValues, perf_prev_values: prevValues,
-    perf_improvement: improvement, generated_at: new Date().toISOString(),
+    perf_improvement: improvement, perf_api_def: PERF_API_DEF,
+    generated_at: new Date().toISOString(),
   };
   const created = { id: null, user_id: uidOf(db), kind: "admindoc", title, date: docDate,
     meta: JSON.stringify(meta), body: bodyMd, notion_url: null, pinned_at: null, version: 1 };
@@ -641,6 +657,7 @@ export async function handleWeeklyDoc(request, env, db, actor) {
     condition_areas: condEval.areas,
     ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
     perf_values: perfValues, perf_prev_values: prevValues, perf_improvement: improvement,
+    perf_api_def: PERF_API_DEF,
   });
 }
 
