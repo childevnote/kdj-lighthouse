@@ -384,54 +384,15 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 }
 .badge .dot { width: 6px; height: 6px; border-radius: 999px; }
 
-/* 관리 성능 실측: KPI 타일 그리드 (큰 숫자·개선 뱃지·기준선 바) */
-.perf-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
-.perf-title-wrap { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex-wrap: wrap; }
-.perf-badge { font-size: 11px; padding: 1px 8px; flex-shrink: 0; }
-.perf-badge-ok { background: var(--ok-bg); color: var(--ok); }
-.perf-baseline { font-size: 11.5px; }
-.perf-desc { margin-top: var(--sp-2); }
-.perf-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); margin-top: var(--sp-4); }
-.perf-tile {
-  min-width: 0; display: flex; flex-direction: column;
-  border: 1px solid var(--border); border-radius: var(--radius);
-  padding: var(--sp-4); background: var(--card);
-}
-.perf-tile-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
-.perf-tile-head .stat-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.perf-value {
-  font-size: 30px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15;
-  margin-top: var(--sp-3); font-variant-numeric: tabular-nums;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.perf-unit { font-size: 14px; font-weight: 700; color: var(--muted-foreground); margin-left: var(--sp-1); letter-spacing: 0; }
-.perf-sub { color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; margin: var(--sp-1) 0 0; overflow-wrap: anywhere; }
-.perf-foot {
-  display: flex; justify-content: space-between; gap: var(--sp-2);
-  margin-top: auto; padding-top: var(--sp-4);
-  color: var(--muted-foreground); font-size: 11.5px; font-weight: 550;
-  font-variant-numeric: tabular-nums;
-}
-.perf-foot span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.perf-foot-right { color: var(--ok); font-weight: 700; text-align: right; flex-shrink: 0; }
-.perf-track { height: 6px; border-radius: 999px; background: var(--muted); margin-top: var(--sp-2); overflow: hidden; }
-.perf-fill { height: 100%; border-radius: 999px; background: var(--ok); transform-origin: left; }
-.perf-head-badges { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
-/* 환율 카드처럼 내부 타일 안에 항목값+선 그래프(스파크라인)를 함께 둔다 */
-.perf-spark-wrap { margin-top: var(--sp-3); min-width: 0; }
-.perf-tile .fx-spark { height: 44px; margin-top: 0; padding-top: 0; }
-.perf-spark-note { color: var(--muted-foreground); font-size: 11.5px; font-weight: 550; margin: var(--sp-1) 0 0; overflow-wrap: anywhere; }
-.perf-spark-spacer { height: 44px; margin-top: 0; padding-top: 0; }
-.perf-spark-dual { display: flex; flex-direction: column; gap: var(--sp-1); }
-.perf-spark-mini { min-width: 0; }
-.perf-spark-mini span { display: block; color: var(--muted-foreground); font-size: 11.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.perf-spark-mini .fx-spark { height: 24px; }
-.perf-spark-mini .spark-spacer { height: 24px; margin-top: 0; padding-top: 0; }
-@media (max-width: 1100px) { .perf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 560px) {
-  .perf-grid { grid-template-columns: minmax(0, 1fr); }
-  .perf-value { font-size: 26px; }
-  .perf-tile { padding: var(--sp-3); }
+/* 관리 성능 실측: 주식 요약 카드 형태 4카드 2열 2행 (라벨·큰 값·보조 설명·스파크라인) */
+.perf-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
+.perf-cards .stat-card { min-width: 0; }
+.perf-cards .stat-sub { overflow-wrap: anywhere; }
+.perf-delta-good { color: var(--ok); }
+.perf-delta-bad { color: var(--up); }
+.perf-rows td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 768px) {
+  .perf-cards { gap: var(--sp-3); }
 }
 
 /* 인프라 구성도 (관리): 실제 노드·연결선 SVG, 클릭 시 연결 하이라이트 */
@@ -3306,13 +3267,6 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
   padding: 6px 0; border-bottom: 1px solid var(--border); min-width: 0;
 }
-.admin-docs-head {
-  display: flex; align-items: flex-start; justify-content: space-between;
-  gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-4); min-width: 0;
-}
-.admin-docs-head .card-desc { margin-top: var(--sp-1); }
-.admin-docs-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; flex: none; }
-.admin-docs-reset-note { margin-top: var(--sp-1); font-size: 12.5px; color: var(--muted-foreground); }
 .note-item--admindoc .note-check--readonly { display: inline-flex; align-items: center; gap: 4px; }
 .note-item--admindoc .note-pin-btn { opacity: 0.45; }
 .note-item--admindoc:hover .note-pin-btn, .note-item--admindoc .note-pin-btn:focus-visible { opacity: 1; }

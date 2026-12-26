@@ -75,7 +75,6 @@ import {
   handleLogoutAll,
   handlePerfSample,
   handleConditionReset,
-  handleWeeklyDoc,
   handleClientError,
   handleAdminPasskeys,
 } from "./domains/admin.js";
@@ -188,11 +187,6 @@ async function onRequest(context) {
       // 관리 통계는 로그인 세션 전용 (API 토큰 단독 접근 차단)
       if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = json(await adminStats(env, request, db));
-    } else if (root === "admin" && segs[1] === "weekly-doc" && request.method === "POST" && segs.length === 2) {
-      // 주간 관리 문서 생성/갱신은 로그인 세션 또는 md 스킬 API 토큰
-      if (!isSessionAuthed() && !authorized(request, env))
-        return json({ error: "unauthorized" }, 401);
-      res = await handleWeeklyDoc(request, env, db, actor);
     } else if (root === "admin" && segs[1] === "condition-reset" && request.method === "POST" && segs.length === 2) {
       // 컨디션 기준 시각 초기화는 로그인 세션 전용 (과거 에러 로그는 보존)
       if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);

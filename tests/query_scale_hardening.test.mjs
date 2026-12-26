@@ -586,13 +586,13 @@ function createMockR2() {
   check("구 news_items 스키마 자동 이관 (stocks→user_id=1, domestic→user_id=0)",
     migS?.user_id === 1 && migD?.user_id === 0, JSON.stringify({ migS, migD }));
 
-  // 8-3) handleWeeklyDoc 멀티유저 adminStats(db) 전달 검증
+  // 8-3) weekly-doc 생성 경로 제거: 어떤 사용자로도 admindoc이 새로 생기지 않음
   sqlite.prepare("INSERT INTO shortcut_tokens (user_id, token_hash, created_at) VALUES (1, 'h1', datetime('now'))").run();
   const wd3 = await callAs(c3, "POST", "/api/admin/weekly-doc", {});
   const wd3Note = sqlite.prepare("SELECT body FROM notes WHERE user_id = 3 AND kind = 'admindoc'").get();
-  check("handleWeeklyDoc 유저3가 유저1의 단축어 토큰 수를 오염시키지 않음",
-    wd3.status === 200 && wd3.data.created === true && wd3Note?.body?.includes("단축어: 토큰 0개"),
-    wd3Note?.body?.slice(0, 400));
+  check("weekly-doc 제거(404) + admindoc 미생성",
+    wd3.status === 404 && !wd3Note,
+    JSON.stringify({ status: wd3.status, wd3Note }));
 
   // 8-4) authRoute /auth/login/options 멀티유저 패스키 프라이버시
   sqlite.prepare("INSERT INTO passkeys (user_id, credential_id, public_key, counter) VALUES (1, 'cred-u1', '{}', 0)").run();

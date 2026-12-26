@@ -1,4 +1,4 @@
-// 노트 사용자 컬럼(추가 시 정렬/필터 결정) + 관리 주간 문서
+// 노트 사용자 컬럼(추가 시 정렬/필터 결정) + 기존 admindoc 보기 전용·컨디션 판정 (weekly-doc 제거)
 // 실행: node tests/note_columns_weekly_doc.test.mjs
 import worker from "../public/_worker.js";
 import { createHmac } from "node:crypto";
@@ -7,6 +7,7 @@ const _payload = `v1.${Date.now() + 86400000}`;
 const _sig = createHmac("sha256", "test-secret").update(_payload).digest("base64url");
 const SESSION_COOKIE = `kdj_session=${_payload}.${_sig}`;
 import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
+import { evaluateAdminCondition } from "../src/worker/lib/telemetry.js";
 
 const { check, finish } = createChecker();
 const sqlite = createTestDb();
@@ -132,7 +133,7 @@ check("컬럼 삭제", r.status === 200 && r.data.columns.length === 1);
 r = await call("DELETE", `/api/notes/columns/qt/${stateId}`);
 check("없는 컬럼 삭제 404", r.status === 404, String(r.status));
 
-// ---- 주간 관리 문서 ----
+// ---- weekly-doc 생성 경로 제거 + 기존 admindoc 시스템 컬럼 ----
 // 성능 표본: 지난 7일 200ms → 최근 7일 100ms (API +50% 개선), DB는 악화
 const dayIso = (ago) => new Date(Date.now() + 9 * 3600000 - ago * 86400000)
   .toISOString().slice(0, 10);
@@ -148,62 +149,35 @@ const ins = sqlite.prepare(
 ins.run(dayIso(1), 100, 100, 50, 80, 10240);
 ins.run(dayIso(8), 200, 200, 25, 80, 20480);
 r = await call("POST", "/api/admin/weekly-doc", {});
-check("주간 문서 생성", r.status === 200 && !!r.data.id, JSON.stringify(r.data));
-const docId = r.data.id;
-r = await call("POST", "/api/admin/weekly-doc", {});
-check("주간 문서 멱등(같은 주 중복 생성 없음)",
-  r.data.created === false && r.data.id === docId, JSON.stringify(r.data));
-r = await call("POST", "/api/admin/weekly-doc", { force: true });
-check("이번 주 문서 강제 갱신 제거(force 무시·멱등)",
-  r.data.created === false && r.data.id === docId, JSON.stringify(r.data));
+check("weekly-doc 생성 경로 제거(404)", r.status === 404, JSON.stringify(r.data));
+r = await call("POST", "/api/admin/weekly-doc", { manual: true, perf: { api_ms: 100, api_def: 2 } });
+check("weekly-doc 수동 생성도 제거(404)", r.status === 404, JSON.stringify(r.data));
 
-// ---- 수동 성능실측 스냅샷 생성 (전 버전 대비 개선치) ----
-const m1 = await call("POST", "/api/admin/weekly-doc", {
-  manual: true,
-  perf: { ttfb_ms: 200, api_ms: 150, api_def: 2, font_bytes: 20480 },
-});
-check("수동 생성 1차(새 문서 생성·기존 주간 문서 미덮어쓰기)",
-  m1.status === 200 && m1.data.created === true && m1.data.manual === true
-  && m1.data.id !== docId && m1.data.title.includes("성능실측"),
-  JSON.stringify(m1.data));
-const m2 = await call("POST", "/api/admin/weekly-doc", {
-  manual: true,
-  perf: { ttfb_ms: 100, api_ms: 180, api_def: 2, font_bytes: 10240 },
-});
-check("수동 생성 2차(직전 수동 문서 대비 개선치: TTFB +50%, API -20%, 폰트 +50%)",
-  m2.status === 200 && m2.data.created === true && m2.data.id !== m1.data.id
-  && m2.data.prev_doc_id === m1.data.id
-  && m2.data.perf_improvement.ttfb_ms === 50
-  && m2.data.perf_improvement.api_ms === -20
-  && m2.data.perf_improvement.font_bytes === 50,
-  JSON.stringify(m2.data));
-const m2Full = await call("GET", `/api/notes/${m2.data.id}`);
-check("수동 생성 본문에 기록 시각·비교 기준·개선치 표",
-  m2Full.data.body.includes("수동 기록 · 직전 버전 대비")
-  && m2Full.data.body.includes(m1.data.title)
-  && m2Full.data.body.includes("+50.0%")
-  && m2Full.data.body.includes("-20.0%"),
-  m2Full.data.body.slice(0, 400));
-
-// 정의가 다른 이전 문서와는 API 개선치를 표시하지 않는다
-sqlite.prepare(
-  `INSERT INTO notes (user_id, kind, title, date, meta, body)
-   VALUES (1, 'admindoc', '구 정의 문서', ?, ?, '본문')`)
-  .run(dayIso(0), JSON.stringify({
-    perf_values: { ttfb_ms: 100, api_ms: 752, db_ms: 10, stats_ms: 10, font_bytes: 10240 },
-  }));
-const mDef = await call("POST", "/api/admin/weekly-doc", {
-  manual: true,
-  perf: { ttfb_ms: 100, api_ms: 20, api_def: 2, font_bytes: 10240 },
-});
-check("이전 문서 API 정의 다르면 개선치 미표시·버전 기록",
-  mDef.status === 200 && mDef.data.perf_api_def === 2
-  && mDef.data.perf_values.api_ms === 20
-  && mDef.data.perf_prev_values.api_ms === null
-  && mDef.data.perf_improvement.api_ms === null,
-  JSON.stringify(mDef.data));
-sqlite.prepare("DELETE FROM notes WHERE id = ?").run(mDef.data.id);
-sqlite.prepare("DELETE FROM notes WHERE title = '구 정의 문서'").run();
+// 기존 admindoc 문서는 직접 시드해 시스템 컬럼·보기 전용 가드만 검증한다.
+const seedDoc = (title, date, meta, body) => {
+  sqlite.prepare(
+    `INSERT INTO notes (user_id, kind, title, date, meta, body) VALUES (1, 'admindoc', ?, ?, ?, ?)`)
+    .run(title, date, JSON.stringify(meta), body);
+  return sqlite.prepare("SELECT id FROM notes WHERE user_id = 1 AND kind = 'admindoc' ORDER BY id DESC LIMIT 1").get().id;
+};
+const docId = seedDoc("주간 점검", dayIso(7), {
+  condition: "관찰",
+  perf_values: { ttfb_ms: 100, api_ms: 100, db_ms: 50, stats_ms: 80, font_bytes: 10240 },
+  perf_improvement: { ttfb_ms: 50, api_ms: 50, db_ms: -100, stats_ms: 0, font_bytes: 50 },
+  perf_api_def: 2,
+}, "## 전체 컨디션: 관찰\n\n## 인프라 구성도 상태\n\n## 성능 실측\n\n| API 왕복 | 100ms | 200ms | +50.0% |\n| DB 응답 | 50ms | 25ms | -100.0% |");
+seedDoc("성능실측 1", dayIso(2), {
+  condition: "관찰",
+  perf_values: { ttfb_ms: 200, api_ms: 150, db_ms: 50, stats_ms: 80, font_bytes: 20480 },
+  perf_improvement: { ttfb_ms: null, api_ms: null, db_ms: null, stats_ms: null, font_bytes: null },
+  perf_api_def: 2,
+}, "본문");
+seedDoc("성능실측 2", dayIso(1), {
+  condition: "관찰",
+  perf_values: { ttfb_ms: 100, api_ms: 180, db_ms: 50, stats_ms: 80, font_bytes: 10240 },
+  perf_improvement: { ttfb_ms: 50, api_ms: -20, db_ms: 0, stats_ms: 0, font_bytes: 50 },
+  perf_api_def: 2,
+}, "본문");
 
 r = await call("GET", "/api/notes?kind=admindoc");
 check("문서 목록 시스템 컬럼(성능 개선치·컨디션)",
@@ -216,12 +190,11 @@ check("개선치 양수=개선·음수=악화",
   meta.perf_improvement.api_ms === 50 && meta.perf_improvement.db_ms === -100,
   JSON.stringify(meta.perf_improvement));
 const full = await call("GET", `/api/notes/${docId}`);
-check("문서 본문에 컨디션·인프라·성능 표",
+check("기존 문서 본문 조회 유지",
   full.data.body.includes("전체 컨디션") && full.data.body.includes("인프라 구성도 상태")
   && full.data.body.includes("성능 실측") && full.data.body.includes("+50.0%")
   && full.data.body.includes("-100.0%"),
   full.data.body.slice(0, 200));
-// 시스템 컬럼 값은 인라인 수정 불가
 r = await call("PATCH", `/api/notes/${docId}/column`, { column_id: "perf_api", value: "1" });
 check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.status === 403, String(r.status));
 
@@ -236,15 +209,18 @@ check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.statu
     && !listRes.data.columns?.some((x) => x.id === "perf_font"),
     JSON.stringify({ ttfbCol, columns: listRes.data.columns?.map((x) => x.id) }));
 
-  // 별도 정렬 검증용 행 3건 (m1=200ms/null, m2=100ms/+50%, m3=150ms/-50% → 개선치순과 기록값순이 다름)
-  const m3 = await call("POST", "/api/admin/weekly-doc", {
-    manual: true,
-    perf: { ttfb_ms: 150, api_ms: 120, api_def: 2, font_bytes: 0 },
-  });
-  const m4 = await call("POST", "/api/admin/weekly-doc", {
-    manual: true,
-    perf: { ttfb_ms: 50, api_ms: 250, api_def: 2 },
-  });
+  const m3id = seedDoc("성능실측 3", dayIso(0), {
+    condition: "관찰",
+    perf_values: { ttfb_ms: 150, api_ms: 120, db_ms: 50, stats_ms: 80, font_bytes: 0 },
+    perf_improvement: { ttfb_ms: -50, api_ms: 33.3, db_ms: 0, stats_ms: 0 },
+    perf_api_def: 2,
+  }, "본문");
+  const m4id = seedDoc("성능실측 4", dayIso(0), {
+    condition: "관찰",
+    perf_values: { ttfb_ms: 50, api_ms: 250, db_ms: 50, stats_ms: 80 },
+    perf_improvement: { ttfb_ms: 66.7, api_ms: -108.3, db_ms: 0, stats_ms: 0 },
+    perf_api_def: 2,
+  }, "본문");
   const ascRes = await call("GET", "/api/notes?kind=admindoc&sort=col:perf_ttfb&dir=asc");
   const ttfbAscVals = ascRes.data.notes.map((n) => JSON.parse(n.meta).perf_values?.ttfb_ms ?? null);
   const descRes = await call("GET", "/api/notes?kind=admindoc&sort=col:perf_ttfb&dir=desc");
@@ -252,8 +228,7 @@ check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.statu
   const isSortedAsc = ttfbAscVals.every((v, i, arr) => i === 0 || (arr[i - 1] != null && (v == null || arr[i - 1] <= v)));
   const isSortedDesc = ttfbDescVals.every((v, i, arr) => i === 0 || (arr[i - 1] != null && (v == null || arr[i - 1] >= v)));
   check("TTFB 컬럼 기록값 기준 오름/내림차순 정렬(개선치 순 아님)",
-    m3.status === 200 && m4.status === 200
-    && ttfbAscVals[0] === 50 && isSortedAsc
+    ttfbAscVals[0] === 50 && isSortedAsc
     && ttfbDescVals[0] === 200 && isSortedDesc,
     JSON.stringify({ ttfbAscVals, ttfbDescVals }));
 
@@ -261,8 +236,7 @@ check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.statu
   check("제거된 폰트 컬럼 정렬 요청은 기본 정렬로 폴백",
     fontSort.status === 200 && !fontSort.data.columns?.some((x) => x.id === "perf_font"),
     JSON.stringify(fontSort.data.columns?.map((x) => x.id)));
-  // 뒤이어 진행되는 컨디션 테스트를 위해 임시 수동 문서 정리
-  sqlite.prepare("DELETE FROM notes WHERE id IN (?, ?)").run(m3.data.id, m4.data.id);
+  sqlite.prepare("DELETE FROM notes WHERE id IN (?, ?)").run(m3id, m4id);
 }
 
 // 프런트 정적 확인: 성능 탭·컬럼 추가 UI·방식 선택
@@ -295,43 +269,51 @@ check("모바일 연월·목록추가·추가 1:1:1 같은 행",
   && uiJs.includes("note-col-add-skel")
   && notesJs.includes("compactMonth")
   && uiRules.includes("연월·목록추가·문서 추가 버튼을 1:1:1 같은 행"));
-check("관리 성능 탭 + 수동 생성 버튼 교체(이번 주 문서 갱신 제거)",
+check("관리 성능 탭: 4카드+측정 기록, 수동 생성·admindoc 목록 진입 없음",
   adminJs.includes('{ id: "docs", label: "성능" }')
-  && adminJs.includes("/api/admin/weekly-doc")
-  && adminJs.includes('data-role="admin-doc-create">수동 생성</button>')
-  && !adminJs.includes("weekly-doc-refresh")
-  && !adminJs.includes("이번 주 문서 갱신")
-  && adminJs.includes("manual: true")
-  && adminJs.includes('id="view-admindoc"')
+  && adminJs.includes("perfCardsWrapHtml")
+  && adminJs.includes("data-perf-rows")
+  && !adminJs.includes("/api/admin/weekly-doc")
+  && !adminJs.includes("수동 생성")
+  && !adminJs.includes("renderAdminDoc")
+  && !adminJs.includes('id="view-admindoc"')
   && uiJs.includes('{ id: "docs", label: "성능" }'));
-check("컨디션 4단계 배지 색상(관찰=tag-blue) + 기준 시각 초기화 버튼",
+check("컨디션 4단계 배지 색상(관찰=tag-blue) + 기준 시각 초기화 버튼 없음",
   notesJs.includes('v === "관찰" ? "tag-blue"')
-  && adminJs.includes('data-role="condition-reset">기준 시각 초기화</button>')
-  && adminJs.includes("/api/admin/condition-reset"));
+  && !adminJs.includes("기준 시각 초기화")
+  && !adminJs.includes("/api/admin/condition-reset"));
 check("관리 문서 성능 컬럼 기록값 먼저 + 괄호 퍼센트 + 기록값 정렬 안내",
   notesJs.includes('metaValueByPath(n, col.pctPath)')
   && notesJs.includes('class="note-perf-val"')
   && notesJs.includes('(${pctNum > 0 ? "+" : ""}${pctNum.toFixed(1)}%)')
   && notesJs.includes("기록값 기준 정렬")
-  && adminJs.includes("기록값 기준으로 정렬합니다")
   && styleCss.includes(".note-perf-cell")
   && styleCss.includes(".note-perf-val"));
 
 // ---- 4단계 컨디션 세부 판정 + 1시간 회복 창 + 기준 시각 초기화 검증 ----
+// weekly-doc 제거 후에는 통계 응답 + evaluateAdminCondition으로 직접 판정한다.
+const evalNow = async () => {
+  const st = await call("GET", "/api/admin/stats");
+  const ev = evaluateAdminCondition(st.data, {
+    dbMedian7d: 50, statsMedian7d: 80, apiMedian7d: 100,
+  });
+  return { status: st.status, data: {
+    condition: ev.condition, condition_areas: ev.areas, condition_reasons: ev.reasons,
+  } };
+};
 // 1) 스킬 지연만 있을 때는 주의가 아니라 '관찰' 상한
-check("스킬 지연만 있으면 컨디션 '관찰'(주의 아님) + 5영역 표",
+const m2 = await evalNow();
+check("스킬 지연만 있으면 컨디션 '관찰'(주의 아님) + 5영역 판정",
   m2.data.condition === "관찰"
   && Array.isArray(m2.data.condition_areas) && m2.data.condition_areas.length === 5
-  && m2.data.condition_areas.some((a) => a.name === "배치 신선도" && a.status === "관찰")
-  && m2Full.data.body.includes("| 영역 | 상태 | 요약 |")
-  && m2Full.data.body.includes("판정 근거:"),
+  && m2.data.condition_areas.some((a) => a.name === "배치 신선도" && a.status === "관찰"),
   JSON.stringify({ cond: m2.data.condition, areas: m2.data.condition_areas }));
 
 // 2) 2시간 전 내부 5xx 15건은 1시간 회복 창 밖이라 등급 미반영(24h 이력으로만 표시)
 const insErrAt = sqlite.prepare(
   `INSERT INTO api_errors (root, method, status, message, created_at) VALUES (?, ?, ?, ?, datetime('now', ?))`);
 for (let i = 0; i < 15; i++) insErrAt.run("events", "GET", 500, "old err " + i, "-2 hours");
-const mOld = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const mOld = await evalNow();
 check("1시간 초과 과거 5xx 15건은 등급 미반영(24h 이력 참고만)",
   mOld.status === 200 && mOld.data.condition === "관찰"
   && mOld.data.condition_areas.find((a) => a.name === "오류율")?.status === "정상"
@@ -342,7 +324,7 @@ check("1시간 초과 과거 5xx 15건은 등급 미반영(24h 이력 참고만)
 insErrAt.run("client-error", "POST", null, "ResizeObserver test", "0 seconds");
 insErrAt.run("shortcut", "POST", 422, "문자 파싱 실패", "0 seconds");
 insErrAt.run("news", "GET", 502, "rss 429", "0 seconds");
-const mObs = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const mObs = await evalNow();
 check("클라/4xx 제외 + 외부 news 502는 '관찰' 유지",
   mObs.status === 200 && mObs.data.condition === "관찰"
   && mObs.data.condition_areas.find((a) => a.name === "오류율")?.status === "관찰"
@@ -353,7 +335,7 @@ check("클라/4xx 제외 + 외부 news 502는 '관찰' 유지",
 
 // 4) 최근 1시간 내부 5xx 3건 → '주의' (외부 RSS 관찰 항목은 주의 근거에서 제외)
 for (let i = 0; i < 3; i++) insErrAt.run("events", "GET", 500, "internal err " + i, "0 seconds");
-const mWarn = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const mWarn = await evalNow();
 check("최근 1h 내부 5xx 3건 → '주의' 상승(근거 정밀 분리)",
   mWarn.status === 200 && mWarn.data.condition === "주의"
   && mWarn.data.condition_reasons.some((x) => x.includes("내부 5xx 3건"))
@@ -362,7 +344,7 @@ check("최근 1h 내부 5xx 3건 → '주의' 상승(근거 정밀 분리)",
 
 // 5) 최근 1시간 내부 5xx 5건 이상 → '이상'
 for (let i = 0; i < 2; i++) insErrAt.run("expenses", "GET", 500, "internal err burst " + i, "0 seconds");
-const mCrit = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const mCrit = await evalNow();
 check("최근 1h 내부 5xx 5건 → '이상' 상승(근거 정밀 분리)",
   mCrit.status === 200 && mCrit.data.condition === "이상"
   && mCrit.data.condition_reasons.some((x) => x.includes("내부 5xx 5건"))
@@ -376,7 +358,7 @@ const afterErrCount = sqlite.prepare("SELECT COUNT(*) AS c FROM api_errors").get
 check("기준 시각 초기화 200 + 과거 api_errors 무삭제 보존",
   rst.status === 200 && !!rst.data.condition_reset_at && beforeErrCount === afterErrCount,
   JSON.stringify({ rst: rst.data, beforeErrCount, afterErrCount }));
-const mAfterReset = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const mAfterReset = await evalNow();
 check("기준 시각 초기화 직후 오류율 정상 회복 + 24h 이력 표시",
   mAfterReset.status === 200 && mAfterReset.data.condition === "관찰"
   && mAfterReset.data.condition_areas.find((a) => a.name === "오류율")?.status === "정상"
@@ -386,7 +368,7 @@ check("기준 시각 초기화 직후 오류율 정상 회복 + 24h 이력 표�
 
 // 7) 초기화 이후 새로 발생한 5xx는 즉시 재반영
 for (let i = 0; i < 3; i++) insErrAt.run("notes", "GET", 500, "post-reset err " + i, "+2 seconds");
-const mPostReset = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const mPostReset = await evalNow();
 check("기준 시각 초기화 이후 신규 5xx 3건 → 다시 '주의' 반영",
   mPostReset.status === 200 && mPostReset.data.condition === "주의"
   && mPostReset.data.condition_reasons.some((x) => x.includes("초기화 이후 내부 5xx 3건")),
@@ -415,7 +397,7 @@ insReq.run(kDay, kHour, "/api/indices", "5xx", 2);
 insErrAt.run("weather", "GET", 502, "upstream 503", "+2 seconds");
 insErrAt.run("fx", "GET", 502, "fetch failed", "+2 seconds");
 insErrAt.run("indices", "GET", 502, "timeout", "+2 seconds");
-const mExtOnly = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const mExtOnly = await evalNow();
 const extErrArea = mExtOnly.data.condition_areas?.find((a) => a.name === "오류율");
 check("외부 프록시(news/weather/fx/indices) 502 다수여도 내부 5xx 0건·관찰 유지",
   mExtOnly.status === 200
@@ -428,7 +410,7 @@ check("외부 프록시(news/weather/fx/indices) 502 다수여도 내부 5xx 0�
 // req_1h_internal_5xx가 외부 프록시 502를 뺀 값인지 확인 + 초기화 비활성(1h 창) 상태에서도 외부 502는 5xx율 미산출
 sqlite.prepare("DELETE FROM settings WHERE user_id = 1 AND key = 'condition_reset_at'").run();
 sqlite.prepare("UPDATE api_errors SET created_at = datetime('now', '-2 hours') WHERE root IN ('events', 'expenses', 'notes')").run();
-const mExtNoReset = await call("POST", "/api/admin/weekly-doc", { manual: true });
+const mExtNoReset = await evalNow();
 const extNoResetArea = mExtNoReset.data.condition_areas?.find((a) => a.name === "오류율");
 check("초기화 비활성(1h 창)에서도 외부 502 다수는 관찰 유지·5xx율 미산출",
   mExtNoReset.status === 200
@@ -458,7 +440,7 @@ check("관리 문서 목록/헤더/고정카드/상세 제목 제거 및 순번 
   && notesJs.includes('document.title = (readOnly ? (n?.date || cfg.label) : (n?.title || defaultTitle || cfg.label)) + " · KDJ Lighthouse";')
   && notesJs.includes('placeholder="${kind === "admindoc" ? "본문 검색" : "제목·본문 검색"}"'));
 
-// md 스킬: API 토큰으로 주간 문서 생성 가능, 다른 admin은 여전히 차단
+// API 토큰: weekly-doc 제거로 admin 경로는 전부 차단
 const tokenCall = async (method, path, body) => {
   const res = await worker.fetch(new Request(HOST + path, {
     method,
@@ -468,7 +450,7 @@ const tokenCall = async (method, path, body) => {
   return { status: res.status, data: await res.json().catch(() => ({})) };
 };
 r = await tokenCall("POST", "/api/admin/weekly-doc", {});
-check("md 스킬 토큰으로 주간 문서 접근(멱등)", r.status === 200 && r.data.ok === true,
+check("md 스킬 토큰으로도 weekly-doc 접근 불가(403)", r.status === 403,
   JSON.stringify(r.data));
 r = await tokenCall("POST", "/api/admin/condition-reset", {});
 check("기준 시각 초기화는 API 토큰 차단(403)", r.status === 403, String(r.status));

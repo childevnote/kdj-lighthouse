@@ -167,13 +167,15 @@ const req = (path, { method = "GET", body, cookie = cookie1 } = {}) =>
 
 // 7. PUT /api/workouts: exercise_id IS NULL 기존 행에 exercise_id 포함 재전송 시 UNIQUE 500 없이 갱신
 {
+  // 운동 기록은 오늘(KST)만 저장 가능하므로 날짜를 고정하지 않는다.
+  const kstToday = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
   sqlite.prepare(
     `INSERT INTO workout_logs (user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
-     VALUES (1, '2026-12-26', '벤치프레스', NULL, 1, 60, 10, 0, 1, '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z')`
-  ).run();
+     VALUES (1, ?, '벤치프레스', NULL, 1, 60, 10, 0, 1, ?, ?)`
+  ).run(kstToday, kstToday + "T00:00:00Z", kstToday + "T00:00:00Z");
   const res = await worker.fetch(req("/api/workouts", {
     method: "PUT",
-    body: { date: "2026-12-26", exercise: "벤치프레스", exercise_id: "db:10", set_no: 1, weight: 65, reps: 10, done: true },
+    body: { date: kstToday, exercise: "벤치프레스", exercise_id: "db:10", set_no: 1, weight: 65, reps: 10, done: true },
   }), env, {});
   const data = await res.json();
   check("PUT /api/workouts 기존 NULL exercise_id 행을 200으로 갱신",

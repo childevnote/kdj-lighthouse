@@ -46,15 +46,11 @@ import {
   ensureExpenseSource,
 } from "../lib/schema.js";
 import {
-  PERF_DAILY_LIMIT,
   PERF_RETENTION_DAYS,
   PERF_API_DEF,
   ensurePerfSamples,
   perfInt,
-  perfMedian,
   perfHistory,
-  evaluateAdminCondition,
-  adminStats,
   recordApiErrorThrottled,
 } from "../lib/telemetry.js";
 
@@ -231,7 +227,7 @@ const BACKUP_EXCLUDED_TABLES = {
   req_stats: "단기 운영 통계",
   d1_usage: "단기 운영 통계",
   api_errors: "30일 보관 에러 기록",
-  perf_samples: "성능 실측 적재 (하루 최대 20건 · 365일 보관 운영 데이터)",
+  perf_samples: "성능 실측 적재 (365일 보관 운영 데이터)",
   news_items: "7일 보관 뉴스 정리본(재수집 가능)",
 };
 
@@ -439,16 +435,14 @@ export async function handlePerfSample(request, db) {
   }
   await ensurePerfSamples(db);
   const today = kstToday();
-  // 하루 상한을 INSERT 한 문장 안에서 검사해 동시 요청에도 20건을 넘지 않는다.
+  // 적재 상한은 두지 않는다. 성능 탭 진입마다 1건씩 쌓인다.
   const ins = await db.prepare(
     `INSERT INTO perf_samples
        (user_id, day, created_at, ttfb_ms, api_ms, api_def, db_ms, stats_ms, font_bytes, viewport_w)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-     WHERE (SELECT COUNT(*) FROM perf_samples WHERE user_id = ? AND day = ?) < ?`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(uidOf(db), today, new Date().toISOString(),
     sample.ttfb_ms, sample.api_ms, sample.api_def, sample.db_ms, sample.stats_ms,
-    sample.font_bytes, sample.viewport_w,
-    uidOf(db), today, PERF_DAILY_LIMIT).run();
+    sample.font_bytes, sample.viewport_w).run();
   const recorded = (ins.meta?.changes ?? 0) > 0;
   if (recorded) {
     const cutoff = new Date(kstNow().getTime() - PERF_RETENTION_DAYS * 86400000)
@@ -460,31 +454,6 @@ export async function handlePerfSample(request, db) {
 }
 
 
-// ---- 주간·수동 관리 문서 ----
-// 매주 전체 컨디션·인프라 구성도 상태·성능 실측을 하나의 문서(admindoc)로
-// 쌓는다. 관리 화면 성능 탭을 열 때 이번 주 문서가 없으면 자동 생성하고(멱등),
-// 성능 탭의 「수동 생성」으로 그 시점의 성능 실측 스냅샷을 새 문서로 추가할 수 있다.
-// 개선치는 이전 기록(수동=직전 admindoc, 주간=직전 주간 문서·없으면 지난 7일 중앙값)
-// 대비 %이며, 좋아지면 양수·나빠지면 음수다.
-const WEEKLY_PERF_KEYS = [
-  ["ttfb_ms", "TTFB", "ms"], ["api_ms", "API 왕복", "ms"],
-  ["db_ms", "DB 응답", "ms"], ["stats_ms", "통계 집계", "ms"],
-  ["font_bytes", "폰트 전송", "bytes"],
-];
-function weeklyDocMonday() {
-  const k = kstNow();
-  const monday = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(),
-    k.getUTCDate() - ((k.getUTCDay() + 6) % 7)));
-  return monday.toISOString().slice(0, 10);
-}
-const fmtWeeklyVal = (v, unit) => v == null ? "측정 없음"
-  : unit === "bytes" ? `${(v / 1024).toFixed(1)}KB` : `${Math.round(v)}ms`;
-const fmtWeeklyPct = (v) => v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
-const pickPerfNum = (v) => {
-  if (v === null || v === undefined || v === "") return null;
-  const n = Number(v);
-  return Number.isFinite(n) && n >= 0 && n <= 1e9 ? Math.round(n) : null;
-};
 export async function handleConditionReset(db, actor) {
   const resetAt = new Date().toISOString().slice(0, 19).replace("T", " ");
   const before = await db.prepare(
@@ -497,168 +466,6 @@ export async function handleConditionReset(db, actor) {
   }], [rowChangeDesc(actor, "settings", before,
     { key: "condition_reset_at", value: JSON.stringify(resetAt) }, "수정", true, false, uidOf(db))]);
   return json({ ok: true, condition_reset_at: resetAt });
-}
-
-export async function handleWeeklyDoc(request, env, db, actor) {
-  const body = await parseJsonBody(request).catch(() => ({}));
-  const manual = body?.manual === true;
-  const monday = weeklyDocMonday();
-  await Promise.all([ensureVersionColumns(db), ensureNotePins(db), ensurePerfSamples(db)]);
-  if (!manual) {
-    // 주간 문서는 date = monday(YYYY-MM-DD)로 저장되므로 idx_notes_user_kind(user_id, kind, date)를 직접 탄다.
-    const existing = await db.prepare(
-      `SELECT id FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date = ?
-       ORDER BY id DESC LIMIT 1`).bind(uidOf(db), monday).first();
-    if (existing) return json({ ok: true, created: false, id: existing.id, week_key: monday });
-  }
-
-  const stats = await adminStats(env, request, db);
-  const today = kstToday();
-  const since14 = new Date(Date.parse(today) - 13 * 86400000).toISOString().slice(0, 10);
-  const [samples, prevDoc] = await Promise.all([
-    db.prepare(
-      `SELECT day, ttfb_ms, api_ms, api_def, db_ms, stats_ms, font_bytes FROM perf_samples
-       WHERE user_id = ? AND day >= ? ORDER BY day, id`).bind(uidOf(db), since14).all().then((r) => r.results),
-    // 수동 생성은 직전 문서(같은 날 포함)와, 주간 생성은 이전 주간 문서와 비교
-    manual
-      ? db.prepare(
-          `SELECT id, title, date, meta FROM notes WHERE user_id = ? AND kind = 'admindoc'
-           ORDER BY id DESC LIMIT 1`).bind(uidOf(db)).first()
-      : db.prepare(
-          `SELECT id, title, date, meta FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date < ?
-           ORDER BY date DESC, id DESC LIMIT 1`).bind(uidOf(db), monday).first(),
-  ]);
-  const medianWindow = (fromAgo, toAgo, key) => perfMedian(samples.filter((r) => {
-    if (key === "api_ms" && Number(r.api_def) !== PERF_API_DEF) return false;
-    const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 86400000);
-    return ago >= fromAgo && ago <= toAgo;
-  }).map((r) => r[key]));
-  const perfValues = {}, perfPrev7 = {};
-  const clientPerf = manual && body?.perf && typeof body.perf === "object" ? body.perf : null;
-  const latestSample = samples.length ? samples[samples.length - 1] : null;
-  const latestApiSample = [...samples].reverse()
-    .find((r) => Number(r.api_def) === PERF_API_DEF) || null;
-  const serverPerf = {
-    db_ms: pickPerfNum(stats.perf?.current?.db_ms ?? stats.health?.db_ms),
-    stats_ms: pickPerfNum(stats.perf?.current?.stats_ms),
-  };
-  for (const [key] of WEEKLY_PERF_KEYS) {
-    if (manual) {
-      if (key === "db_ms" || key === "stats_ms") {
-        perfValues[key] = serverPerf[key] ?? pickPerfNum(clientPerf?.[key]) ?? pickPerfNum(latestSample?.[key]);
-      } else if (key === "api_ms") {
-        // 현행 정의(핑 3회 중앙값)로 잰 값만 문서에 기록한다.
-        perfValues[key] = Number(clientPerf?.api_def) === PERF_API_DEF
-          ? pickPerfNum(clientPerf?.api_ms) ?? pickPerfNum(latestApiSample?.api_ms)
-          : pickPerfNum(latestApiSample?.api_ms);
-      } else {
-        perfValues[key] = pickPerfNum(clientPerf?.[key]) ?? pickPerfNum(latestSample?.[key]);
-      }
-    } else {
-      perfValues[key] = medianWindow(0, 6, key);
-    }
-    perfPrev7[key] = medianWindow(7, 13, key);
-  }
-  let prevValues = perfPrev7;
-  let prevDocTitle = null;
-  let prevApiDef = null;
-  try {
-    const pm = prevDoc?.meta ? JSON.parse(prevDoc.meta) : null;
-    if (pm?.perf_values && typeof pm.perf_values === "object") {
-      prevValues = { ...perfPrev7, ...pm.perf_values };
-      prevDocTitle = prevDoc.title || null;
-      prevApiDef = Number(pm.perf_api_def) || 1;
-      // 정의가 다른 이전 API 값은 이전 기록·개선치 모두 표시하지 않는다.
-      if (prevApiDef !== PERF_API_DEF) prevValues = { ...prevValues, api_ms: null };
-    }
-  } catch { /* 이전 문서 메타가 깨졌으면 지난 7일 기준 */ }
-  const improvement = {};
-  for (const [key] of WEEKLY_PERF_KEYS) {
-    const cur = perfValues[key], prev = prevValues[key];
-    improvement[key] = cur != null && prev > 0 ? Math.round(((prev - cur) / prev) * 1000) / 10 : null;
-  }
-
-  const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
-  const skills = stats.skills || [];
-  const err24 = hx.errors_24h ?? 0;
-  const condEval = evaluateAdminCondition(stats, {
-    dbMedian7d: medianWindow(0, 6, "db_ms"),
-    statsMedian7d: medianWindow(0, 6, "stats_ms"),
-    apiMedian7d: medianWindow(0, 6, "api_ms"),
-  });
-  const condition = condEval.condition;
-  const condReasonText = condEval.reasons.length ? ` (판정 근거: ${condEval.reasons.join(", ")})` : "";
-  const condRows = condEval.areas.map((a) => `| ${a.name} | ${a.status} | ${a.detail} |`).join("\n");
-  const quotaPct = (used, limit) => limit ? Math.round(((used || 0) / limit) * 1000) / 10 : null;
-  const lim = q.limits || {};
-  const skillLabel = { ok: "정상", due: "실행 대기", late: "지연", unknown: "확인 불가" };
-  const perfRows = WEEKLY_PERF_KEYS.map(([key, label, unit]) =>
-    `| ${label} | ${fmtWeeklyVal(perfValues[key], unit)} | ${fmtWeeklyVal(prevValues[key], unit)} | ${fmtWeeklyPct(improvement[key])} |`).join("\n");
-  const k = kstNow();
-  const hh = String(k.getUTCHours()).padStart(2, "0");
-  const mm = String(k.getUTCMinutes()).padStart(2, "0");
-  const perfHeading = manual
-    ? "## 성능 실측 (수동 기록 · 직전 버전 대비)"
-    : "## 성능 실측 (최근 7일 중앙값 vs 이전 기록)";
-  const perfNote = manual
-    ? `기록 시각: ${today} ${hh}:${mm} KST · 비교 기준: ${prevDocTitle || "지난 7일 중앙값"}. 개선치는 양수면 개선, 음수면 악화입니다.`
-    : `표본: 최근 14일 ${samples.length}건 (관리 화면을 열 때마다 적재, 하루 최대 20건). 개선치는 양수면 개선, 음수면 악화입니다.`;
-  const bodyMd = [
-    `## 전체 컨디션: ${condition}${condReasonText}`,
-    "",
-    "| 영역 | 상태 | 요약 |",
-    "|---|---|---|",
-    condRows,
-    "",
-    `- 데이터베이스(D1): ${h.db_ok ? "정상" : "이상"} · 응답 ${h.db_ms ?? "-"}ms`,
-    `- 최근 24시간 에러: 전체 ${err24}건 · 최근 7일 요청 ${stats.requests?.d7 ?? "-"}건${hx.errors_live_breakdown?.reset_active ? ` · 기준 시각 초기화 ${hx.condition_reset_at} UTC` : ""}`,
-    `- DB 저장공간: ${q.d1_storage_bytes != null ? (q.d1_storage_bytes / 1048576).toFixed(1) + "MB" : "확인 불가"} / 500MB`,
-    `- Pages 빌드(이번 달): ${q.pages_builds_used ?? "확인 불가"} / ${lim.pages_builds_month ?? 500}회`,
-    "",
-    "## 인프라 구성도 상태",
-    "",
-    `- Cloudflare Pages·Worker (esbuild 해시 번들·SW v5·버퍼 텔레메트리): 요청 카운팅 오늘 ${stats.requests?.today ?? "-"}건`,
-    `- D1: Workers 요청 오늘(UTC) ${q.workers_requests_today_utc ?? "-"}건 (${quotaPct(q.workers_requests_today_utc, lim.workers_requests_day) ?? "-"}%) · 행 읽기 ${q.d1_rows_read_today_utc ?? "-"} · 행 쓰기 ${q.d1_rows_written_today_utc ?? "-"}`,
-    `- 뉴스 크론: 수집 ${hx.news?.count ?? "-"}건 · 최근 수집 ${hx.news?.fresh ?? "기록 없음"}`,
-    `- 단축어: 토큰 ${hx.shortcut?.tokens ?? "-"}개 · 최근 사용 ${hx.shortcut?.fresh ?? "기록 없음"}`,
-    ...skills.map((x) => `- 스킬 ${x.name} (${x.schedule}): ${skillLabel[x.status] || x.status}${x.delay_hours != null ? ` (${x.delay_hours}h)` : ""}${x.evidence_at ? ` · 근거 ${x.evidence_at}` : ""}`),
-    "",
-    perfHeading,
-    "",
-    "| 항목 | 이번 기록 | 이전 기록 | 개선치 |",
-    "|---|---|---|---|",
-    perfRows,
-    "",
-    perfNote,
-  ].join("\n");
-  const docDate = manual ? today : monday;
-  const title = manual ? `${today} ${hh}:${mm} 성능실측` : `${monday} 주간 점검`;
-  const meta = {
-    week_key: monday, condition,
-    condition_reasons: condEval.reasons,
-    condition_areas: condEval.areas,
-    trigger: manual ? "manual" : "weekly",
-    ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
-    perf_values: perfValues, perf_prev_values: prevValues,
-    perf_improvement: improvement, perf_api_def: PERF_API_DEF,
-    generated_at: new Date().toISOString(),
-  };
-  const created = { id: null, user_id: uidOf(db), kind: "admindoc", title, date: docDate,
-    meta: JSON.stringify(meta), body: bodyMd, notion_url: null, pinned_at: null, version: 1 };
-  const results = await atomicWrite(db, [{
-    sql: `INSERT INTO notes (user_id, kind, title, date, meta, body, notion_url, pinned_at)
-          VALUES (?, 'admindoc', ?, ?, ?, ?, NULL, NULL)`,
-    binds: [uidOf(db), title, docDate, created.meta, bodyMd],
-  }], [rowChangeDesc(actor, "notes", null, created, null, false, true)]);
-  const rowId = Number(results[0]?.meta?.last_row_id);
-  return json({
-    ok: true, created: true, manual, id: rowId, title, week_key: monday, condition,
-    condition_reasons: condEval.reasons,
-    condition_areas: condEval.areas,
-    ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
-    perf_values: perfValues, perf_prev_values: prevValues, perf_improvement: improvement,
-    perf_api_def: PERF_API_DEF,
-  });
 }
 
 export async function handleClientError(request, db, actor) {

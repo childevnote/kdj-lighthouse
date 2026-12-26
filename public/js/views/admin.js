@@ -1,8 +1,9 @@
 // 관리 (사이트 상태 · 헬스체크 · 요청 통계 · 데이터 현황 대시보드)
 import { $, $$, api, apiWrite, esc, num, colorOf, bindSearchInput, pagerHtml, bindPager, clampPage, listCountHtml, friendlyErrorMessage, navigateTo } from "../core.js";
-import { card, statCard, barChart, sparkline, bindTips, viewShellHtml, skeletonRows, openGenericModal, mountLineCharts, showAlert, showConfirm } from "../ui.js";
+import { card, statCard, barChart, bindTips, viewShellHtml, skeletonRows, openGenericModal, mountLineCharts, showAlert, showConfirm } from "../ui.js";
 import { pageHead, fileName, segTabs } from "../components.js";
 import { INFRA_NODES, computeInfraStatuses, infraSvgHtml, bindInfra } from "../admin/infra.js";
+import { perfCardsHtml, perfRowsHtml, perfLatestValue } from "../admin/perf.js";
 
 function parseDbTime(v) {
   if (!v) return null;
@@ -774,7 +775,6 @@ function bindStorage() {
 }
 
 let adminRenderSeq = 0;
-let perfSampleSent = false;
 export async function renderAdmin() {
   const seq = ++adminRenderSeq;
   histLoaded = false;
@@ -782,9 +782,12 @@ export async function renderAdmin() {
   if (!el.querySelector("[data-admin-panel]")) el.innerHTML = viewShellHtml("admin");
   const d = await api("/api/admin/stats");
   if (seq !== adminRenderSeq || !el.isConnected) return;
-  // 핑은 렌더링을 막지 않고 백그라운드에서 측정해 값 자리만 갱신합니다.
-  let ping = undefined;
-  let pingMs = null;
+  // 현황 탭은 측정·적재하지 않고 저장된 실측 데이터만 표시합니다.
+  // 측정은 성능 탭 진입 시에만 하며, 인프라 수동 새로고침의 핑 측정은 적재하지 않습니다.
+  const perfHist = d.perf?.history || null;
+  const storedApiMs = perfLatestValue(perfHist?.samples, "api_ms");
+  let ping = storedApiMs == null ? { ok: false, stored: false } : { ok: true, stored: true };
+  let pingMs = storedApiMs;
   const r = d.requests;
   const h = d.health;
 
@@ -876,142 +879,14 @@ export async function renderAdmin() {
     </div>`
   );
 
-  // 성능 실측: 기준선(최적화 전 비인증 실측)과 이번 로드 실측 비교.
-  // 측정 조건이 달라 절대 비교는 아니고, 방향 확인용이다.
-  const perf = d.perf || {};
-  const base = perf.baseline || {};
+  // 성능 실측 4카드(주식 요약 카드 형태): 큰 값은 최신 측정값,
+  // 그래프는 일별 중앙값의 직전 3일 이동평균 추이입니다. 폰트 항목은 두지 않습니다.
   const nav = performance.getEntriesByType?.("navigation")?.[0];
   const navTtfb = nav && nav.responseStart > 0
     ? Math.round(nav.responseStart - nav.requestStart) : null;
   const fontRes = (performance.getEntriesByType?.("resource") || [])
     .filter((x) => /pretendard/i.test(x.name));
-  const fontBytes = fontRes.reduce((s, x) => s + (x.transferSize || 0), 0);
-  const pctDelta = (now, before) =>
-    now == null || !before ? null : Math.round(((before - now) / before) * 100);
-  const perfBadge = (text, ok = false) =>
-    `<span class="badge perf-badge${ok ? " perf-badge-ok" : ""}">${esc(text)}</span>`;
-  const perfTile = ({ label, badge, value, unit = "", sub, footLeft, footRight, ratio = null, trend = "", valueRole = "" }) => `
-    <div class="perf-tile">
-      <div class="perf-tile-head"><span class="stat-label">${esc(label)}</span>${badge}</div>
-      <div class="perf-value"><span${valueRole ? ` data-role="${esc(valueRole)}"` : ""}>${esc(value)}</span>${unit ? `<span class="perf-unit">${esc(unit)}</span>` : ""}</div>
-      <p class="perf-sub">${esc(sub)}</p>
-      ${trend}
-      <div class="perf-foot">
-        <span>${esc(footLeft)}</span><span class="perf-foot-right">${esc(footRight)}</span>
-      </div>
-      ${ratio == null ? "" : `<div class="perf-track"><div class="perf-fill" style="transform:scaleX(${Math.min(Math.max(ratio, 0.02), 1).toFixed(4)})"></div></div>`}
-    </div>`;
-  // 실측 적재는 화면 표시 후 비동기로 보내고(렌더 차단 제거), 완료 시 배지·추이만 갱신한다.
-  let perfHist = perf.history || null;
-  let perfRecorded = null;
-  const perfDailyOf = (hist) => (hist?.daily || []).slice(-14);
-  // 체크항목별 추이: 적재된 항목(TTFB·API·DB·통계 집계·폰트 전송량)의 일별 중앙값 + 적재 건수.
-  // 워커 크기·홈 초기 API는 고정값이라 적재 대상이 아니어서 추이에서 제외한다.
-  const perfMedianOf = (vals) => {
-    const a = vals.filter((v) => Number.isFinite(v)).sort((x, y) => x - y);
-    if (!a.length) return null;
-    const mid = Math.floor(a.length / 2);
-    return a.length % 2 ? a[mid] : Math.round((a[mid - 1] + a[mid]) / 2);
-  };
-  // 환율 카드처럼 각 내부 타일 안에 항목값과 선 그래프(스파크라인)를 함께 둔다.
-  // 별도 막대그래프 카드는 두지 않는다. 워커 크기·홈 초기 API는 고정값이라 그래프 없이 자리만 맞춘다.
-  const perfTrendFor = (key, fmt, daily = perfDailyOf(perfHist)) => {
-    const pts = daily
-      .filter((x) => Number.isFinite(x[key]))
-      .map((x) => ({ x: x.day, y: x[key] }));
-    const recent = perfMedianOf(daily.slice(-7).map((x) => x[key]));
-    const prev = perfMedianOf(daily.slice(-14, -7).map((x) => x[key]));
-    const delta = recent != null && prev ? Math.round(((prev - recent) / prev) * 100) : null;
-    const deltaText = delta == null ? "비교 기록 부족"
-      : delta >= 0 ? `최근 7일 ${delta}% 개선` : `최근 7일 ${-delta}% 증가`;
-    const color = delta == null || delta === 0 ? "var(--down)" : delta > 0 ? "var(--ok)" : "var(--up)";
-    return { pts, deltaText, spark: sparkline(pts, { color, fmt }) };
-  };
-  const perfSpark = (key, fmt, daily = perfDailyOf(perfHist)) => {
-    const t = perfTrendFor(key, fmt, daily);
-    return `<div class="perf-spark-wrap" data-perf-spark="${esc(key)}">${t.spark}<p class="perf-spark-note">최근 14일 일별 중앙값 · ${esc(t.deltaText)}</p></div>`;
-  };
-  const perfDbSpark = (daily = perfDailyOf(perfHist)) => {
-    const db = perfTrendFor("db_ms", (v) => `${num(v, 0)}ms`, daily);
-    const stats = perfTrendFor("stats_ms", (v) => `${num(v, 0)}ms`, daily);
-    return `<div class="perf-spark-wrap perf-spark-dual" data-perf-spark="db_stats">
-      <div class="perf-spark-mini"><span>DB 응답 · ${esc(db.deltaText)}</span>${db.spark}</div>
-      <div class="perf-spark-mini"><span>통계 집계 · ${esc(stats.deltaText)}</span>${stats.spark}</div>
-    </div>`;
-  };
-  const perfFixedSpark = `<div class="perf-spark-wrap"><div class="spark-spacer perf-spark-spacer"></div><p class="perf-spark-note">고정값이라 추이에서 제외합니다</p></div>`;
-  const perfBadgeText = (hist) => hist
-    ? `오늘 ${hist.today_count}/${hist.daily_limit}건 · 전체 ${num(hist.total, 0)}건`
-    : "적재 기록 없음";
-  const perfDescText = (recorded) => `기준선은 최적화 전 비인증 실측, 현재는 이번 로드 실측입니다. 조건이 달라 방향 확인용입니다. ${recorded === false ? "오늘 적재 상한(20건)에 도달해 이번 실측은 기록하지 않았습니다." : "관리 화면을 열 때마다 1건씩 적재합니다 (하루 최대 20건 · 365일 보관)."}`;
-  const ttfbDelta = pctDelta(navTtfb, base.root_ttfb_ms);
-  const workerDelta = pctDelta(base.worker_bytes_after, base.worker_bytes_before);
-  const dbMs = perf.current?.db_ms ?? h.db_ms;
-  const perfHtml = `
-    <section class="card perf-card" aria-label="성능 실측">
-      <div class="perf-head">
-        <div class="perf-title-wrap">
-          <h3 class="card-title">성능 실측</h3>
-          ${perfBadge("이번 로드 실측", true)}
-        </div>
-        <div class="perf-head-badges">
-          <span class="badge perf-badge${perfRecorded === true ? " perf-badge-ok" : ""}" id="perf-count-badge">${esc(perfHist ? `오늘 ${perfHist.today_count}/${perfHist.daily_limit}건 · 전체 ${num(perfHist.total, 0)}건` : "적재 기록 없음")}</span>
-          <span class="badge perf-baseline">기준선 ${esc(base.measured_at || "-")} 조건 안내</span>
-        </div>
-      </div>
-      <p class="card-desc perf-desc">${esc(perfDescText(perfRecorded))}</p>
-      <div class="perf-grid">
-        ${perfTile({
-          label: "문서 TTFB",
-          badge: perfBadge(ttfbDelta == null ? "측정 불가" : ttfbDelta >= 0 ? `↓ ${ttfbDelta}% 개선` : `↑ ${-ttfbDelta}%`, ttfbDelta > 0),
-          value: navTtfb == null ? "-" : String(navTtfb), unit: "ms",
-          sub: "이번 문서 기준",
-          footLeft: `기준 ${base.root_ttfb_ms ?? "-"}ms (홈 302)`,
-          footRight: navTtfb == null || base.root_ttfb_ms == null ? "" : `${navTtfb - base.root_ttfb_ms > 0 ? "+" : ""}${navTtfb - base.root_ttfb_ms}ms`,
-          trend: perfSpark("ttfb_ms", (v) => `${num(v, 0)}ms`),
-        })}
-        ${perfTile({
-          label: "API 왕복", badge: perfBadge("신규 실측"),
-          value: pingMs == null ? "-" : String(pingMs), unit: "ms",
-          sub: "API 핑 왕복 · 3회 중앙값", valueRole: "api-ping-value",
-          footLeft: "기준선 없음", footRight: "이번 로드",
-          trend: perfSpark("api_ms", (v) => `${num(v, 0)}ms`),
-        })}
-        ${perfTile({
-          label: "DB 응답", badge: perfBadge("신규 실측"),
-          value: String(dbMs ?? "-"), unit: "ms",
-          sub: `핑 ${dbMs ?? "-"}ms · 통계 집계 ${perf.current?.stats_ms ?? "-"}ms`,
-          footLeft: "기준선 없음", footRight: "서버 실측",
-          trend: perfDbSpark(),
-        })}
-        ${perfTile({
-          label: "워커 크기",
-          badge: perfBadge(workerDelta == null ? "경량화" : `↓ ${workerDelta}% 경량화`, workerDelta > 0),
-          value: fmtBytes(base.worker_bytes_after).replace(/KB|MB|B$/, ""),
-          unit: fmtBytes(base.worker_bytes_after).match(/KB|MB|B$/)?.[0] || "",
-          sub: "폰트·아이콘 분리 후",
-          footLeft: `기준 ${fmtBytes(base.worker_bytes_before)} → ${fmtBytes(base.worker_bytes_after)}`,
-          footRight: base.worker_bytes_before && base.worker_bytes_after
-            ? `${((base.worker_bytes_after / base.worker_bytes_before) * 100).toFixed(1)}% 수준` : "",
-          ratio: base.worker_bytes_before && base.worker_bytes_after
-            ? base.worker_bytes_after / base.worker_bytes_before : null,
-          trend: perfFixedSpark,
-        })}
-        ${perfTile({
-          label: "폰트", badge: perfBadge(fontBytes > 0 ? "CDN 전송" : "캐시됨", true),
-          value: "CDN 서브셋", sub: fontBytes > 0 ? `이번 로드 ${fmtBytes(fontBytes)} 전송` : "브라우저 캐시 사용",
-          footLeft: `기준 ${fmtBytes(base.font_bytes)} 자체 서빙 ${base.font_ms ?? "-"}ms`,
-          footRight: "최적화 완료",
-          trend: perfSpark("font_bytes", (v) => fmtBytes(v)),
-        })}
-        ${perfTile({
-          label: "홈 초기 API", badge: perfBadge("구조 유지"),
-          value: "병렬 유지", sub: `초기 ${base.home_api_count ?? "-"}개 요청 병렬 처리`,
-          footLeft: `기준 ${base.home_api_count ?? "-"}개 병렬`, footRight: "동일 구조",
-          trend: perfFixedSpark,
-        })}
-      </div>
-    </section>`;
+  const perfCardsWrapHtml = `<div data-perf-cards-wrap>${perfCardsHtml(perfHist)}</div>`;
 
   // 인프라 구성도(실제 노드·연결선, 클릭 하이라이트) + 전체 헬스체크
   const hx = d.health_extra || {};
@@ -1047,7 +922,9 @@ export async function renderAdmin() {
   const healthHtml = card("헬스체크", "서버 " + new Date(d.server_time).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }) + " KST", `
     <div class="legend" style="gap:12px">
       <div class="legend-row"><span class="name">데이터베이스 (D1)</span>${healthBadge(h.db_ok, h.db_ms + "ms")}</div>
-      <div class="legend-row"><span class="name">API 핑</span><span data-role="api-ping-health"><span class="badge tag-gray">측정 중입니다</span></span></div>
+      <div class="legend-row"><span class="name">API 핑</span><span data-role="api-ping-health">${pingMs == null
+        ? '<span class="badge tag-gray">측정 기록 없음</span>'
+        : `<span class="badge tag-gray">최근 측정 ${pingMs}ms</span>`}</span></div>
       <div class="legend-row"><span class="name">뉴스 크론 (매시 수집)</span>${healthBadge(newsOk, hx.news?.fresh ? "최근 " + relTime(hx.news.fresh) : "수집 기록 없음")}</div>
       <div class="legend-row"><span class="name">단축어 (승인문자·사진)</span><span class="amt">토큰 ${num(hx.shortcut?.tokens, 0)}개 · 최근 사용 ${relTime(hx.shortcut?.fresh)}</span></div>
       <div class="legend-row"><span class="name">로그인 세션</span>${healthBadge(!!h.session_exp, sessionLeft)}</div>
@@ -1157,9 +1034,9 @@ export async function renderAdmin() {
       ${statCard("최근 7일 요청", num(r.d7, 0) + "건", "최근 30일 " + num(r.d30, 0) + "건")}
       ${statCard("전체 데이터", num(menuRows.reduce((s, m) => s + (m.count || 0), 0), 0) + "건",
         `노트 ${num(totalNotes, 0)}건 · 본문 ${num(totalChars, 0)}자 · 파일 ${fmtBytes(fileMenu?.bytes)}`)}
-      ${statCard("응답 지연", '<span data-role="api-ping-value">-</span>ms', "API 핑 왕복 기준")}
+      ${statCard("응답 지연", `<span data-role="api-ping-value">${pingMs == null ? "-" : pingMs}</span>ms`, "최근 성능 측정 기준")}
     </div>
-    <div class="stack">${perfHtml}</div>
+    <div class="stack" aria-label="성능 실측">${perfCardsWrapHtml}</div>
     <div class="grid grid-2 stack admin-quota-grid">${quotaHtml}<div class="admin-health-col">${healthHtml}<div class="stack">${statusHtml}</div></div></div>
     `)}
     ${panel("data", `
@@ -1195,20 +1072,11 @@ export async function renderAdmin() {
     <div class="stack">${registryCardHtml()}</div>
     `)}
     ${panel("docs", `
-    <div class="admin-docs-head">
-      <div>
-        <h3 class="card-title">점검 · 성능실측 기록</h3>
-        <p class="card-desc">매주 자동 점검 기록과 수동으로 기록한 시점별 성능실측 스냅샷을 함께 쌓습니다. 오류율은 최근 1시간(또는 기준 시각 초기화 이후)만 반영하고, 성능 컬럼은 기록값(직전 기록 대비 개선치, 양수=개선·음수=악화)이며 기록값 기준으로 정렬합니다.</p>
-        <p class="admin-docs-reset-note" data-role="condition-reset-status">${hx.condition_reset_at
-          ? `기준 시각 초기화: ${esc(new Date(hx.condition_reset_at.replace(" ", "T") + "Z").toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }))} KST 이후 오류만 반영 (이전 로그 보존)`
-          : ""}</p>
-      </div>
-      <div class="admin-docs-actions">
-        <button type="button" class="btn" data-role="condition-reset">기준 시각 초기화</button>
-        <button type="button" class="btn btn-primary" data-role="admin-doc-create">수동 생성</button>
-      </div>
-    </div>
-    <section id="view-admindoc" aria-label="점검 및 성능실측 기록 목록"></section>
+    <div aria-label="성능 실측">${perfCardsWrapHtml}</div>
+    <div class="stack">${card("측정 기록",
+      "성능 탭을 열 때마다 자동으로 측정해 1건씩 쌓습니다. API 핑은 3회 측정 중앙값입니다",
+      `<p class="muted" data-role="perf-measure-status" role="status" aria-live="polite"></p>
+       <div data-perf-rows>${perfRowsHtml(perfHist)}</div>`)}</div>
     `)}`;
   const paintReqChart = () => {
     const box = $("#req-chart", el);
@@ -1238,92 +1106,42 @@ export async function renderAdmin() {
     e.currentTarget.setAttribute("aria-expanded", String(foldState.paths));
     e.currentTarget.textContent = foldState.paths ? "접기" : `펼치기 · 전체 ${num(r.by_group_7d.length, 0)}건 보기`;
   });
-  // 탭 지연 로딩: 활성 탭 데이터만 불러온다. 숨은 탭(데이터 용량·스킬 목록·
-  // 주간 문서·변경 기록·패스키·단축어 토큰)은 처음 열 때 1회만 로딩해
-  // 현황 새로고침 요청이 11건에서 5건(문서·설정·통계·핑·실측 적재)으로 준다.
-  const loadedTabs = new Set();
-  const loadAdminTab = (id) => {
-    if (loadedTabs.has(id)) return;
-    loadedTabs.add(id);
-    if (id === "data") bindStorage();
-    else if (id === "security") { bindSecurity(); bindShortcut(); }
-    else if (id === "history") bindHistory();
-    else if (id === "skill") bindRegistry();
-    else if (id === "docs") {
-      // 주간 문서: 성능 탭을 처음 열 때 이번 주 문서가 없으면 자동 생성(멱등).
-      // md 크론이 월요일에 이미 생성하므로 안전망 역할은 유지된다.
-      const weeklyEnsure = apiWrite("/api/admin/weekly-doc", "POST", {}, { silent: true })
-        .catch(() => null);
-      (async () => {
-        await weeklyEnsure;
-        const { renderAdminDoc } = await import("./notes.js");
-        if (el.isConnected && $("#view-admindoc", el)) await renderAdminDoc();
-      })();
+  // 성능 탭 진입 자동 측정: 클릭할 때마다 핑 3회 중앙값 + 문서 TTFB +
+  // 신선한 통계 조회값(DB 응답·통계 집계)을 1건 적재하고, 최신 행이 맨 위에
+  // 보이도록 카드와 측정 기록 목록만 부분 갱신합니다. 연속 클릭도 진입마다
+  // 1건씩 빠짐없이 적재되도록 측정을 순차 큐로 실행합니다.
+  let perfMeasureChain = Promise.resolve();
+  function queuePerfMeasure() {
+    perfMeasureChain = perfMeasureChain.then(measurePerfOnce).catch(() => {});
+    return perfMeasureChain;
+  }
+  async function measurePerfOnce() {
+    const statusEl = () => $('[data-role="perf-measure-status"]', el);
+    if (seq === adminRenderSeq && el.isConnected && statusEl()) {
+      statusEl().textContent = "측정 중입니다.";
     }
-  };
-  bindAdminTabs(el, loadAdminTab);
-  const infraCtl = bindInfra(el, infraStatuses, async () => {
-    const d2 = await api("/api/admin/stats");
-    const ping2 = await measureApiPingMedian();
-    return computeInfraStatuses(d2, ping2.ok ? ping2 : null, ping2.ms, fontRes.length > 0, relTime);
-  });
-  bindTips(el);
-  $('[data-role="condition-reset"]', el)?.addEventListener("click", async (e) => {
-    const ok = await showConfirm(
-      "현재 시각을 컨디션 판정 기준 시각으로 설정할까요? 과거 에러 로그는 보존되며, 이후 새로 발생한 오류부터 컨디션 등급에 반영됩니다.",
-      { okLabel: "초기화" },
-    );
-    if (!ok) return;
-    const btn = e.currentTarget;
-    btn.disabled = true;
     try {
-      const res = await apiWrite("/api/admin/condition-reset", "POST", {}, { silent: true });
-      const noteEl = $('[data-role="condition-reset-status"]', el);
-      if (noteEl && res?.condition_reset_at) {
-        const kstText = new Date(res.condition_reset_at.replace(" ", "T") + "Z")
-          .toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false });
-        noteEl.textContent = `기준 시각 초기화: ${kstText} KST 이후 오류만 반영 (이전 로그 보존)`;
-      }
-    } catch (err) {
-      showAlert("기준 시각 초기화에 실패했습니다: " + friendlyErrorMessage(err));
-    } finally { btn.disabled = false; }
-  });
-  $('[data-role="admin-doc-create"]', el)?.addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    const prevLabel = btn.textContent;
-    btn.textContent = "측정 중…";
-    try {
-      const livePing = await measureApiPingMedian();
-      await apiWrite("/api/admin/weekly-doc", "POST", {
-        manual: true,
-        perf: {
-          ttfb_ms: navTtfb,
-          api_ms: livePing.ms,
-          api_def: API_PING_DEF,
-          font_bytes: fontBytes,
-        },
+      const measured = await measureApiPingMedian();
+      const fresh = await api("/api/admin/stats");
+      const rec = await apiWrite("/api/admin/perf-samples", "POST", {
+        ttfb_ms: navTtfb,
+        api_ms: measured.ms,
+        api_def: API_PING_DEF,
+        db_ms: fresh.perf?.current?.db_ms ?? fresh.health?.db_ms,
+        stats_ms: fresh.perf?.current?.stats_ms,
+        viewport_w: window.innerWidth,
       }, { silent: true });
-      const { renderAdminDoc, noteState } = await import("./notes.js");
-      const st = noteState("admindoc");
-      st.mode = "list"; st.selectedId = null; st.list = null; st.results = null;
-      await renderAdminDoc();
-    } catch (err) {
-      showAlert("성능실측 문서 생성에 실패했습니다: " + friendlyErrorMessage(err));
-    } finally {
-      btn.textContent = prevLabel;
-      btn.disabled = false;
-    }
-  });
-  loadAdminTab(tab);
-  // 핑 측정은 렌더링 뒤 백그라운드에서 하고, 값 자리와 구성도 상태만 갱신합니다.
-  // 실측 적재는 페이지 세션당 1회만 보내며, 응답이 오면 배지·추이만 부분 갱신합니다.
-  const shouldRecordSample = !perfSampleSent;
-  perfSampleSent = true;
-  measureApiPingMedian().then(async (measured) => {
-    ping = measured.ok ? measured : null;
-    pingMs = measured.ms;
-    if (seq === adminRenderSeq && el.isConnected) {
+      if (seq !== adminRenderSeq || !el.isConnected) return;
+      ping = measured.ok ? measured : null;
+      pingMs = measured.ms;
+      if (rec?.history) {
+        el.querySelectorAll("[data-perf-cards-wrap]").forEach((node) => {
+          node.innerHTML = perfCardsHtml(rec.history);
+        });
+        const rowsEl = $("[data-perf-rows]", el);
+        if (rowsEl) rowsEl.innerHTML = perfRowsHtml(rec.history);
+        bindTips(el);
+      }
       el.querySelectorAll('[data-role="api-ping-value"]').forEach((node) => {
         node.textContent = pingMs == null ? "-" : String(pingMs);
       });
@@ -1333,41 +1151,44 @@ export async function renderAdmin() {
           ? '<span class="badge tag-red">이상 · 측정 실패</span>'
           : healthBadge(true, pingMs + "ms");
       }
-      infraCtl?.update(computeInfraStatuses(d, ping, pingMs, fontRes.length > 0, relTime));
+      infraCtl?.update(computeInfraStatuses(fresh, ping, pingMs, fontRes.length > 0, relTime));
+      if (statusEl()) statusEl().textContent = "방금 측정했습니다.";
+    } catch {
+      if (seq === adminRenderSeq && el.isConnected && statusEl()) {
+        statusEl().textContent = "측정에 실패했습니다. 저장된 기록을 표시합니다.";
+      }
     }
-    if (!shouldRecordSample) return null;
-    return apiWrite("/api/admin/perf-samples", "POST", {
-      ttfb_ms: navTtfb,
-      api_ms: pingMs,
-      api_def: API_PING_DEF,
-      db_ms: perf.current?.db_ms ?? h.db_ms,
-      stats_ms: perf.current?.stats_ms,
-      font_bytes: fontBytes,
-      viewport_w: window.innerWidth,
-    }, { silent: true });
-  }).then((rec) => {
-      if (seq !== adminRenderSeq || !el.isConnected || !rec) return;
-      const badge = $("#perf-count-badge", el);
-      if (badge && rec.history) {
-        badge.textContent = perfBadgeText(rec.history);
-        badge.classList.toggle("perf-badge-ok", rec.recorded === true);
-      }
-      const desc = $(".perf-desc", el);
-      if (desc) desc.textContent = perfDescText(rec.recorded);
-      if (rec.history) {
-        const daily = perfDailyOf(rec.history);
-        const wrapMap = [
-          ["ttfb_ms", () => perfSpark("ttfb_ms", (v) => `${num(v, 0)}ms`, daily)],
-          ["api_ms", () => perfSpark("api_ms", (v) => `${num(v, 0)}ms`, daily)],
-          ["db_stats", () => perfDbSpark(daily)],
-          ["font_bytes", () => perfSpark("font_bytes", (v) => fmtBytes(v), daily)],
-        ];
-        for (const [key, htmlFn] of wrapMap) {
-          const node = $(`[data-perf-spark="${key}"]`, el);
-          if (node) node.outerHTML = htmlFn();
-        }
-        const card = $(".perf-card", el);
-        if (card) { mountLineCharts(card); bindTips(card); }
-      }
-  }).catch(() => { /* 적재 실패 시 기존 추이 유지 */ });
+  }
+  // 탭 지연 로딩: 활성 탭 데이터만 불러온다. 숨은 탭(데이터 용량·스킬 목록·
+  // 변경 기록·패스키·단축어 토큰)은 처음 열 때 1회만 로딩한다.
+  // 성능 탭은 예외로 클릭 진입할 때마다 자동 측정·적재한다.
+  const loadedTabs = new Set();
+  const loadAdminTab = (id) => {
+    if (id === "docs") { queuePerfMeasure(); return; }
+    if (loadedTabs.has(id)) return;
+    loadedTabs.add(id);
+    if (id === "data") bindStorage();
+    else if (id === "security") { bindSecurity(); bindShortcut(); }
+    else if (id === "history") bindHistory();
+    else if (id === "skill") bindRegistry();
+  };
+  bindAdminTabs(el, loadAdminTab);
+  const infraCtl = bindInfra(el, infraStatuses, async () => {
+    const d2 = await api("/api/admin/stats");
+    const ping2 = await measureApiPingMedian();
+    ping = ping2.ok ? ping2 : null;
+    pingMs = ping2.ms;
+    el.querySelectorAll('[data-role="api-ping-value"]').forEach((node) => {
+      node.textContent = pingMs == null ? "-" : String(pingMs);
+    });
+    const healthNode = el.querySelector('[data-role="api-ping-health"]');
+    if (healthNode) {
+      healthNode.innerHTML = pingMs == null
+        ? '<span class="badge tag-red">이상 · 측정 실패</span>'
+        : healthBadge(true, pingMs + "ms");
+    }
+    return computeInfraStatuses(d2, ping, pingMs, fontRes.length > 0, relTime);
+  });
+  bindTips(el);
+  loadAdminTab(tab);
 }

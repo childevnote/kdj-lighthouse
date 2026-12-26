@@ -10,12 +10,12 @@ const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8"
 const components = readFileSync(new URL("../public/js/components.js", import.meta.url), "utf8");
 
 // 섹션 탭: 기존 segTabs 컴포넌트 재사용, 5개 섹션
-check("segTabs 재사용 + 섹션 5개",
+check("segTabs 재사용 + 섹션 6개",
   admin.includes("segTabs(ADMIN_TABS") &&
-  ["현황", "데이터", "보안", "변경", "스킬"].every((l) => admin.includes(`label: "${l}"`)) &&
+  ["현황", "데이터", "보안", "변경", "스킬", "성능"].every((l) => admin.includes(`label: "${l}"`)) &&
   !admin.includes('label: "레지스트리"'));
-check("패널 5개 data-admin-panel",
-  ["status", "data", "security", "history", "skill"]
+check("패널 6개 data-admin-panel",
+  ["status", "data", "security", "history", "skill", "docs"]
     .every((id) => admin.includes(`panel("${id}"`)));
 check("카드 배치: 현황=요청·한도·헬스 / 데이터=용량 최상단·메뉴 / 보안=백업·단축어·에러",
   admin.indexOf('panel("status"') < admin.indexOf("${quotaHtml}") &&
@@ -95,10 +95,11 @@ check("지연 로딩: loadAdminTab 가드 + 탭별 바인딩",
   admin.includes('else if (id === "skill") bindRegistry();') &&
   admin.includes("bindAdminTabs(el, loadAdminTab)") &&
   admin.includes("loadAdminTab(tab);"));
-check("지연 로딩: 무조건 바인딩·주간 문서 보장 제거",
+check("지연 로딩: 무조건 바인딩 제거 + 성능 탭은 진입마다 자동 측정",
   !admin.includes("  bindStorage();\n  bindRegistry();") &&
   !admin.includes("  bindHistory();\n  bindSecurity();") &&
-  admin.indexOf('else if (id === "docs")') < admin.indexOf('apiWrite("/api/admin/weekly-doc", "POST", {}, { silent: true })'));
+  admin.includes('if (id === "docs") { queuePerfMeasure(); return; }') &&
+  !admin.includes("weekly-doc") && !admin.includes("renderAdminDoc"));
 check("지연 로딩: 변경 탭 열기 전 다른 탭 액션이 history를 미리 불러오지 않음",
   admin.includes("let histLoaded = false;") &&
   admin.includes("if (!histLoaded) return;") &&

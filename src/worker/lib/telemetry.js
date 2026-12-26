@@ -151,22 +151,10 @@ export const CF_LIMITS = {
   workers_cpu_ms_per_request: 10,
 };
 
-// 최적화 실측 기준선 (2026-12-21 최적화 전 비인증 실측, OPTIMIZATION_AUDIT.md)
-export const PERF_BASELINE = {
-  measured_at: "2026-12-21",
-  home_api_count: 7,          // 홈 초기 API, 병렬 호출 (직렬 워터폴 없음)
-  root_ttfb_ms: 280,          // / 302 응답
-  login_ttfb_ms: 420,         // /login
-  font_ms: 500,               // 자체 서빙 폰트
-  font_bytes: 517 * 1024,
-  worker_bytes_before: 1062177,
-  worker_bytes_after: 278293, // 폰트 CDN 전환 후
-};
 
 
-// 성능 실측 적재: 관리 화면을 열 때마다 1건, KST 하루 최대 20건, 365일 보관.
+// 성능 실측 적재: 성능 탭에 진입할 때마다 1건, 상한 없이 365일 보관.
 // 실시간 계측만으로는 개선 추이를 볼 수 없어 DB에 쌓는다 (RULES.md).
-export const PERF_DAILY_LIMIT = 20;
 export const PERF_RETENTION_DAYS = 365;
 // api_ms 정의 버전: 1=관리 통계+핑 합산(구), 2=핑 3회 순차 측정 중앙값(현행).
 // 정의가 다른 값은 중앙값·개선치에서 섞지 않는다.
@@ -205,11 +193,11 @@ export const perfMedian = (vals) => {
   const mid = Math.floor(a.length / 2);
   return a.length % 2 ? a[mid] : Math.round((a[mid - 1] + a[mid]) / 2);
 };
-// 최근 30일 일별 중앙값 + 오늘 적재 건수 (개선 추이 표시용)
+// 최근 30일 일별 중앙값 + 최근 샘플 행 목록(최신순 최대 100건, 카드 최신값·행 목록용)
 export async function perfHistory(db) {
   const today = kstToday();
   const since = new Date(kstNow().getTime() - 29 * 86400000).toISOString().slice(0, 10);
-  const [rows, totalRow] = await Promise.all([
+  const [rows, totalRow, sampleRows] = await Promise.all([
     readWithSchemaFallback(
       () => db.prepare(
         `SELECT day, ttfb_ms, api_ms, api_def, db_ms, stats_ms, font_bytes FROM perf_samples
@@ -220,6 +208,13 @@ export async function perfHistory(db) {
     db.prepare(
       "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
     ).bind(uidOf(db)).first(),
+    readWithSchemaFallback(
+      () => db.prepare(
+        `SELECT created_at, ttfb_ms, api_ms, api_def, db_ms, stats_ms FROM perf_samples
+         WHERE user_id = ? ORDER BY id DESC LIMIT 100`
+      ).bind(uidOf(db)).all().then((r) => r.results),
+      () => ensurePerfSamples(db),
+    ),
   ]);
   const byDay = new Map();
   for (const r of rows) {
@@ -244,13 +239,20 @@ export async function perfHistory(db) {
     return { median: perfMedian(vals), count: vals.filter((v) => Number.isFinite(v)).length };
   };
   return {
-    daily_limit: PERF_DAILY_LIMIT,
     retention_days: PERF_RETENTION_DAYS,
     today,
     today_count: byDay.get(today)?.length ?? 0,
     total: totalRow?.c ?? 0,
     since: totalRow?.since ?? null,
     daily,
+    // 구 정의(api_def=1) API 값은 현행 측정과 섞지 않고 null로 내린다.
+    samples: sampleRows.map((r) => ({
+      created_at: r.created_at,
+      ttfb_ms: r.ttfb_ms ?? null,
+      api_ms: Number(r.api_def) === PERF_API_DEF ? (r.api_ms ?? null) : null,
+      db_ms: r.db_ms ?? null,
+      stats_ms: r.stats_ms ?? null,
+    })),
     recent7_api: windowMedian(0, 6, "api_ms"),
     prev7_api: windowMedian(7, 13, "api_ms"),
   };
@@ -973,9 +975,8 @@ export async function adminStats(env, request, userDb = null) {
       },
     },
     skills: skillStatuses(skillEvidence, k),
-    // 성능 실측: 기준선(최적화 전)과 이번 요청의 서버 실측값
+    // 성능 실측: 이번 요청의 서버 실측값(DB·통계 집계)과 저장된 실측 이력
     perf: {
-      baseline: PERF_BASELINE,
       current: { db_ms: dbMs, stats_ms: Date.now() - tStats },
       history: perfHist,
     },

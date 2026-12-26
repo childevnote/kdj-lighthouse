@@ -93,8 +93,13 @@ check("관리 탭 이름 성능(내부 id·경로 유지)",
 
 // ---- 서버 보기 전용 ----
 let r = await call("POST", "/api/admin/weekly-doc", {});
-check("주간 문서 생성은 허용", r.status === 200 && !!r.data.id, JSON.stringify(r.data));
-const docId = r.data.id;
+check("weekly-doc 생성 경로 제거(404)", r.status === 404, JSON.stringify(r.data));
+// 기존 admindoc은 보기 전용 가드 유지 (문서는 직접 시드)
+sqlite.prepare(
+  `INSERT INTO notes (user_id, kind, title, date, meta, body)
+   VALUES (1, 'admindoc', '기존 점검', '2026-12-21', '{}', '전체 컨디션: 관찰')`).run();
+const docId = sqlite.prepare(
+  "SELECT id FROM notes WHERE user_id = 1 AND kind = 'admindoc' ORDER BY id DESC LIMIT 1").get().id;
 r = await call("POST", "/api/notes", { kind: "admindoc", title: "수동", body: "x" });
 check("관리 문서 수동 생성 403", r.status === 403, String(r.status));
 r = await call("PUT", `/api/notes/${docId}`, { title: "바꿈", body: "x" });

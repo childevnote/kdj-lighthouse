@@ -988,13 +988,6 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
   padding: 6px 0; border-bottom: 1px solid var(--border); min-width: 0;
 }
-.admin-docs-head {
-  display: flex; align-items: flex-start; justify-content: space-between;
-  gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-4); min-width: 0;
-}
-.admin-docs-head .card-desc { margin-top: var(--sp-1); }
-.admin-docs-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; flex: none; }
-.admin-docs-reset-note { margin-top: var(--sp-1); font-size: 12.5px; color: var(--muted-foreground); }
 .note-item--admindoc .note-check--readonly { display: inline-flex; align-items: center; gap: 4px; }
 .note-item--admindoc .note-pin-btn { opacity: 0.45; }
 .note-item--admindoc:hover .note-pin-btn, .note-item--admindoc .note-pin-btn:focus-visible { opacity: 1; }

@@ -97,8 +97,9 @@ check("LOGIN_PAGE 원색 빨강(#dc2626)·원문 err.message 제거 및 aria-lab
   && !staticAssets.includes("msg.textContent=err.message")
   && staticAssets.includes('aria-label="설정 코드"')
   && staticAssets.includes("friendlyAuthError"));
-check("관리 docs 탭 스켈레톤이 카드 밖 .admin-docs-head 배치와 일치",
+check("관리 성능 탭 스켈레톤이 4카드+측정 기록 배치와 일치",
   uiJs.includes('if (adminTab === "docs")')
-  && uiJs.includes('<div class="admin-docs-head" aria-hidden="true">'));
+  && uiJs.includes('class="perf-cards"')
+  && !uiJs.includes("admin-docs-head"));
 
 finish();

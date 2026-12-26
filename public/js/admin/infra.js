@@ -243,11 +243,16 @@ export function computeInfraStatuses(d, ping, pingMs, hasFont, relTime = (v) => 
     shortcut: hx.shortcut?.tokens > 0
       ? (hx.shortcut?.fresh ? { state: "ok", label: "최근 사용 " + relTime(hx.shortcut.fresh) } : { state: "warn", label: "토큰 있으나 사용 기록 없음" })
       : { state: "bad", label: "단축어 토큰 없음" },
-    // ping === undefined는 백그라운드 측정 전, null은 측정 실패다.
+    // ping === undefined는 측정 중, stored는 저장된 최근 측정값(현황 탭은 측정하지 않음),
+    // 그 외 null·ok=false는 측정 실패다.
     pages: ping === undefined ? { state: "checking", label: "API 핑 측정 중입니다" }
-      : ping?.ok ? { state: "ok", label: "화면·API 응답 정상" } : { state: "warn", label: "API 핑 실패" },
+      : ping?.ok ? { state: "ok", label: ping.stored ? "최근 측정 기록 있음" : "화면·API 응답 정상" }
+      : ping?.stored === false ? { state: "unknown", label: "API 핑 측정 기록 없음" }
+      : { state: "warn", label: "API 핑 실패" },
     worker: ping === undefined ? { state: "checking", label: "API 핑 측정 중입니다" }
-      : ping?.ok ? { state: "ok", label: `API 핑 ${pingMs}ms` } : { state: "bad", label: "API 핑 실패" },
+      : ping?.ok ? { state: "ok", label: `${ping.stored ? "최근 API 핑" : "API 핑"} ${pingMs}ms` }
+      : ping?.stored === false ? { state: "unknown", label: "API 핑 측정 기록 없음" }
+      : { state: "bad", label: "API 핑 실패" },
     d1: h.db_ok ? { state: "ok", label: `응답 ${h.db_ms}ms` } : { state: "bad", label: "DB 응답 없음" },
     newscron: newsOk ? { state: "ok", label: "최근 수집 " + relTime(hx.news?.fresh) } : { state: "bad", label: "최근 26시간 수집 없음" },
     workersai: newsOk ? { state: "ok", label: "최근 정리본 저장됨" } : { state: "unknown", label: "최근 정리 기록 없음" },

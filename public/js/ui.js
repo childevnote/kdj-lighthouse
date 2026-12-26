@@ -770,7 +770,7 @@ export function skeletonHtml(view, opts = {}) {
         ${skelTableCard(9)}`;
     case "admin": {
       // 탭별 실제 배치: 현황(구성도→3:1→grid-4→성능→grid-2) /
-      // 데이터(용량→grid-2) / 보안(보안→단축어→grid-2 에러) /
+      // 데이터(용량→grid-2) / 보안(보안→단축어→grid-2 에러) / 성능(4카드→측정 기록) /
       // 변경(기록 카드) / 스킬(실행 상태→레지스트리)
       const adminHead = head(skelSeg(340));
       if (adminTab === "data") {
@@ -786,12 +786,11 @@ export function skeletonHtml(view, opts = {}) {
         return `${adminHead}${skeletonCard(`${skelHead("160px")}${skelFilters(skelSearch())}${skelRowsCardInner(8)}`)}`;
       }
       if (adminTab === "docs") {
+        // 성능: 4카드 2열 2행 + 측정 기록 행 목록 카드
         return `${adminHead}
-          <div class="admin-docs-head" aria-hidden="true">
-            <div style="flex:1;min-width:0">${skelLine("180px", 18)}${skelLine("92%", 13, "margin-top:8px")}</div>
-            <div class="admin-docs-actions">${skelBtn(116)}${skelBtn(92)}</div>
-          </div>
-          ${skeletonCard(`${skelFilters(skelSearch())}${skelRowsCardInner(8)}`)}`;
+          <div class="perf-cards">${Array.from({ length: 4 }, () =>
+            `<div class="skel-card skel-stat-card">${skelLine("45%", 12)}${skelLine("65%", 26, "margin-top:8px")}${skelLine("80%", 12, "margin-top:8px")}<div class="skel skel-chart" style="height:26px;margin-top:12px"></div></div>`).join("")}</div>
+          <div class="stack">${skelRowsCard(8)}</div>`;
       }
       if (adminTab === "skill") {
         return `${adminHead}${skelRowsCard(6)}
@@ -802,8 +801,8 @@ export function skeletonHtml(view, opts = {}) {
         <div class="grid grid-3-1">${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">${skelLine("90px", 16)}${skelLine("160px", 12, "margin-top:6px")}</div>${skelSeg(200)}</div>
           <div class="skel skel-chart" style="height:200px"></div>`)}${skelRowsCard(6)}</div>
         <div style="margin-top:20px">${skeletonStats(4, "grid-4")}</div>
-        <div class="stack">${skeletonCard(`${skelHead("90px")}<div class="perf-grid">${Array.from({ length: 6 }, () =>
-          `<div class="skel-card">${skelLine("45%", 12)}${skelLine("65%", 28, "margin-top:12px")}${skelLine("55%", 12, "margin-top:8px")}<div class="skel skel-chart perf-spark-skel" style="height:44px;margin-top:12px"></div>${skelLine("70%", 12, "margin-top:8px")}</div>`).join("")}</div>`)}</div>
+        <div class="stack"><div class="perf-cards">${Array.from({ length: 4 }, () =>
+          `<div class="skel-card skel-stat-card">${skelLine("45%", 12)}${skelLine("65%", 26, "margin-top:8px")}${skelLine("80%", 12, "margin-top:8px")}<div class="skel skel-chart" style="height:26px;margin-top:12px"></div></div>`).join("")}</div></div>
         <div class="grid grid-2 stack admin-quota-grid">${skelRowsCard(4)}<div class="admin-health-col">${skelRowsCard(8)}<div class="stack">${skelRowsCard(4)}</div></div></div>`;
     }
     case "tx":

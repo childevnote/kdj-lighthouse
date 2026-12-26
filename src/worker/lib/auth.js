@@ -88,8 +88,6 @@ export function tokenAllowed(method, segs) {
   if (method === "PATCH" && root === "events" && segs.length === 2) return true;
   if (method === "PUT" && root === "settings" && segs.length <= 2) return true;
   if (method === "POST" && root === "registry" && segs.length === 3 && segs[2] === "applied") return true;
-  // md 스킬 주간 점검 문서 생성만 admin 중 유일하게 토큰 허용
-  if (method === "POST" && root === "admin" && segs.length === 2 && segs[1] === "weekly-doc") return true;
   return false;
 }
 
