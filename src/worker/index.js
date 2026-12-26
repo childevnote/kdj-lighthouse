@@ -315,6 +315,20 @@ async function handleFetch(request, env, ctx) {
     });
   }
   const res = await env.ASSETS.fetch(request);
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  const isStaticAssetExt = /\.(?:js|mjs|css|json|webmanifest|png|ico|svg|jpe?g|webp|gif|woff2?|ttf|map|wasm)$/i.test(url.pathname);
+  // Cloudflare Pages가 없는 정적 파일(/assets/chunks/*.js 등)에도 200 text/html(index.html)을
+  // 돌려주는 경우, 브라우저의 1년 immutable 캐시 오염을 막기 위해 404 + no-store로 차단한다.
+  if (res.status === 200 && isStaticAssetExt && ct.includes("text/html")) {
+    return new Response("not found", {
+      status: 404,
+      headers: {
+        ...SECURITY_HEADERS,
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+      },
+    });
+  }
   // SPA fallback: 확장자 없는 경로(/stocks, /projects/123 등)는 index.html 서빙
   if (res.status === 404 && request.method === "GET" && !/\.[a-z0-9]+$/i.test(url.pathname)) {
     return withStaticHeaders(

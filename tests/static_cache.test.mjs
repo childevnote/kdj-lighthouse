@@ -15,6 +15,7 @@ const env = createEnv(sqlite, {
   ASSETS: {
     fetch: async (req) => {
       const path = new URL(req.url).pathname;
+      if (path === "/assets/chunks/gone.js") return new Response("not found", { status: 404 });
       if (path === "/index.html" || /\.(js|css|png|ico|webmanifest)$/.test(path)) {
         return new Response("STATIC", {
           status: 200,
@@ -65,6 +66,41 @@ async function call(path, headers = { cookie: SESSION_COOKIE }) {
   check("로그인 페이지 no-store 유지", login.cc === "no-store", login.cc);
   const redir = await call("/app.js", {});
   check("비인증 리다이렉트 no-store", redir.status === 302 && redir.cc === "no-store", redir.cc);
+}
+
+// 누락된 해시 청크에 Cloudflare Pages가 200 text/html(index.html)이나 404를 돌려줘도
+// 절대 immutable 장기 캐시로 오염되지 않아야 한다 (F5 MIME 에러 회귀 방지).
+{
+  const htmlFallbackEnv = createEnv(sqlite, {
+    ASSETS: {
+      fetch: async (req) => {
+        const p = new URL(req.url).pathname;
+        if (p === "/assets/chunks/missing.js") {
+          return new Response("<!doctype html><html></html>", {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    },
+  });
+  const badChunk = await worker.fetch(new Request(HOST + "/assets/chunks/missing.js", {
+    headers: { cookie: SESSION_COOKIE },
+  }), htmlFallbackEnv, {});
+  check("누락 청크에 Pages HTML fallback → 404 + no-store",
+    badChunk.status === 404 && badChunk.headers.get("cache-control") === "no-store",
+    `${badChunk.status} / ${badChunk.headers.get("cache-control")}`);
+
+  const notFoundChunk = await call("/assets/chunks/gone.js");
+  check("누락 청크 404 → no-store (immutable 아님)",
+    notFoundChunk.status === 404 && notFoundChunk.cc === "no-store",
+    `${notFoundChunk.status} / ${notFoundChunk.cc}`);
+
+  const { readFileSync } = await import("node:fs");
+  const sw = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
+  check("sw.js /assets/* 미스 시 cache: 'reload'로 오염된 HTTP 캐시 복구",
+    sw.includes('fetch(req, { cache: "reload" })') && sw.includes("await cache.delete(req)"));
 }
 
 finish();

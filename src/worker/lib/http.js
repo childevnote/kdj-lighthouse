@@ -40,7 +40,14 @@ export function staticCacheControl(pathname) {
 export function withStaticHeaders(res, pathname) {
   const out = withSecurityHeaders(res);
   const headers = new Headers(out.headers);
-  headers.set("cache-control", staticCacheControl(pathname));
+  const ct = (headers.get("content-type") || "").toLowerCase();
+  const isAssetFile = /\.(?:js|mjs|css|json|webmanifest|png|ico|svg|jpe?g|webp|gif|woff2?|ttf|map|wasm)$/i.test(pathname);
+  // 오류 응답(4xx/5xx)이나 정적 파일 경로에 HTML(SPA fallback)이 내려오면 절대 장기/immutable 캐시하지 않는다.
+  if (out.status >= 400 || (isAssetFile && ct.includes("text/html"))) {
+    headers.set("cache-control", "no-store");
+  } else {
+    headers.set("cache-control", staticCacheControl(pathname));
+  }
   return new Response(out.body, {
     status: out.status,
     statusText: out.statusText,

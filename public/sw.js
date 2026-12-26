@@ -2,7 +2,7 @@
 // 원칙: API·인증·개인 데이터는 절대 캐시하지 않는다.
 // 콘텐츠 해시가 붙은 /assets/* 정적 번들은 캐시 우선으로 즉시 응답하고,
 // 나머지 정적 파일·HTML은 네트워크 우선으로 받아 배포 즉시 새 파일이 뜬다.
-const CACHE = "kdj-static-v5";
+const CACHE = "kdj-static-v6";
 
 const OFFLINE_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -37,15 +37,19 @@ self.addEventListener("fetch", (e) => {
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/") ||
       url.pathname === "/login" || url.pathname === "/sw.js") return;
 
-  // 콘텐츠 해시 정적 번들(/assets/*): 불변 자산이므로 캐시 우선
+  // 콘텐츠 해시 정적 번들(/assets/*): 불변 자산이므로 캐시 우선.
+  // 미스 시 cache: "reload"로 브라우저 HTTP 캐시에 잘못 박힌 HTML(immutable) 오염까지 복구한다.
   if (url.pathname.startsWith("/assets/")) {
     e.respondWith((async () => {
       const cache = await caches.open(CACHE);
       const hit = await cache.match(req);
-      if (hit) return hit;
+      if (hit) {
+        if (!(hit.headers.get("content-type") || "").toLowerCase().includes("text/html")) return hit;
+        await cache.delete(req);
+      }
       try {
-        const res = await fetch(req);
-        const isHtml = (res.headers.get("content-type") || "").includes("text/html");
+        const res = await fetch(req, { cache: "reload" });
+        const isHtml = (res.headers.get("content-type") || "").toLowerCase().includes("text/html");
         const resUrl = (() => { try { return new URL(res.url); } catch { return null; } })();
         const isLoginTarget = resUrl && resUrl.pathname === "/login";
         if (res.ok && res.type === "basic" && !res.redirected && !isLoginTarget && !isHtml) {
