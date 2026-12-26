@@ -103,5 +103,8 @@ export const PROTECTED_SETTING_KEYS = new Set([
   "name_lock_backfilled", "name_alias_backfilled", "field_locks_backfilled", "note_columns", "condition_reset_at",
 ]);
 
+export const D1_STORAGE_LIMIT_BYTES = 500 * 1024 ** 2; // 무료 플랜 DB당 한도
+export const STORAGE_WARN_PCT = 50;
+
 export const enc = new TextEncoder();
 export const dec = new TextDecoder();

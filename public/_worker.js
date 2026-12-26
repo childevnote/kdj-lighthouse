@@ -112,6 +112,8 @@ var PROTECTED_SETTING_KEYS = /* @__PURE__ */ new Set([
   "note_columns",
   "condition_reset_at"
 ]);
+var D1_STORAGE_LIMIT_BYTES = 500 * 1024 ** 2;
+var STORAGE_WARN_PCT = 50;
 var enc = new TextEncoder();
 var dec = new TextDecoder();
 
@@ -2132,6 +2134,994 @@ function ensureBenefitLedger(db) {
        ON shortcut_benefit_lines(user_id, expense_id, kind, created_at, line_hash, amount, component)`
     ).run();
   });
+}
+
+// src/worker/lib/telemetry.js
+var apiErrorsReadyByDb = /* @__PURE__ */ new WeakSet();
+async function recordApiError(db, { root, method = "GET", actor = "\uC0AC\uC6A9\uC790", status = null, message, stack = "" }) {
+  if (!db) return;
+  try {
+    await ensureOnce(apiErrorsReadyByDb, db, async () => {
+      await db.prepare(`CREATE TABLE IF NOT EXISTS api_errors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        root TEXT, method TEXT, actor TEXT, message TEXT, stack TEXT, status INTEGER)`).run();
+      try {
+        await db.prepare("ALTER TABLE api_errors ADD COLUMN status INTEGER").run();
+      } catch {
+      }
+      await db.prepare("CREATE INDEX IF NOT EXISTS idx_api_errors_created ON api_errors(created_at DESC)").run();
+    });
+    await db.prepare(
+      "INSERT INTO api_errors (root, method, actor, status, message, stack) VALUES (?, ?, ?, ?, ?, ?)"
+    ).bind(
+      root,
+      method,
+      actor,
+      status,
+      String(message).slice(0, 1e3),
+      String(stack || "").slice(0, 4e3)
+    ).run();
+    await db.prepare(
+      "DELETE FROM api_errors WHERE created_at < datetime('now', '-30 days')"
+    ).run();
+  } catch {
+  }
+}
+var apiErrorLoggedAt = /* @__PURE__ */ new Map();
+async function recordApiErrorThrottled(db, entry) {
+  const key = `${entry.root}|${entry.status}|${String(entry.message).slice(0, 120)}`;
+  const now = Date.now();
+  if (now - (apiErrorLoggedAt.get(key) || 0) < 10 * 60 * 1e3) return;
+  apiErrorLoggedAt.set(key, now);
+  await recordApiError(db, entry);
+}
+function classifyApiError(root, status, message) {
+  const m = String(message || "");
+  if (root === "client-error" || /null is not|undefined is not|is not a function|Cannot read/i.test(m))
+    return { kind: "\uD654\uBA74(\uD074\uB77C\uC774\uC5B8\uD2B8) \uC624\uB958", cause: "\uBE0C\uB77C\uC6B0\uC800 JS \uC608\uC678 \u2014 \uD654\uBA74 \uB80C\uB354 \uACBD\uD569\uC774\uB098 \uC0AC\uB77C\uC9C4 \uC5D8\uB9AC\uBA3C\uD2B8 \uC811\uADFC \uB4F1" };
+  if (/all sources failed|rss (403|429|503)|Sorry\.\.\./i.test(m))
+    return { kind: "\uC678\uBD80 \uC18C\uC2A4 \uCC28\uB2E8\xB7\uC81C\uD55C", cause: "\uAD6C\uAE00 \uB274\uC2A4 \uB4F1 \uC678\uBD80 RSS\uAC00 \uC5E3\uC9C0 \uC694\uCCAD\uC744 \uB9C9\uAC70\uB098(503/429) \uC751\uB2F5\uD558\uC9C0 \uC54A\uC74C" };
+  if (/timeout|aborted|timed out/i.test(m))
+    return { kind: "\uC678\uBD80 \uC751\uB2F5 \uC2DC\uAC04 \uCD08\uACFC", cause: "\uC678\uBD80 API\xB7RSS \uC751\uB2F5\uC774 \uC81C\uD55C \uC2DC\uAC04 \uC548\uC5D0 \uC624\uC9C0 \uC54A\uC74C" };
+  if (/rss \d{3}|HTTP \d{3}|status \d{3}/i.test(m))
+    return { kind: "\uC678\uBD80 \uC18C\uC2A4 HTTP \uC624\uB958", cause: "\uC678\uBD80 API\xB7RSS\uAC00 \uC624\uB958 \uC0C1\uD0DC\uCF54\uB4DC\uB97C \uBC18\uD658\uD568" };
+  if (/no such table|no such column|SQLITE|D1_ERROR|constraint|UNIQUE/i.test(m))
+    return { kind: "DB \uC2A4\uD0A4\uB9C8\xB7\uCFFC\uB9AC \uC624\uB958", cause: "D1 \uD14C\uC774\uBE14/\uCEEC\uB7FC\uC774 \uC5C6\uAC70\uB098 \uCFFC\uB9AC\xB7\uC81C\uC57D \uC870\uAC74\uC774 \uC5B4\uAE0B\uB0A8" };
+  if (/unauthorized|forbidden|session|passkey|인증/i.test(m) || status === 401 || status === 403)
+    return { kind: "\uC778\uC99D\xB7\uAD8C\uD55C", cause: "\uB85C\uADF8\uC778 \uC138\uC158 \uB9CC\uB8CC\uB098 \uD1A0\uD070 \uAD8C\uD55C \uBC94\uC704 \uBC16 \uC694\uCCAD" };
+  if (/not found|찾을 수 없/i.test(m) || status === 404)
+    return { kind: "\uC5C6\uB294 \uB370\uC774\uD130 \uC694\uCCAD", cause: "\uC0AD\uC81C\uB410\uAC70\uB098 \uC874\uC7AC\uD558\uC9C0 \uC54A\uB294 \uD56D\uBAA9\uC744 \uC870\uD68C\xB7\uC218\uC815\uD558\uB824 \uD568" };
+  if (/필요합니다|유효하지|형식|범위|validation|invalid/i.test(m) || status === 400 || status === 422)
+    return { kind: "\uC785\uB825\uAC12 \uAC80\uC99D", cause: "\uC694\uCCAD \uAC12 \uB204\uB77D\xB7\uD615\uC2DD \uC624\uB958\uB85C \uC11C\uBC84\uAC00 \uAC70\uBD80\uD568" };
+  if (/fetch failed|network|ECONN|DNS|socket/i.test(m))
+    return { kind: "\uB124\uD2B8\uC6CC\uD06C \uC624\uB958", cause: "\uC678\uBD80 \uC11C\uBC84 \uC5F0\uACB0 \uC790\uCCB4\uAC00 \uC2E4\uD328\uD568" };
+  if (status >= 500)
+    return { kind: "\uC11C\uBC84 \uB0B4\uBD80 \uC624\uB958", cause: "\uC608\uC0C1\uD558\uC9C0 \uBABB\uD55C \uC608\uC678\uAC00 \uBC1C\uC0DD\uD568 (\uC608\uC2DC \uBA54\uC2DC\uC9C0\uC640 \uC2A4\uD0DD \uD655\uC778 \uD544\uC694)" };
+  return { kind: "\uAE30\uD0C0 \uD074\uB77C\uC774\uC5B8\uD2B8 \uC624\uB958", cause: "\uC694\uCCAD\uC774 \uAC70\uBD80\uB410\uC73C\uB098 \uC54C\uB824\uC9C4 \uD328\uD134\uC5D0 \uD574\uB2F9\uD558\uC9C0 \uC54A\uC74C" };
+}
+function summarizeApiErrors(rows) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    const { kind, cause } = classifyApiError(row.root, row.status, row.message);
+    const key = `${row.root || "?"}|${kind}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        root: row.root || "?",
+        kind,
+        cause,
+        count: 0,
+        status: row.status ?? null,
+        first_at: row.created_at,
+        last_at: row.created_at,
+        sample: String(row.message || "").slice(0, 300)
+      };
+      groups.set(key, g);
+    }
+    g.count++;
+    if (row.created_at < g.first_at) g.first_at = row.created_at;
+    if (row.created_at >= g.last_at) {
+      g.last_at = row.created_at;
+      g.sample = String(row.message || "").slice(0, 300);
+      if (row.status != null) g.status = row.status;
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count || String(b.last_at).localeCompare(String(a.last_at)));
+}
+var REQ_STATS_DDL = `CREATE TABLE IF NOT EXISTS req_stats (
+  day TEXT NOT NULL, hour INTEGER NOT NULL, path_group TEXT NOT NULL,
+  method TEXT NOT NULL, status_class TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, hour, path_group, method, status_class))`;
+var reqStatsReady = false;
+async function ensureReqStats(env) {
+  if (reqStatsReady) return;
+  try {
+    await env.DB.prepare(REQ_STATS_DDL).run();
+    reqStatsReady = true;
+  } catch {
+  }
+}
+var D1_USAGE_DDL = `CREATE TABLE IF NOT EXISTS d1_usage (
+  day TEXT PRIMARY KEY,
+  rows_read INTEGER NOT NULL DEFAULT 0,
+  rows_written INTEGER NOT NULL DEFAULT 0,
+  queries INTEGER NOT NULL DEFAULT 0)`;
+var d1UsageReady = false;
+async function ensureD1Usage(env) {
+  if (d1UsageReady) return;
+  try {
+    await env.DB.prepare(D1_USAGE_DDL).run();
+    d1UsageReady = true;
+  } catch {
+  }
+}
+var CF_LIMITS = {
+  workers_requests_day: 1e5,
+  d1_rows_read_day: 5e6,
+  d1_rows_written_day: 1e5,
+  d1_storage_total_bytes: 5 * 1024 ** 3,
+  d1_storage_per_db_bytes: 500 * 1024 ** 2,
+  pages_builds_month: 500,
+  pages_files_per_site: 2e4,
+  pages_max_file_bytes: 25 * 1024 ** 2,
+  workers_cpu_ms_per_request: 10
+};
+var PERF_BASELINE = {
+  measured_at: "2026-12-21",
+  home_api_count: 7,
+  // 홈 초기 API, 병렬 호출 (직렬 워터폴 없음)
+  root_ttfb_ms: 280,
+  // / 302 응답
+  login_ttfb_ms: 420,
+  // /login
+  font_ms: 500,
+  // 자체 서빙 폰트
+  font_bytes: 517 * 1024,
+  worker_bytes_before: 1062177,
+  worker_bytes_after: 278293
+  // 폰트 CDN 전환 후
+};
+var PERF_DAILY_LIMIT = 20;
+var PERF_RETENTION_DAYS = 365;
+var PERF_SAMPLES_DDL = `CREATE TABLE IF NOT EXISTS perf_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  ttfb_ms INTEGER,
+  api_ms INTEGER,
+  db_ms INTEGER,
+  stats_ms INTEGER,
+  font_bytes INTEGER,
+  viewport_w INTEGER
+)`;
+var PERF_SAMPLES_IDX_DDL = "CREATE INDEX IF NOT EXISTS idx_perf_samples_user_day ON perf_samples(user_id, day, id)";
+var perfSamplesReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensurePerfSamples(db) {
+  return ensureOnce(perfSamplesReadyByDb, db, async () => {
+    await db.prepare(PERF_SAMPLES_DDL).run();
+    await db.prepare(PERF_SAMPLES_IDX_DDL).run();
+  });
+}
+var perfInt = (v, max) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.round(n), max) : null;
+};
+var perfMedian = (vals) => {
+  const a = vals.filter((v) => Number.isFinite(v)).sort((x, y) => x - y);
+  if (!a.length) return null;
+  const mid = Math.floor(a.length / 2);
+  return a.length % 2 ? a[mid] : Math.round((a[mid - 1] + a[mid]) / 2);
+};
+async function perfHistory(db) {
+  const today = kstToday();
+  const since = new Date(kstNow().getTime() - 29 * 864e5).toISOString().slice(0, 10);
+  const [rows, totalRow] = await Promise.all([
+    db.prepare(
+      `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
+       WHERE user_id = ? AND day >= ? ORDER BY day, id`
+    ).bind(uidOf(db), since).all().then((r) => r.results),
+    db.prepare(
+      "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
+    ).bind(uidOf(db)).first()
+  ]);
+  const byDay = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (!byDay.has(r.day)) byDay.set(r.day, []);
+    byDay.get(r.day).push(r);
+  }
+  const daily = [...byDay.entries()].map(([day, rs]) => ({
+    day,
+    count: rs.length,
+    ttfb_ms: perfMedian(rs.map((r) => r.ttfb_ms)),
+    api_ms: perfMedian(rs.map((r) => r.api_ms)),
+    db_ms: perfMedian(rs.map((r) => r.db_ms)),
+    stats_ms: perfMedian(rs.map((r) => r.stats_ms)),
+    font_bytes: perfMedian(rs.map((r) => r.font_bytes))
+  }));
+  const windowMedian = (fromAgo, toAgo, key) => {
+    const vals = rows.filter((r) => {
+      const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 864e5);
+      return ago >= fromAgo && ago <= toAgo;
+    }).map((r) => r[key]);
+    return { median: perfMedian(vals), count: vals.filter((v) => Number.isFinite(v)).length };
+  };
+  return {
+    daily_limit: PERF_DAILY_LIMIT,
+    retention_days: PERF_RETENTION_DAYS,
+    today,
+    today_count: byDay.get(today)?.length ?? 0,
+    total: totalRow?.c ?? 0,
+    since: totalRow?.since ?? null,
+    daily,
+    recent7_api: windowMedian(0, 6, "api_ms"),
+    prev7_api: windowMedian(7, 13, "api_ms")
+  };
+}
+var KNOWN_API_ROOTS = /* @__PURE__ */ new Set([
+  "summary",
+  "fx",
+  "indices",
+  "weather",
+  "news",
+  "holdings",
+  "transactions",
+  "reports",
+  "events",
+  "expenses",
+  "notes",
+  "search",
+  "assets",
+  "workouts",
+  "registry",
+  "settings",
+  "files",
+  "ping",
+  "admin",
+  "client-error",
+  "shortcut"
+]);
+var KNOWN_PAGES = /* @__PURE__ */ new Set([
+  "stocks",
+  "assets",
+  "schedule",
+  "expenses",
+  "transactions",
+  "reports",
+  "qt",
+  "sermon",
+  "resume",
+  "worklog",
+  "projects",
+  "briefing",
+  "mail",
+  "workout",
+  "admin"
+]);
+var KNOWN_METHODS = /* @__PURE__ */ new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+function pathGroup(pathname) {
+  const seg = pathname.split("/").filter(Boolean);
+  if (!seg.length) return "/";
+  if (seg[0] === "api") return KNOWN_API_ROOTS.has(seg[1]) ? "/api/" + seg[1] : "/api/other";
+  if (seg[0] === "auth") return "/auth";
+  if (seg[0] === "login") return "/login";
+  if (KNOWN_PAGES.has(seg[0])) return "/" + seg[0];
+  return "other";
+}
+var STATIC_ASSET_RE = /\.(?:js|css|png|ico|svg|jpe?g|webp|gif|woff2?|webmanifest|map)$/i;
+var TELEMETRY_NOISE_PATHS = /* @__PURE__ */ new Set(["/api/ping", "/api/client-error", "/api/admin/perf-samples"]);
+function skipTelemetry(pathname, status) {
+  if (STATIC_ASSET_RE.test(pathname)) return true;
+  if (pathname.startsWith("/fonts/") || pathname.startsWith("/vendor/") || pathname.startsWith("/js/")) return true;
+  if (status < 400 && TELEMETRY_NOISE_PATHS.has(pathname)) return true;
+  if (status === 404) {
+    const g = pathGroup(pathname);
+    if (g === "other" || g === "/api/other") return true;
+  }
+  return false;
+}
+var REQ_STATS_RETENTION_DAYS = 365;
+var lastReqStatsPruneAt = 0;
+async function recordTelemetry(env, request, status, usage) {
+  try {
+    const pathname = new URL(request.url).pathname;
+    if (skipTelemetry(pathname, status)) return;
+    const k = kstNow();
+    const day = k.toISOString().slice(0, 10);
+    const hour = k.getUTCHours();
+    const group = pathGroup(pathname);
+    const method = KNOWN_METHODS.has(request.method) ? request.method : "OTHER";
+    const statusClass = Math.floor(status / 100) + "xx";
+    if (typeof env.ANALYTICS?.writeDataPoint === "function") {
+      env.ANALYTICS.writeDataPoint({
+        blobs: [group, method, statusClass, day],
+        doubles: [1, usage?.rows_read || 0, usage?.rows_written || 0, usage?.queries || 0, hour],
+        indexes: [day]
+      });
+      return;
+    }
+    const writeBatch = async () => {
+      const stmts = [
+        env.DB.prepare(
+          `INSERT INTO req_stats (day, hour, path_group, method, status_class, count)
+           VALUES (?, ?, ?, ?, ?, 1)
+           ON CONFLICT(day, hour, path_group, method, status_class)
+           DO UPDATE SET count = count + 1`
+        ).bind(day, hour, group, method, statusClass)
+      ];
+      if (usage?.queries) {
+        stmts.push(env.DB.prepare(
+          `INSERT INTO d1_usage (day, rows_read, rows_written, queries)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(day) DO UPDATE SET
+             rows_read = rows_read + excluded.rows_read,
+             rows_written = rows_written + excluded.rows_written,
+             queries = queries + excluded.queries`
+        ).bind(
+          (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+          usage.rows_read + 2,
+          usage.rows_written + 2,
+          usage.queries + 2
+        ));
+      }
+      const nowMs = Date.now();
+      if (nowMs - lastReqStatsPruneAt >= 6 * 36e5) {
+        lastReqStatsPruneAt = nowMs;
+        const cutoffDay = new Date(k.getTime() - REQ_STATS_RETENTION_DAYS * 864e5).toISOString().slice(0, 10);
+        stmts.push(env.DB.prepare("DELETE FROM req_stats WHERE day < ?").bind(cutoffDay));
+      }
+      if (typeof env.DB.batch === "function") await env.DB.batch(stmts);
+      else for (const st of stmts) await st.run();
+    };
+    try {
+      await writeBatch();
+    } catch (e) {
+      if (!/no such table/i.test(String(e?.message || e))) throw e;
+      await Promise.all([ensureReqStats(env), ensureD1Usage(env)]);
+      await writeBatch();
+    }
+  } catch {
+  }
+}
+var ADMIN_TABLES2 = [
+  "users",
+  "settings",
+  "holdings",
+  "transactions",
+  "reports",
+  "events",
+  "expenses",
+  "notes",
+  "files",
+  "file_refs",
+  "passkeys",
+  "auth_attempts",
+  "req_stats",
+  "d1_usage",
+  "history",
+  "registry",
+  "assets",
+  "asset_snapshots",
+  "workout_logs",
+  "exercise_muscle_targets",
+  "exercise_target_aliases",
+  "shortcut_tokens",
+  "shortcut_benefit_lines",
+  "api_errors",
+  "news_items",
+  "idempotency_keys",
+  "perf_samples"
+];
+var ADMIN_MENU_DEFS = [
+  ["\uC8FC\uC2DD \uBCF4\uC720", "SELECT COUNT(*) AS c, MAX(updated_at) AS fresh FROM holdings WHERE user_id = ? AND qty > 0"],
+  ["\uAC70\uB798\uB0B4\uC5ED", "SELECT COUNT(*) AS c, MAX(date) AS fresh FROM transactions WHERE user_id = ?"],
+  ["\uB9AC\uD3EC\uD2B8", "SELECT COUNT(*) AS c, MAX(date) AS fresh FROM reports WHERE user_id = ?"],
+  ["\uC77C\uC815", "SELECT COUNT(*) AS c, MAX(date) AS fresh FROM events WHERE user_id = ?"],
+  ["\uC9C0\uCD9C", "SELECT COUNT(*) AS c, MAX(paid_at) AS fresh, MAX(updated_at) AS updated FROM expenses WHERE user_id = ?"],
+  ["\uC6B4\uB3D9", "SELECT COUNT(*) AS c, MAX(date) AS fresh, MAX(updated_at) AS updated FROM workout_logs WHERE user_id = ?"],
+  ["\uD30C\uC77C", "SELECT COUNT(*) AS c, MAX(created_at) AS fresh, COALESCE(SUM(COALESCE(size, length(data) * 3 / 4)), 0) AS bytes FROM files WHERE user_id = ?"],
+  ["\uC790\uC0B0", "SELECT COUNT(*) AS c, MAX(updated_at) AS fresh FROM assets WHERE user_id = ?"]
+];
+var TABLE_COUNTS_SQL = "SELECT " + ADMIN_TABLES2.map((t) => `(SELECT COUNT(*) FROM ${t}) AS "${t}"`).join(", ");
+async function fetchTableCounts(db) {
+  try {
+    return await db.prepare(TABLE_COUNTS_SQL).first();
+  } catch {
+    const entries = await Promise.all(ADMIN_TABLES2.map(async (t) => {
+      try {
+        const r = await db.prepare(`SELECT COUNT(*) AS c FROM ${t}`).first();
+        return [t, r?.c ?? null];
+      } catch {
+        return [t, null];
+      }
+    }));
+    return Object.fromEntries(entries);
+  }
+}
+var SKILL_SCHEDULES = [
+  { id: "dq", name: "dq \uB9E4\uC77C\uBB35\uC0C1", label: "\uB9E4\uC77C 05:00", days: [0, 1, 2, 3, 4, 5, 6], hour: 5, min: 0, evidence: "qt_date", tier: "core", graceMin: 120 },
+  { id: "gm", name: "gm \uC544\uCE68\uBE0C\uB9AC\uD551", label: "\uB9E4\uC77C 08:30", days: [0, 1, 2, 3, 4, 5, 6], hour: 8, min: 30, evidence: "briefing_date", tier: "core", graceMin: 120 },
+  { id: "ts", name: "ts \uC8FC\uC2DD\uB9AC\uD3EC\uD2B8", label: "\uD3C9\uC77C 16:00", days: [1, 2, 3, 4, 5], hour: 16, min: 0, evidence: "report_date", tier: "core", graceMin: 120 },
+  { id: "mo", name: "mo \uBA54\uC77C\uC815\uB9AC", label: "\uD654\xB7\uBAA9\xB7\uD1A0\xB7\uC77C 19:00", days: [0, 2, 4, 6], hour: 19, min: 0, evidence: "mail_date", tier: "aux", graceMin: 240 },
+  { id: "wb", name: "wb \uC8FC\uAC04\uC608\uC0B0", label: "\uC6D4 08:16", days: [1], hour: 8, min: 16, evidence: null, tier: "aux", graceMin: 240 },
+  { id: "cs", name: "cs \uC77C\uC815\uB3D9\uAE30\uD654", label: "\uC989\uC2DC \uD6C5 (\uBCC0\uACBD \uC2DC \uC2E4\uD589)", days: null, hour: null, min: null, evidence: "cs_date", tier: "aux", eventDriven: true },
+  { id: "md", name: "md \uAD00\uB9AC\uBB38\uC11C", label: "\uC6D4 08:24", days: [1], hour: 8, min: 24, evidence: "admindoc_date", tier: "aux", graceMin: 240 }
+];
+function lastExpectedRun(skill, k) {
+  if (!Array.isArray(skill.days) || !skill.days.length) return null;
+  for (let back = 0; back < 14; back++) {
+    const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() - back, skill.hour, skill.min));
+    if (!skill.days.includes(d.getUTCDay())) continue;
+    if (d.getTime() <= k.getTime()) return d;
+  }
+  return null;
+}
+function nextExpectedRun(skill, k) {
+  if (!Array.isArray(skill.days) || !skill.days.length) return null;
+  for (let fwd = 0; fwd < 14; fwd++) {
+    const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() + fwd, skill.hour, skill.min));
+    if (!skill.days.includes(d.getUTCDay())) continue;
+    if (d.getTime() > k.getTime()) return d;
+  }
+  return null;
+}
+var fmtRunAt = (d, skill) => d ? `${d.toISOString().slice(0, 10)} ${String(skill.hour).padStart(2, "0")}:${String(skill.min).padStart(2, "0")}` : null;
+function skillStatuses(evidence, k) {
+  return SKILL_SCHEDULES.map((skill) => {
+    const ev = skill.evidence ? evidence?.[skill.evidence] || null : null;
+    const evDate = ev ? String(ev).slice(0, 10) : null;
+    if (skill.eventDriven) {
+      return {
+        id: skill.id,
+        name: skill.name,
+        schedule: skill.label,
+        tier: skill.tier,
+        event_driven: true,
+        expected_at: null,
+        next_expected_at: null,
+        last_expected_at: null,
+        evidence_at: evDate,
+        delay_hours: null,
+        status: evDate ? "ok" : "unknown"
+      };
+    }
+    const lastExpected = lastExpectedRun(skill, k);
+    const nextExpected = nextExpectedRun(skill, k);
+    const lastExpectedDate = lastExpected ? lastExpected.toISOString().slice(0, 10) : null;
+    const elapsedMin = lastExpected ? Math.max(0, (k.getTime() - lastExpected.getTime()) / 6e4) : 0;
+    let status = "unknown";
+    let delayHours = null;
+    if (skill.evidence) {
+      if (evDate && lastExpectedDate && evDate >= lastExpectedDate) status = "ok";
+      else if (lastExpected && elapsedMin < (skill.graceMin ?? 120)) status = "due";
+      else {
+        status = "late";
+        delayHours = lastExpected ? Math.round(elapsedMin / 60 * 10) / 10 : null;
+      }
+    }
+    const nextAt = fmtRunAt(nextExpected, skill);
+    return {
+      id: skill.id,
+      name: skill.name,
+      schedule: skill.label,
+      tier: skill.tier,
+      expected_at: nextAt,
+      next_expected_at: nextAt,
+      last_expected_at: fmtRunAt(lastExpected, skill),
+      evidence_at: evDate,
+      delay_hours: delayHours,
+      status
+    };
+  });
+}
+var CONDITION_LEVELS = ["\uC815\uC0C1", "\uAD00\uCC30", "\uC8FC\uC758", "\uC774\uC0C1"];
+function evaluateAdminCondition(stats, { dbMedian7d = null, statsMedian7d = null, apiMedian7d = null } = {}) {
+  const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
+  const lim = q.limits || {};
+  const err24B = hx.errors_24h_breakdown || {};
+  const errLive = hx.errors_live_breakdown || err24B;
+  const skills = stats.skills || [];
+  const pctOf = (used, limit) => used != null && limit > 0 ? used / limit * 100 : null;
+  const maxPctLabel = (p) => p == null ? "-" : `${p.toFixed(1)}%`;
+  const areas = [];
+  const allReasons = [];
+  const record = (name, level, detail, reasons2 = []) => {
+    areas.push({ name, status: CONDITION_LEVELS[level], level, detail });
+    for (const r of reasons2) {
+      if (typeof r === "string") allReasons.push({ level, text: r });
+      else allReasons.push(r);
+    }
+  };
+  if (!h.db_ok) {
+    record("\uAC00\uC6A9\uC131", 3, "D1 \uC5F0\uACB0 \uC2E4\uD328", [{ level: 3, text: "D1 \uC5F0\uACB0 \uC2E4\uD328" }]);
+  } else {
+    record("\uAC00\uC6A9\uC131", 0, `D1 \uC5F0\uACB0 \uC815\uC0C1 (${h.db_ms ?? "-"}ms)`);
+  }
+  const internal5xx = errLive.internal_5xx ?? 0;
+  const externalErr = errLive.external ?? 0;
+  const clientIgnored = errLive.client_ignored ?? 0;
+  const resetActive = errLive.reset_active === true;
+  const windowLabel = errLive.window_label || (resetActive ? "\uCD08\uAE30\uD654 \uC774\uD6C4" : "\uCD5C\uADFC 1h");
+  const reqWinTotal = errLive.req_1h_total ?? 0;
+  const reqWinInternal5xx = errLive.req_1h_internal_5xx ?? errLive.req_1h_5xx ?? 0;
+  const errRatePct = !resetActive && internal5xx > 0 && reqWinTotal >= 20 ? reqWinInternal5xx / reqWinTotal * 100 : null;
+  let errLvl = 0;
+  const errReasons = [];
+  if (errRatePct != null) {
+    if (errRatePct >= 5) {
+      errLvl = Math.max(errLvl, 3);
+      errReasons.push({ level: 3, text: `${windowLabel} 5xx \uBE44\uC728 ${errRatePct.toFixed(1)}%` });
+    } else if (errRatePct >= 2) {
+      errLvl = Math.max(errLvl, 2);
+      errReasons.push({ level: 2, text: `${windowLabel} 5xx \uBE44\uC728 ${errRatePct.toFixed(1)}%` });
+    } else if (errRatePct >= 1) {
+      errLvl = Math.max(errLvl, 1);
+      errReasons.push({ level: 1, text: `${windowLabel} 5xx \uBE44\uC728 ${errRatePct.toFixed(1)}%` });
+    }
+  }
+  if (internal5xx >= 5) {
+    errLvl = Math.max(errLvl, 3);
+    errReasons.push({ level: 3, text: `${windowLabel} \uB0B4\uBD80 5xx ${internal5xx}\uAC74` });
+  } else if (internal5xx >= 3) {
+    errLvl = Math.max(errLvl, 2);
+    errReasons.push({ level: 2, text: `${windowLabel} \uB0B4\uBD80 5xx ${internal5xx}\uAC74` });
+  } else if (internal5xx >= 1) {
+    errLvl = Math.max(errLvl, 1);
+    errReasons.push({ level: 1, text: `${windowLabel} \uB0B4\uBD80 5xx ${internal5xx}\uAC74` });
+  }
+  if (externalErr >= 1) {
+    errLvl = Math.max(errLvl, 1);
+    errReasons.push({ level: 1, text: `${windowLabel} \uC678\uBD80(RSS \uB4F1) ${externalErr}\uAC74` });
+  }
+  const errRateText = errRatePct != null ? ` (${errRatePct.toFixed(1)}%)` : "";
+  const hist5xx24 = err24B.internal_5xx ?? 0;
+  const histNote = hist5xx24 > internal5xx ? ` \xB7 24h 5xx \uC774\uB825 ${hist5xx24}\uAC74` : "";
+  record(
+    "\uC624\uB958\uC728",
+    errLvl,
+    `${windowLabel} \uB0B4\uBD80 5xx ${internal5xx}\uAC74${errRateText} \xB7 \uC678\uBD80 ${externalErr}\uAC74 \xB7 \uD074\uB77C/4xx ${clientIgnored}\uAC74(\uC81C\uC678)${histNote}`,
+    errReasons
+  );
+  const dbMs = h.db_ms;
+  const statsMs = stats.perf?.current?.stats_ms;
+  const dbEval = dbMedian7d ?? dbMs;
+  const statsEval = statsMedian7d ?? statsMs;
+  const dbEvalTag = dbMedian7d != null ? "DB 7\uC77C \uC911\uC559" : "DB \uC751\uB2F5";
+  const statsEvalTag = statsMedian7d != null ? "\uD1B5\uACC4 7\uC77C \uC911\uC559" : "\uD1B5\uACC4 \uC9D1\uACC4";
+  let latLvl = 0;
+  const latReasons = [];
+  if (dbEval != null) {
+    if (dbEval >= 2500) {
+      latLvl = Math.max(latLvl, 3);
+      latReasons.push({ level: 3, text: `${dbEvalTag} ${Math.round(dbEval)}ms` });
+    } else if (dbEval >= 1e3) {
+      latLvl = Math.max(latLvl, 2);
+      latReasons.push({ level: 2, text: `${dbEvalTag} ${Math.round(dbEval)}ms` });
+    } else if (dbEval >= 300) {
+      latLvl = Math.max(latLvl, 1);
+      latReasons.push({ level: 1, text: `${dbEvalTag} ${Math.round(dbEval)}ms` });
+    }
+  }
+  if (statsEval != null) {
+    if (statsEval >= 5e3) {
+      latLvl = Math.max(latLvl, 3);
+      latReasons.push({ level: 3, text: `${statsEvalTag} ${Math.round(statsEval)}ms` });
+    } else if (statsEval >= 2500) {
+      latLvl = Math.max(latLvl, 2);
+      latReasons.push({ level: 2, text: `${statsEvalTag} ${Math.round(statsEval)}ms` });
+    } else if (statsEval >= 1e3) {
+      latLvl = Math.max(latLvl, 1);
+      latReasons.push({ level: 1, text: `${statsEvalTag} ${Math.round(statsEval)}ms` });
+    }
+  }
+  if (apiMedian7d != null) {
+    if (apiMedian7d >= 3e3) {
+      latLvl = Math.max(latLvl, 3);
+      latReasons.push({ level: 3, text: `API 7\uC77C \uC911\uC559 ${Math.round(apiMedian7d)}ms` });
+    } else if (apiMedian7d >= 1500) {
+      latLvl = Math.max(latLvl, 2);
+      latReasons.push({ level: 2, text: `API 7\uC77C \uC911\uC559 ${Math.round(apiMedian7d)}ms` });
+    } else if (apiMedian7d >= 600) {
+      latLvl = Math.max(latLvl, 1);
+      latReasons.push({ level: 1, text: `API 7\uC77C \uC911\uC559 ${Math.round(apiMedian7d)}ms` });
+    }
+  }
+  record(
+    "\uC9C0\uC5F0\uC2DC\uAC04",
+    latLvl,
+    `DB ${dbMs ?? "-"}ms${dbMedian7d != null ? `(7d\uC911\uC559 ${Math.round(dbMedian7d)}ms)` : ""} \xB7 \uD1B5\uACC4 ${statsMs ?? "-"}ms${statsMedian7d != null ? `(7d\uC911\uC559 ${Math.round(statsMedian7d)}ms)` : ""}${apiMedian7d != null ? ` \xB7 API 7\uC77C \uC911\uC559 ${Math.round(apiMedian7d)}ms` : ""}`,
+    latReasons
+  );
+  const d1Bytes = q.d1_storage_bytes ?? q.d1_storage_est_bytes ?? null;
+  const d1Pct = pctOf(d1Bytes, lim.d1_storage_per_db_bytes);
+  const wPct = pctOf(q.workers_requests_today_utc, lim.workers_requests_day);
+  const rPct = pctOf(q.d1_rows_read_today_utc, lim.d1_rows_read_day);
+  const wrPct = pctOf(q.d1_rows_written_today_utc, lim.d1_rows_written_day);
+  const bPct = pctOf(q.pages_builds_used, lim.pages_builds_month);
+  let satLvl = 0;
+  const satReasons = [];
+  const checkSat = (label, pct, obs, warn, crit) => {
+    if (pct == null) return;
+    if (pct >= crit) {
+      satLvl = Math.max(satLvl, 3);
+      satReasons.push({ level: 3, text: `${label} ${pct.toFixed(1)}%` });
+    } else if (pct >= warn) {
+      satLvl = Math.max(satLvl, 2);
+      satReasons.push({ level: 2, text: `${label} ${pct.toFixed(1)}%` });
+    } else if (pct >= obs) {
+      satLvl = Math.max(satLvl, 1);
+      satReasons.push({ level: 1, text: `${label} ${pct.toFixed(1)}%` });
+    }
+  };
+  checkSat("D1 \uC6A9\uB7C9", d1Pct, 50, 75, 90);
+  checkSat("Workers \uC694\uCCAD", wPct, 60, 80, 95);
+  checkSat("D1 \uC77D\uAE30", rPct, 60, 80, 95);
+  checkSat("D1 \uC4F0\uAE30", wrPct, 60, 80, 95);
+  checkSat("Pages \uBE4C\uB4DC", bPct, 70, 85, 95);
+  record(
+    "\uD3EC\uD654\uB3C4",
+    satLvl,
+    `D1 ${maxPctLabel(d1Pct)} \xB7 Workers ${maxPctLabel(wPct)} \xB7 \uBE4C\uB4DC ${maxPctLabel(bPct)}`,
+    satReasons
+  );
+  const lateSkills = skills.filter((x) => x.status === "late");
+  const coreSkills = skills.filter((x) => x.tier === "core");
+  const coreOk = coreSkills.filter((x) => x.status === "ok" || x.status === "due").length;
+  const newsCount = hx.news?.count ?? 0;
+  const newsRecent = hx.news?.recent_26h ?? 0;
+  let freshLvl = 0;
+  const freshReasons = [];
+  if (lateSkills.length) {
+    freshLvl = Math.max(freshLvl, 1);
+    const label = lateSkills.map((x) => x.id + (x.delay_hours != null ? ` ${x.delay_hours}h` : "")).join(", ");
+    freshReasons.push({ level: 1, text: `\uC2A4\uD0AC \uC9C0\uC5F0(${label})` });
+  }
+  if (newsCount > 0) {
+    if (newsRecent === 0) {
+      freshLvl = Math.max(freshLvl, 2);
+      freshReasons.push({ level: 2, text: "\uB274\uC2A4 26\uC2DC\uAC04 \uC218\uC9D1 \uC911\uB2E8" });
+    } else if (newsRecent <= 2) {
+      freshLvl = Math.max(freshLvl, 1);
+      freshReasons.push({ level: 1, text: `\uB274\uC2A4 26\uC2DC\uAC04 \uC218\uC9D1 \uBD80\uC871(${newsRecent}\uAC74)` });
+    }
+  }
+  const newsText = newsCount > 0 ? ` \xB7 \uB274\uC2A4 26h ${newsRecent}\uAC74` : " \xB7 \uB274\uC2A4 \uD45C\uBCF8 \uC5C6\uC74C";
+  record(
+    "\uBC30\uCE58 \uC2E0\uC120\uB3C4",
+    freshLvl,
+    `\uD575\uC2EC ${coreOk}/${coreSkills.length} \xB7 \uC9C0\uC5F0 ${lateSkills.length}\uAC1C${newsText}`,
+    freshReasons
+  );
+  const maxLevel = areas.reduce((m, a) => Math.max(m, a.level), 0);
+  const condition = CONDITION_LEVELS[maxLevel];
+  const reasons = maxLevel > 0 ? allReasons.filter((r) => r.level === maxLevel).map((r) => r.text) : [];
+  return {
+    condition,
+    reasons,
+    areas: areas.map(({ name, status, detail }) => ({ name, status, detail }))
+  };
+}
+async function adminStats(env, request, userDb = null) {
+  const db = userDb || env.DB;
+  const t0 = Date.now();
+  let dbOk = true;
+  let dbSizeBytes = null;
+  try {
+    const ping = await db.prepare("SELECT 1 AS ok").all();
+    const n = ping?.meta?.size_after;
+    if (Number.isFinite(n) && n > 0) dbSizeBytes = n;
+  } catch {
+    dbOk = false;
+  }
+  const dbMs = Date.now() - t0;
+  const one = async (sql, ...binds) => {
+    try {
+      return await db.prepare(sql).bind(...binds).first();
+    } catch {
+      return null;
+    }
+  };
+  const all = async (sql, ...binds) => {
+    try {
+      return (await db.prepare(sql).bind(...binds).all()).results;
+    } catch {
+      return [];
+    }
+  };
+  const k = kstNow();
+  const today = k.toISOString().slice(0, 10);
+  const dayAgo = (n) => new Date(k.getTime() - n * 86400 * 1e3).toISOString().slice(0, 10);
+  const d7Start = dayAgo(6);
+  const d14Start = dayAgo(13);
+  const d30Start = dayAgo(29);
+  const kstHour = k.getUTCHours();
+  const utcWindowStartDay = kstHour >= 9 ? today : dayAgo(1);
+  const utcToday = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const tStats = Date.now();
+  const [
+    reqRows30d,
+    byGroup,
+    errDetail,
+    apiErrorRows,
+    reqMeta,
+    noteKinds,
+    misc,
+    tableCountsRow,
+    d1Today,
+    d1Since,
+    storage,
+    sess,
+    newsHealth,
+    shortcutHealth,
+    skillExtra,
+    pagesUsageRow,
+    perfHist,
+    ...menuRows
+  ] = await Promise.all([
+    all(`SELECT day, hour, status_class, SUM(count) AS c
+         FROM req_stats WHERE day >= ?
+         GROUP BY day, hour, status_class`, d30Start),
+    all(`SELECT path_group, SUM(count) AS c FROM req_stats WHERE day >= ?
+         GROUP BY path_group ORDER BY c DESC LIMIT 15`, d7Start),
+    all(`SELECT day, hour, path_group, method, status_class, SUM(count) AS c
+         FROM req_stats
+         WHERE day >= ? AND status_class IN ('4xx', '5xx')
+         GROUP BY day, hour, path_group, method, status_class
+         ORDER BY day DESC, hour DESC, c DESC LIMIT 50`, d14Start),
+    all(`SELECT root, method, status, message, created_at FROM api_errors
+         WHERE created_at >= datetime('now', '-30 days')
+         ORDER BY created_at DESC LIMIT 1000`),
+    one("SELECT MIN(day) AS since, COALESCE(SUM(count), 0) AS total FROM req_stats"),
+    all(`SELECT kind, COUNT(*) AS c, MAX(updated_at) AS fresh, MAX(date) AS max_date,
+                COALESCE(SUM(length(COALESCE(body, ''))), 0) AS chars
+         FROM notes WHERE user_id = ? GROUP BY kind`, uidOf(db)),
+    one(
+      `SELECT (SELECT COUNT(*) FROM users) AS users,
+                (SELECT COUNT(*) FROM passkeys WHERE user_id = ?) AS passkeys,
+                (SELECT MAX(created_at) FROM passkeys WHERE user_id = ?) AS passkey_fresh`,
+      uidOf(db),
+      uidOf(db)
+    ),
+    fetchTableCounts(db),
+    one("SELECT rows_read, rows_written, queries FROM d1_usage WHERE day = ?", utcToday),
+    one("SELECT MIN(day) AS since FROM d1_usage"),
+    dbSizeBytes != null ? Promise.resolve(null) : one(`SELECT
+           (SELECT COALESCE(SUM(length(CAST(COALESCE(body, '') AS BLOB))
+                              + length(CAST(COALESCE(title, '') AS BLOB))
+                              + length(CAST(COALESCE(meta, '') AS BLOB))), 0) FROM notes)
+         + (SELECT COALESCE(SUM(length(COALESCE(data, ''))), 0) FROM files)
+         + (SELECT COALESCE(SUM(length(CAST(COALESCE(body, '') AS BLOB))), 0) FROM reports)
+         + (SELECT COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) FROM history)
+           AS bytes`),
+    sessionPayload(request, env),
+    one(`SELECT COUNT(*) AS c, MAX(collected_at) AS fresh,
+           COALESCE(SUM(CASE WHEN collected_at >= datetime('now', '-26 hours') THEN 1 ELSE 0 END), 0) AS recent
+         FROM news_items`),
+    one(
+      `SELECT (SELECT COUNT(*) FROM shortcut_tokens WHERE user_id = ?) AS tokens,
+           (SELECT MAX(last_used_at) FROM shortcut_tokens WHERE user_id = ?) AS token_fresh,
+           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '\uB2E8\uCD95\uC5B4') AS history_fresh`,
+      uidOf(db),
+      uidOf(db),
+      uidOf(db)
+    ),
+    one(
+      `SELECT
+           (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
+           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '\uC2A4\uD0AC' AND entity = 'events') AS cs_date`,
+      uidOf(db),
+      uidOf(db)
+    ),
+    all("SELECT key, value FROM settings WHERE user_id = ? AND key IN ('pages_usage', 'condition_reset_at')", uidOf(db)),
+    perfHistory(db).catch(() => null),
+    ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, uidOf(db)))
+  ]);
+  const totals = { today: 0, d7: 0, d30: 0, total: reqMeta?.total ?? 0 };
+  const statusMap = /* @__PURE__ */ new Map();
+  const hourlyMap = /* @__PURE__ */ new Map();
+  const dailyMap = /* @__PURE__ */ new Map();
+  const daily30Map = /* @__PURE__ */ new Map();
+  const errDailyMap = /* @__PURE__ */ new Map();
+  const yesterday = dayAgo(1);
+  const prevHourDate = new Date(k.getTime() - 3600 * 1e3);
+  const prevHourDay = prevHourDate.toISOString().slice(0, 10);
+  const prevHour = prevHourDate.getUTCHours();
+  let workersTodayCount = 0;
+  let req24Total = 0;
+  let req24_5xx = 0;
+  let req1hTotal = 0;
+  let req1h_5xx = 0;
+  for (const row of reqRows30d) {
+    const c = Number(row.c) || 0;
+    totals.d30 += c;
+    daily30Map.set(row.day, (daily30Map.get(row.day) || 0) + c);
+    if (row.day > yesterday || row.day === yesterday && Number(row.hour) >= kstHour) {
+      req24Total += c;
+      if (row.status_class === "5xx") req24_5xx += c;
+    }
+    if (row.day === today && Number(row.hour) === kstHour || row.day === prevHourDay && Number(row.hour) === prevHour) {
+      req1hTotal += c;
+      if (row.status_class === "5xx") req1h_5xx += c;
+    }
+    if (row.day >= d14Start) {
+      dailyMap.set(row.day, (dailyMap.get(row.day) || 0) + c);
+      if (row.status_class === "4xx" || row.status_class === "5xx") {
+        errDailyMap.set(row.day, (errDailyMap.get(row.day) || 0) + c);
+      }
+    }
+    if (row.day >= d7Start) {
+      totals.d7 += c;
+      statusMap.set(row.status_class, (statusMap.get(row.status_class) || 0) + c);
+    }
+    if (row.day === today) {
+      totals.today += c;
+      hourlyMap.set(row.hour, (hourlyMap.get(row.hour) || 0) + c);
+    }
+    if (row.day === utcWindowStartDay && row.hour >= 9 || row.day > utcWindowStartDay) {
+      workersTodayCount += c;
+    }
+  }
+  const byStatus = [...statusMap.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([status_class, c]) => ({ status_class, c }));
+  const hourly = [...hourlyMap.entries()].sort((a, b) => Number(a[0]) - Number(b[0])).map(([hour, c]) => ({ hour, c }));
+  const daily = [...dailyMap.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([day, c]) => ({ day, c }));
+  const daily30 = [...daily30Map.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([day, c]) => ({ day, c }));
+  const errDaily = [...errDailyMap.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([day, c]) => ({ day, c }));
+  const counting = { since: reqMeta?.since ?? null };
+  const workersToday = { c: workersTodayCount };
+  const noteDateByKind = new Map(noteKinds.map((n) => [n.kind, n.max_date || null]));
+  const skillEvidence = {
+    qt_date: noteDateByKind.get("qt") || null,
+    briefing_date: noteDateByKind.get("briefing") || null,
+    mail_date: noteDateByKind.get("mail") || null,
+    admindoc_date: noteDateByKind.get("admindoc") || null,
+    report_date: skillExtra?.report_date || null,
+    cs_date: skillExtra?.cs_date || null
+  };
+  const menus = ADMIN_MENU_DEFS.map(([label], i) => {
+    const r = menuRows[i];
+    return {
+      label,
+      count: r?.c ?? null,
+      fresh: r?.fresh ?? null,
+      updated: r?.updated ?? null,
+      bytes: r?.bytes ?? null
+    };
+  });
+  const tables = ADMIN_TABLES2.map((name) => ({
+    name,
+    rows: tableCountsRow?.[name] ?? null
+  }));
+  const nextReset = /* @__PURE__ */ new Date();
+  nextReset.setUTCHours(24, 0, 0, 0);
+  const adminSettingMap = new Map((Array.isArray(pagesUsageRow) ? pagesUsageRow : []).map((r) => [r.key, r.value]));
+  let pagesUsage = null;
+  try {
+    const rawPages = adminSettingMap.get("pages_usage");
+    pagesUsage = rawPages ? JSON.parse(rawPages) : null;
+  } catch {
+    pagesUsage = null;
+  }
+  let conditionResetAt = null;
+  try {
+    const rawReset = adminSettingMap.get("condition_reset_at");
+    const parsedReset = rawReset ? JSON.parse(rawReset) : null;
+    if (typeof parsedReset === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(parsedReset)) {
+      conditionResetAt = parsedReset;
+    }
+  } catch {
+    conditionResetAt = null;
+  }
+  const utcMonth = (/* @__PURE__ */ new Date()).toISOString().slice(0, 7);
+  const quota = {
+    limits: CF_LIMITS,
+    pages_builds_used: pagesUsage?.month === utcMonth && Number.isFinite(pagesUsage.builds) ? pagesUsage.builds : null,
+    pages_files_used: Number.isFinite(pagesUsage?.files) ? pagesUsage.files : null,
+    pages_usage_synced_at: pagesUsage?.synced_at ?? null,
+    reset_at: nextReset.toISOString(),
+    // 다음 UTC 자정 = KST 오전 9시
+    workers_requests_today_utc: workersToday?.c ?? 0,
+    d1_rows_read_today_utc: d1Today?.rows_read ?? 0,
+    d1_rows_written_today_utc: d1Today?.rows_written ?? 0,
+    d1_queries_today_utc: d1Today?.queries ?? 0,
+    d1_counting_since: d1Since?.since ?? null,
+    d1_storage_est_bytes: storage?.bytes ?? null,
+    d1_storage_bytes: dbSizeBytes,
+    d1_storage_warn_pct: STORAGE_WARN_PCT,
+    d1_storage_warn: (dbSizeBytes ?? storage?.bytes ?? 0) / CF_LIMITS.d1_storage_per_db_bytes * 100 >= STORAGE_WARN_PCT
+  };
+  const EXTERNAL_PROXY_ROOTS = /* @__PURE__ */ new Set(["news", "weather", "fx", "indices"]);
+  const classifyErrors = (rows) => {
+    let internal5xx = 0, external = 0, clientIgnored = 0;
+    for (const x of rows) {
+      const st = Number(x.status);
+      const msg = String(x.message || "");
+      if (x.root === "client-error" || st >= 400 && st < 500) {
+        clientIgnored++;
+      } else if (EXTERNAL_PROXY_ROOTS.has(x.root) || /rss\s*(?:429|502|503|504)|timeout|upstream|fetch failed/i.test(msg)) {
+        external++;
+      } else if (!Number.isFinite(st) || st >= 500 || st === 0) {
+        internal5xx++;
+      } else {
+        clientIgnored++;
+      }
+    }
+    return { internal_5xx: internal5xx, external, client_ignored: clientIgnored };
+  };
+  const cutoff24 = new Date(Date.now() - 864e5).toISOString().slice(0, 19).replace("T", " ");
+  const cutoff1h = new Date(Date.now() - 36e5).toISOString().slice(0, 19).replace("T", " ");
+  const errors24Rows = apiErrorRows.filter((x) => x.created_at >= cutoff24);
+  const resetActive = !!(conditionResetAt && conditionResetAt >= cutoff1h);
+  const errorsLiveRows = resetActive ? apiErrorRows.filter((x) => x.created_at > conditionResetAt) : apiErrorRows.filter((x) => x.created_at >= cutoff1h);
+  const b24 = classifyErrors(errors24Rows);
+  const bLive = classifyErrors(errorsLiveRows);
+  const ext1h5xx = errDetail.reduce((sum, x) => {
+    const isWin = x.day === today && Number(x.hour) === kstHour || x.day === prevHourDay && Number(x.hour) === prevHour;
+    const root = String(x.path_group || "").replace(/^\/api\//, "").split("/")[0];
+    return isWin && x.status_class === "5xx" && EXTERNAL_PROXY_ROOTS.has(root) ? sum + (Number(x.c) || 0) : sum;
+  }, 0);
+  const req1hInternal5xx = Math.max(0, req1h_5xx - ext1h5xx);
+  return {
+    server_time: (/* @__PURE__ */ new Date()).toISOString(),
+    health: { db_ok: dbOk, db_ms: dbMs, session_exp: sess?.exp ?? null },
+    health_extra: {
+      news: { count: newsHealth?.c ?? null, recent_26h: newsHealth?.recent ?? null, fresh: newsHealth?.fresh ?? null },
+      shortcut: {
+        tokens: shortcutHealth?.tokens ?? null,
+        fresh: shortcutHealth?.token_fresh || shortcutHealth?.history_fresh || null
+      },
+      condition_reset_at: conditionResetAt,
+      errors_24h: errors24Rows.length,
+      errors_24h_breakdown: {
+        ...b24,
+        req_24h_total: req24Total,
+        req_24h_5xx: req24_5xx
+      },
+      errors_live_breakdown: {
+        window_label: resetActive ? "\uCD08\uAE30\uD654 \uC774\uD6C4" : "\uCD5C\uADFC 1h",
+        reset_active: resetActive,
+        reset_at: resetActive ? conditionResetAt : null,
+        ...bLive,
+        req_1h_total: req1hTotal,
+        req_1h_5xx: req1h_5xx,
+        req_1h_internal_5xx: req1hInternal5xx
+      }
+    },
+    skills: skillStatuses(skillEvidence, k),
+    // 성능 실측: 기준선(최적화 전)과 이번 요청의 서버 실측값
+    perf: {
+      baseline: PERF_BASELINE,
+      current: { db_ms: dbMs, stats_ms: Date.now() - tStats },
+      history: perfHist
+    },
+    requests: {
+      counting_since: counting?.since ?? null,
+      today: totals?.today ?? 0,
+      d7: totals?.d7 ?? 0,
+      d30: totals?.d30 ?? 0,
+      total: totals?.total ?? 0,
+      by_group_7d: byGroup,
+      by_status_7d: byStatus,
+      hourly_today: hourly,
+      daily_14d: daily,
+      daily_30d: daily30,
+      errors_14d: errDaily,
+      errors_detail: errDetail
+    },
+    // 에러 원인 정리: api_errors(30일)를 종류별로 묶은 그룹 + 해석
+    error_summary: {
+      total_30d: apiErrorRows.length,
+      total_7d: apiErrorRows.filter((x) => x.created_at >= new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 19).replace("T", " ")).length,
+      groups: summarizeApiErrors(apiErrorRows).slice(0, 20)
+    },
+    quota,
+    menus,
+    note_kinds: noteKinds,
+    users: misc?.users ?? null,
+    passkeys: misc?.passkeys ?? null,
+    passkey_fresh: misc?.passkey_fresh ?? null,
+    tables
+  };
 }
 
 // src/worker/domains/workouts.js
@@ -5330,98 +6320,6 @@ async function refreshNews(tab, origin, db = null) {
   await writeNewsEdgeCache(origin, scopeKey, entry);
   return entry;
 }
-var apiErrorsReadyByDb = /* @__PURE__ */ new WeakSet();
-async function recordApiError(db, { root, method = "GET", actor = "\uC0AC\uC6A9\uC790", status = null, message, stack = "" }) {
-  if (!db) return;
-  try {
-    await ensureOnce(apiErrorsReadyByDb, db, async () => {
-      await db.prepare(`CREATE TABLE IF NOT EXISTS api_errors (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        root TEXT, method TEXT, actor TEXT, message TEXT, stack TEXT, status INTEGER)`).run();
-      try {
-        await db.prepare("ALTER TABLE api_errors ADD COLUMN status INTEGER").run();
-      } catch {
-      }
-      await db.prepare("CREATE INDEX IF NOT EXISTS idx_api_errors_created ON api_errors(created_at DESC)").run();
-    });
-    await db.prepare(
-      "INSERT INTO api_errors (root, method, actor, status, message, stack) VALUES (?, ?, ?, ?, ?, ?)"
-    ).bind(
-      root,
-      method,
-      actor,
-      status,
-      String(message).slice(0, 1e3),
-      String(stack || "").slice(0, 4e3)
-    ).run();
-    await db.prepare(
-      "DELETE FROM api_errors WHERE created_at < datetime('now', '-30 days')"
-    ).run();
-  } catch {
-  }
-}
-var apiErrorLoggedAt = /* @__PURE__ */ new Map();
-async function recordApiErrorThrottled(db, entry) {
-  const key = `${entry.root}|${entry.status}|${String(entry.message).slice(0, 120)}`;
-  const now = Date.now();
-  if (now - (apiErrorLoggedAt.get(key) || 0) < 10 * 60 * 1e3) return;
-  apiErrorLoggedAt.set(key, now);
-  await recordApiError(db, entry);
-}
-function classifyApiError(root, status, message) {
-  const m = String(message || "");
-  if (root === "client-error" || /null is not|undefined is not|is not a function|Cannot read/i.test(m))
-    return { kind: "\uD654\uBA74(\uD074\uB77C\uC774\uC5B8\uD2B8) \uC624\uB958", cause: "\uBE0C\uB77C\uC6B0\uC800 JS \uC608\uC678 \u2014 \uD654\uBA74 \uB80C\uB354 \uACBD\uD569\uC774\uB098 \uC0AC\uB77C\uC9C4 \uC5D8\uB9AC\uBA3C\uD2B8 \uC811\uADFC \uB4F1" };
-  if (/all sources failed|rss (403|429|503)|Sorry\.\.\./i.test(m))
-    return { kind: "\uC678\uBD80 \uC18C\uC2A4 \uCC28\uB2E8\xB7\uC81C\uD55C", cause: "\uAD6C\uAE00 \uB274\uC2A4 \uB4F1 \uC678\uBD80 RSS\uAC00 \uC5E3\uC9C0 \uC694\uCCAD\uC744 \uB9C9\uAC70\uB098(503/429) \uC751\uB2F5\uD558\uC9C0 \uC54A\uC74C" };
-  if (/timeout|aborted|timed out/i.test(m))
-    return { kind: "\uC678\uBD80 \uC751\uB2F5 \uC2DC\uAC04 \uCD08\uACFC", cause: "\uC678\uBD80 API\xB7RSS \uC751\uB2F5\uC774 \uC81C\uD55C \uC2DC\uAC04 \uC548\uC5D0 \uC624\uC9C0 \uC54A\uC74C" };
-  if (/rss \d{3}|HTTP \d{3}|status \d{3}/i.test(m))
-    return { kind: "\uC678\uBD80 \uC18C\uC2A4 HTTP \uC624\uB958", cause: "\uC678\uBD80 API\xB7RSS\uAC00 \uC624\uB958 \uC0C1\uD0DC\uCF54\uB4DC\uB97C \uBC18\uD658\uD568" };
-  if (/no such table|no such column|SQLITE|D1_ERROR|constraint|UNIQUE/i.test(m))
-    return { kind: "DB \uC2A4\uD0A4\uB9C8\xB7\uCFFC\uB9AC \uC624\uB958", cause: "D1 \uD14C\uC774\uBE14/\uCEEC\uB7FC\uC774 \uC5C6\uAC70\uB098 \uCFFC\uB9AC\xB7\uC81C\uC57D \uC870\uAC74\uC774 \uC5B4\uAE0B\uB0A8" };
-  if (/unauthorized|forbidden|session|passkey|인증/i.test(m) || status === 401 || status === 403)
-    return { kind: "\uC778\uC99D\xB7\uAD8C\uD55C", cause: "\uB85C\uADF8\uC778 \uC138\uC158 \uB9CC\uB8CC\uB098 \uD1A0\uD070 \uAD8C\uD55C \uBC94\uC704 \uBC16 \uC694\uCCAD" };
-  if (/not found|찾을 수 없/i.test(m) || status === 404)
-    return { kind: "\uC5C6\uB294 \uB370\uC774\uD130 \uC694\uCCAD", cause: "\uC0AD\uC81C\uB410\uAC70\uB098 \uC874\uC7AC\uD558\uC9C0 \uC54A\uB294 \uD56D\uBAA9\uC744 \uC870\uD68C\xB7\uC218\uC815\uD558\uB824 \uD568" };
-  if (/필요합니다|유효하지|형식|범위|validation|invalid/i.test(m) || status === 400 || status === 422)
-    return { kind: "\uC785\uB825\uAC12 \uAC80\uC99D", cause: "\uC694\uCCAD \uAC12 \uB204\uB77D\xB7\uD615\uC2DD \uC624\uB958\uB85C \uC11C\uBC84\uAC00 \uAC70\uBD80\uD568" };
-  if (/fetch failed|network|ECONN|DNS|socket/i.test(m))
-    return { kind: "\uB124\uD2B8\uC6CC\uD06C \uC624\uB958", cause: "\uC678\uBD80 \uC11C\uBC84 \uC5F0\uACB0 \uC790\uCCB4\uAC00 \uC2E4\uD328\uD568" };
-  if (status >= 500)
-    return { kind: "\uC11C\uBC84 \uB0B4\uBD80 \uC624\uB958", cause: "\uC608\uC0C1\uD558\uC9C0 \uBABB\uD55C \uC608\uC678\uAC00 \uBC1C\uC0DD\uD568 (\uC608\uC2DC \uBA54\uC2DC\uC9C0\uC640 \uC2A4\uD0DD \uD655\uC778 \uD544\uC694)" };
-  return { kind: "\uAE30\uD0C0 \uD074\uB77C\uC774\uC5B8\uD2B8 \uC624\uB958", cause: "\uC694\uCCAD\uC774 \uAC70\uBD80\uB410\uC73C\uB098 \uC54C\uB824\uC9C4 \uD328\uD134\uC5D0 \uD574\uB2F9\uD558\uC9C0 \uC54A\uC74C" };
-}
-function summarizeApiErrors(rows) {
-  const groups = /* @__PURE__ */ new Map();
-  for (const row of rows) {
-    const { kind, cause } = classifyApiError(row.root, row.status, row.message);
-    const key = `${row.root || "?"}|${kind}`;
-    let g = groups.get(key);
-    if (!g) {
-      g = {
-        root: row.root || "?",
-        kind,
-        cause,
-        count: 0,
-        status: row.status ?? null,
-        first_at: row.created_at,
-        last_at: row.created_at,
-        sample: String(row.message || "").slice(0, 300)
-      };
-      groups.set(key, g);
-    }
-    g.count++;
-    if (row.created_at < g.first_at) g.first_at = row.created_at;
-    if (row.created_at >= g.last_at) {
-      g.last_at = row.created_at;
-      g.sample = String(row.message || "").slice(0, 300);
-      if (row.status != null) g.status = row.status;
-    }
-  }
-  return [...groups.values()].sort((a, b) => b.count - a.count || String(b.last_at).localeCompare(String(a.last_at)));
-}
 async function recordNewsError(db, tab, e) {
   console.error("[news]", e);
   await recordApiErrorThrottled(db, {
@@ -8227,8 +9125,6 @@ async function handleLogoutAll(env, db) {
     ["set-cookie", "kdj_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"]
   ]);
 }
-var D1_STORAGE_LIMIT_BYTES = 500 * 1024 ** 2;
-var STORAGE_WARN_PCT = 50;
 var TABLE_BYTES_EXPRS = {
   notes: "SUM(length(CAST(COALESCE(body, '') AS BLOB)) + length(CAST(COALESCE(title, '') AS BLOB)) + length(CAST(COALESCE(meta, '') AS BLOB)))",
   files: "SUM(length(COALESCE(data, '')))",
@@ -8699,136 +9595,6 @@ async function onRequest(context) {
     return json({ error: "\uC694\uCCAD \uCC98\uB9AC \uC911 \uC624\uB958\uAC00 \uBC1C\uC0DD\uD588\uC2B5\uB2C8\uB2E4." }, 500);
   }
 }
-var REQ_STATS_DDL = `CREATE TABLE IF NOT EXISTS req_stats (
-  day TEXT NOT NULL, hour INTEGER NOT NULL, path_group TEXT NOT NULL,
-  method TEXT NOT NULL, status_class TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (day, hour, path_group, method, status_class))`;
-var reqStatsReady = false;
-async function ensureReqStats(env) {
-  if (reqStatsReady) return;
-  try {
-    await env.DB.prepare(REQ_STATS_DDL).run();
-    reqStatsReady = true;
-  } catch {
-  }
-}
-var D1_USAGE_DDL = `CREATE TABLE IF NOT EXISTS d1_usage (
-  day TEXT PRIMARY KEY,
-  rows_read INTEGER NOT NULL DEFAULT 0,
-  rows_written INTEGER NOT NULL DEFAULT 0,
-  queries INTEGER NOT NULL DEFAULT 0)`;
-var d1UsageReady = false;
-async function ensureD1Usage(env) {
-  if (d1UsageReady) return;
-  try {
-    await env.DB.prepare(D1_USAGE_DDL).run();
-    d1UsageReady = true;
-  } catch {
-  }
-}
-var CF_LIMITS = {
-  workers_requests_day: 1e5,
-  d1_rows_read_day: 5e6,
-  d1_rows_written_day: 1e5,
-  d1_storage_total_bytes: 5 * 1024 ** 3,
-  d1_storage_per_db_bytes: 500 * 1024 ** 2,
-  pages_builds_month: 500,
-  pages_files_per_site: 2e4,
-  pages_max_file_bytes: 25 * 1024 ** 2,
-  workers_cpu_ms_per_request: 10
-};
-var PERF_BASELINE = {
-  measured_at: "2026-12-21",
-  home_api_count: 7,
-  // 홈 초기 API, 병렬 호출 (직렬 워터폴 없음)
-  root_ttfb_ms: 280,
-  // / 302 응답
-  login_ttfb_ms: 420,
-  // /login
-  font_ms: 500,
-  // 자체 서빙 폰트
-  font_bytes: 517 * 1024,
-  worker_bytes_before: 1062177,
-  worker_bytes_after: 278293
-  // 폰트 CDN 전환 후
-};
-var PERF_DAILY_LIMIT = 20;
-var PERF_RETENTION_DAYS = 365;
-var PERF_SAMPLES_DDL = `CREATE TABLE IF NOT EXISTS perf_samples (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  day TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  ttfb_ms INTEGER,
-  api_ms INTEGER,
-  db_ms INTEGER,
-  stats_ms INTEGER,
-  font_bytes INTEGER,
-  viewport_w INTEGER
-)`;
-var PERF_SAMPLES_IDX_DDL = "CREATE INDEX IF NOT EXISTS idx_perf_samples_user_day ON perf_samples(user_id, day, id)";
-var perfSamplesReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensurePerfSamples(db) {
-  return ensureOnce(perfSamplesReadyByDb, db, async () => {
-    await db.prepare(PERF_SAMPLES_DDL).run();
-    await db.prepare(PERF_SAMPLES_IDX_DDL).run();
-  });
-}
-var perfInt = (v, max) => {
-  const n = Number(v);
-  return Number.isFinite(n) && n >= 0 ? Math.min(Math.round(n), max) : null;
-};
-var perfMedian = (vals) => {
-  const a = vals.filter((v) => Number.isFinite(v)).sort((x, y) => x - y);
-  if (!a.length) return null;
-  const mid = Math.floor(a.length / 2);
-  return a.length % 2 ? a[mid] : Math.round((a[mid - 1] + a[mid]) / 2);
-};
-async function perfHistory(db) {
-  const today = kstToday();
-  const since = new Date(kstNow().getTime() - 29 * 864e5).toISOString().slice(0, 10);
-  const [rows, totalRow] = await Promise.all([
-    db.prepare(
-      `SELECT day, ttfb_ms, api_ms, db_ms, stats_ms, font_bytes FROM perf_samples
-       WHERE user_id = ? AND day >= ? ORDER BY day, id`
-    ).bind(uidOf(db), since).all().then((r) => r.results),
-    db.prepare(
-      "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
-    ).bind(uidOf(db)).first()
-  ]);
-  const byDay = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    if (!byDay.has(r.day)) byDay.set(r.day, []);
-    byDay.get(r.day).push(r);
-  }
-  const daily = [...byDay.entries()].map(([day, rs]) => ({
-    day,
-    count: rs.length,
-    ttfb_ms: perfMedian(rs.map((r) => r.ttfb_ms)),
-    api_ms: perfMedian(rs.map((r) => r.api_ms)),
-    db_ms: perfMedian(rs.map((r) => r.db_ms)),
-    stats_ms: perfMedian(rs.map((r) => r.stats_ms)),
-    font_bytes: perfMedian(rs.map((r) => r.font_bytes))
-  }));
-  const windowMedian = (fromAgo, toAgo, key) => {
-    const vals = rows.filter((r) => {
-      const ago = Math.round((Date.parse(today) - Date.parse(r.day)) / 864e5);
-      return ago >= fromAgo && ago <= toAgo;
-    }).map((r) => r[key]);
-    return { median: perfMedian(vals), count: vals.filter((v) => Number.isFinite(v)).length };
-  };
-  return {
-    daily_limit: PERF_DAILY_LIMIT,
-    retention_days: PERF_RETENTION_DAYS,
-    today,
-    today_count: byDay.get(today)?.length ?? 0,
-    total: totalRow?.c ?? 0,
-    since: totalRow?.since ?? null,
-    daily,
-    recent7_api: windowMedian(0, 6, "api_ms"),
-    prev7_api: windowMedian(7, 13, "api_ms")
-  };
-}
 async function handlePerfSample(request, db) {
   const body = await request.json().catch(() => ({}));
   const sample = {
@@ -8870,262 +9636,6 @@ async function handlePerfSample(request, db) {
     });
   }
   return json({ ok: true, recorded, history: await perfHistory(db) });
-}
-var KNOWN_API_ROOTS = /* @__PURE__ */ new Set([
-  "summary",
-  "fx",
-  "indices",
-  "weather",
-  "news",
-  "holdings",
-  "transactions",
-  "reports",
-  "events",
-  "expenses",
-  "notes",
-  "search",
-  "assets",
-  "workouts",
-  "registry",
-  "settings",
-  "files",
-  "ping",
-  "admin",
-  "client-error",
-  "shortcut"
-]);
-var KNOWN_PAGES = /* @__PURE__ */ new Set([
-  "stocks",
-  "assets",
-  "schedule",
-  "expenses",
-  "transactions",
-  "reports",
-  "qt",
-  "sermon",
-  "resume",
-  "worklog",
-  "projects",
-  "briefing",
-  "mail",
-  "workout",
-  "admin"
-]);
-var KNOWN_METHODS = /* @__PURE__ */ new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
-function pathGroup(pathname) {
-  const seg = pathname.split("/").filter(Boolean);
-  if (!seg.length) return "/";
-  if (seg[0] === "api") return KNOWN_API_ROOTS.has(seg[1]) ? "/api/" + seg[1] : "/api/other";
-  if (seg[0] === "auth") return "/auth";
-  if (seg[0] === "login") return "/login";
-  if (KNOWN_PAGES.has(seg[0])) return "/" + seg[0];
-  return "other";
-}
-var STATIC_ASSET_RE = /\.(?:js|css|png|ico|svg|jpe?g|webp|gif|woff2?|webmanifest|map)$/i;
-var TELEMETRY_NOISE_PATHS = /* @__PURE__ */ new Set(["/api/ping", "/api/client-error", "/api/admin/perf-samples"]);
-function skipTelemetry(pathname, status) {
-  if (STATIC_ASSET_RE.test(pathname)) return true;
-  if (pathname.startsWith("/fonts/") || pathname.startsWith("/vendor/") || pathname.startsWith("/js/")) return true;
-  if (status < 400 && TELEMETRY_NOISE_PATHS.has(pathname)) return true;
-  if (status === 404) {
-    const g = pathGroup(pathname);
-    if (g === "other" || g === "/api/other") return true;
-  }
-  return false;
-}
-var REQ_STATS_RETENTION_DAYS = 365;
-var lastReqStatsPruneAt = 0;
-async function recordTelemetry(env, request, status, usage) {
-  try {
-    const pathname = new URL(request.url).pathname;
-    if (skipTelemetry(pathname, status)) return;
-    const k = kstNow();
-    const day = k.toISOString().slice(0, 10);
-    const hour = k.getUTCHours();
-    const group = pathGroup(pathname);
-    const method = KNOWN_METHODS.has(request.method) ? request.method : "OTHER";
-    const statusClass = Math.floor(status / 100) + "xx";
-    if (typeof env.ANALYTICS?.writeDataPoint === "function") {
-      env.ANALYTICS.writeDataPoint({
-        blobs: [group, method, statusClass, day],
-        doubles: [1, usage?.rows_read || 0, usage?.rows_written || 0, usage?.queries || 0, hour],
-        indexes: [day]
-      });
-      return;
-    }
-    const writeBatch = async () => {
-      const stmts = [
-        env.DB.prepare(
-          `INSERT INTO req_stats (day, hour, path_group, method, status_class, count)
-           VALUES (?, ?, ?, ?, ?, 1)
-           ON CONFLICT(day, hour, path_group, method, status_class)
-           DO UPDATE SET count = count + 1`
-        ).bind(day, hour, group, method, statusClass)
-      ];
-      if (usage?.queries) {
-        stmts.push(env.DB.prepare(
-          `INSERT INTO d1_usage (day, rows_read, rows_written, queries)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(day) DO UPDATE SET
-             rows_read = rows_read + excluded.rows_read,
-             rows_written = rows_written + excluded.rows_written,
-             queries = queries + excluded.queries`
-        ).bind(
-          (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
-          usage.rows_read + 2,
-          usage.rows_written + 2,
-          usage.queries + 2
-        ));
-      }
-      const nowMs = Date.now();
-      if (nowMs - lastReqStatsPruneAt >= 6 * 36e5) {
-        lastReqStatsPruneAt = nowMs;
-        const cutoffDay = new Date(k.getTime() - REQ_STATS_RETENTION_DAYS * 864e5).toISOString().slice(0, 10);
-        stmts.push(env.DB.prepare("DELETE FROM req_stats WHERE day < ?").bind(cutoffDay));
-      }
-      if (typeof env.DB.batch === "function") await env.DB.batch(stmts);
-      else for (const st of stmts) await st.run();
-    };
-    try {
-      await writeBatch();
-    } catch (e) {
-      if (!/no such table/i.test(String(e?.message || e))) throw e;
-      await Promise.all([ensureReqStats(env), ensureD1Usage(env)]);
-      await writeBatch();
-    }
-  } catch {
-  }
-}
-var ADMIN_TABLES = [
-  "users",
-  "settings",
-  "holdings",
-  "transactions",
-  "reports",
-  "events",
-  "expenses",
-  "notes",
-  "files",
-  "file_refs",
-  "passkeys",
-  "auth_attempts",
-  "req_stats",
-  "d1_usage",
-  "history",
-  "registry",
-  "assets",
-  "asset_snapshots",
-  "workout_logs",
-  "exercise_muscle_targets",
-  "exercise_target_aliases",
-  "shortcut_tokens",
-  "shortcut_benefit_lines",
-  "api_errors",
-  "news_items",
-  "idempotency_keys",
-  "perf_samples"
-];
-var ADMIN_MENU_DEFS = [
-  ["\uC8FC\uC2DD \uBCF4\uC720", "SELECT COUNT(*) AS c, MAX(updated_at) AS fresh FROM holdings WHERE user_id = ? AND qty > 0"],
-  ["\uAC70\uB798\uB0B4\uC5ED", "SELECT COUNT(*) AS c, MAX(date) AS fresh FROM transactions WHERE user_id = ?"],
-  ["\uB9AC\uD3EC\uD2B8", "SELECT COUNT(*) AS c, MAX(date) AS fresh FROM reports WHERE user_id = ?"],
-  ["\uC77C\uC815", "SELECT COUNT(*) AS c, MAX(date) AS fresh FROM events WHERE user_id = ?"],
-  ["\uC9C0\uCD9C", "SELECT COUNT(*) AS c, MAX(paid_at) AS fresh, MAX(updated_at) AS updated FROM expenses WHERE user_id = ?"],
-  ["\uC6B4\uB3D9", "SELECT COUNT(*) AS c, MAX(date) AS fresh, MAX(updated_at) AS updated FROM workout_logs WHERE user_id = ?"],
-  ["\uD30C\uC77C", "SELECT COUNT(*) AS c, MAX(created_at) AS fresh, COALESCE(SUM(COALESCE(size, length(data) * 3 / 4)), 0) AS bytes FROM files WHERE user_id = ?"],
-  ["\uC790\uC0B0", "SELECT COUNT(*) AS c, MAX(updated_at) AS fresh FROM assets WHERE user_id = ?"]
-];
-var TABLE_COUNTS_SQL = "SELECT " + ADMIN_TABLES.map((t) => `(SELECT COUNT(*) FROM ${t}) AS "${t}"`).join(", ");
-async function fetchTableCounts(db) {
-  try {
-    return await db.prepare(TABLE_COUNTS_SQL).first();
-  } catch {
-    const entries = await Promise.all(ADMIN_TABLES.map(async (t) => {
-      try {
-        const r = await db.prepare(`SELECT COUNT(*) AS c FROM ${t}`).first();
-        return [t, r?.c ?? null];
-      } catch {
-        return [t, null];
-      }
-    }));
-    return Object.fromEntries(entries);
-  }
-}
-var SKILL_SCHEDULES = [
-  { id: "dq", name: "dq \uB9E4\uC77C\uBB35\uC0C1", label: "\uB9E4\uC77C 05:00", days: [0, 1, 2, 3, 4, 5, 6], hour: 5, min: 0, evidence: "qt_date", tier: "core", graceMin: 120 },
-  { id: "gm", name: "gm \uC544\uCE68\uBE0C\uB9AC\uD551", label: "\uB9E4\uC77C 08:30", days: [0, 1, 2, 3, 4, 5, 6], hour: 8, min: 30, evidence: "briefing_date", tier: "core", graceMin: 120 },
-  { id: "ts", name: "ts \uC8FC\uC2DD\uB9AC\uD3EC\uD2B8", label: "\uD3C9\uC77C 16:00", days: [1, 2, 3, 4, 5], hour: 16, min: 0, evidence: "report_date", tier: "core", graceMin: 120 },
-  { id: "mo", name: "mo \uBA54\uC77C\uC815\uB9AC", label: "\uD654\xB7\uBAA9\xB7\uD1A0\xB7\uC77C 19:00", days: [0, 2, 4, 6], hour: 19, min: 0, evidence: "mail_date", tier: "aux", graceMin: 240 },
-  { id: "wb", name: "wb \uC8FC\uAC04\uC608\uC0B0", label: "\uC6D4 08:16", days: [1], hour: 8, min: 16, evidence: null, tier: "aux", graceMin: 240 },
-  { id: "cs", name: "cs \uC77C\uC815\uB3D9\uAE30\uD654", label: "\uC989\uC2DC \uD6C5 (\uBCC0\uACBD \uC2DC \uC2E4\uD589)", days: null, hour: null, min: null, evidence: "cs_date", tier: "aux", eventDriven: true },
-  { id: "md", name: "md \uAD00\uB9AC\uBB38\uC11C", label: "\uC6D4 08:24", days: [1], hour: 8, min: 24, evidence: "admindoc_date", tier: "aux", graceMin: 240 }
-];
-function lastExpectedRun(skill, k) {
-  if (!Array.isArray(skill.days) || !skill.days.length) return null;
-  for (let back = 0; back < 14; back++) {
-    const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() - back, skill.hour, skill.min));
-    if (!skill.days.includes(d.getUTCDay())) continue;
-    if (d.getTime() <= k.getTime()) return d;
-  }
-  return null;
-}
-function nextExpectedRun(skill, k) {
-  if (!Array.isArray(skill.days) || !skill.days.length) return null;
-  for (let fwd = 0; fwd < 14; fwd++) {
-    const d = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() + fwd, skill.hour, skill.min));
-    if (!skill.days.includes(d.getUTCDay())) continue;
-    if (d.getTime() > k.getTime()) return d;
-  }
-  return null;
-}
-var fmtRunAt = (d, skill) => d ? `${d.toISOString().slice(0, 10)} ${String(skill.hour).padStart(2, "0")}:${String(skill.min).padStart(2, "0")}` : null;
-function skillStatuses(evidence, k) {
-  return SKILL_SCHEDULES.map((skill) => {
-    const ev = skill.evidence ? evidence?.[skill.evidence] || null : null;
-    const evDate = ev ? String(ev).slice(0, 10) : null;
-    if (skill.eventDriven) {
-      return {
-        id: skill.id,
-        name: skill.name,
-        schedule: skill.label,
-        tier: skill.tier,
-        event_driven: true,
-        expected_at: null,
-        next_expected_at: null,
-        last_expected_at: null,
-        evidence_at: evDate,
-        delay_hours: null,
-        status: evDate ? "ok" : "unknown"
-      };
-    }
-    const lastExpected = lastExpectedRun(skill, k);
-    const nextExpected = nextExpectedRun(skill, k);
-    const lastExpectedDate = lastExpected ? lastExpected.toISOString().slice(0, 10) : null;
-    const elapsedMin = lastExpected ? Math.max(0, (k.getTime() - lastExpected.getTime()) / 6e4) : 0;
-    let status = "unknown";
-    let delayHours = null;
-    if (skill.evidence) {
-      if (evDate && lastExpectedDate && evDate >= lastExpectedDate) status = "ok";
-      else if (lastExpected && elapsedMin < (skill.graceMin ?? 120)) status = "due";
-      else {
-        status = "late";
-        delayHours = lastExpected ? Math.round(elapsedMin / 60 * 10) / 10 : null;
-      }
-    }
-    const nextAt = fmtRunAt(nextExpected, skill);
-    return {
-      id: skill.id,
-      name: skill.name,
-      schedule: skill.label,
-      tier: skill.tier,
-      expected_at: nextAt,
-      next_expected_at: nextAt,
-      last_expected_at: fmtRunAt(lastExpected, skill),
-      evidence_at: evDate,
-      delay_hours: delayHours,
-      status
-    };
-  });
 }
 var WEEKLY_PERF_KEYS = [
   ["ttfb_ms", "TTFB", "ms"],
@@ -9170,193 +9680,6 @@ async function handleConditionReset(db, actor) {
     uidOf(db)
   )]);
   return json({ ok: true, condition_reset_at: resetAt });
-}
-var CONDITION_LEVELS = ["\uC815\uC0C1", "\uAD00\uCC30", "\uC8FC\uC758", "\uC774\uC0C1"];
-function evaluateAdminCondition(stats, { dbMedian7d = null, statsMedian7d = null, apiMedian7d = null } = {}) {
-  const h = stats.health || {}, hx = stats.health_extra || {}, q = stats.quota || {};
-  const lim = q.limits || {};
-  const err24B = hx.errors_24h_breakdown || {};
-  const errLive = hx.errors_live_breakdown || err24B;
-  const skills = stats.skills || [];
-  const pctOf = (used, limit) => used != null && limit > 0 ? used / limit * 100 : null;
-  const maxPctLabel = (p) => p == null ? "-" : `${p.toFixed(1)}%`;
-  const areas = [];
-  const allReasons = [];
-  const record = (name, level, detail, reasons2 = []) => {
-    areas.push({ name, status: CONDITION_LEVELS[level], level, detail });
-    for (const r of reasons2) {
-      if (typeof r === "string") allReasons.push({ level, text: r });
-      else allReasons.push(r);
-    }
-  };
-  if (!h.db_ok) {
-    record("\uAC00\uC6A9\uC131", 3, "D1 \uC5F0\uACB0 \uC2E4\uD328", [{ level: 3, text: "D1 \uC5F0\uACB0 \uC2E4\uD328" }]);
-  } else {
-    record("\uAC00\uC6A9\uC131", 0, `D1 \uC5F0\uACB0 \uC815\uC0C1 (${h.db_ms ?? "-"}ms)`);
-  }
-  const internal5xx = errLive.internal_5xx ?? 0;
-  const externalErr = errLive.external ?? 0;
-  const clientIgnored = errLive.client_ignored ?? 0;
-  const resetActive = errLive.reset_active === true;
-  const windowLabel = errLive.window_label || (resetActive ? "\uCD08\uAE30\uD654 \uC774\uD6C4" : "\uCD5C\uADFC 1h");
-  const reqWinTotal = errLive.req_1h_total ?? 0;
-  const reqWinInternal5xx = errLive.req_1h_internal_5xx ?? errLive.req_1h_5xx ?? 0;
-  const errRatePct = !resetActive && internal5xx > 0 && reqWinTotal >= 20 ? reqWinInternal5xx / reqWinTotal * 100 : null;
-  let errLvl = 0;
-  const errReasons = [];
-  if (errRatePct != null) {
-    if (errRatePct >= 5) {
-      errLvl = Math.max(errLvl, 3);
-      errReasons.push({ level: 3, text: `${windowLabel} 5xx \uBE44\uC728 ${errRatePct.toFixed(1)}%` });
-    } else if (errRatePct >= 2) {
-      errLvl = Math.max(errLvl, 2);
-      errReasons.push({ level: 2, text: `${windowLabel} 5xx \uBE44\uC728 ${errRatePct.toFixed(1)}%` });
-    } else if (errRatePct >= 1) {
-      errLvl = Math.max(errLvl, 1);
-      errReasons.push({ level: 1, text: `${windowLabel} 5xx \uBE44\uC728 ${errRatePct.toFixed(1)}%` });
-    }
-  }
-  if (internal5xx >= 5) {
-    errLvl = Math.max(errLvl, 3);
-    errReasons.push({ level: 3, text: `${windowLabel} \uB0B4\uBD80 5xx ${internal5xx}\uAC74` });
-  } else if (internal5xx >= 3) {
-    errLvl = Math.max(errLvl, 2);
-    errReasons.push({ level: 2, text: `${windowLabel} \uB0B4\uBD80 5xx ${internal5xx}\uAC74` });
-  } else if (internal5xx >= 1) {
-    errLvl = Math.max(errLvl, 1);
-    errReasons.push({ level: 1, text: `${windowLabel} \uB0B4\uBD80 5xx ${internal5xx}\uAC74` });
-  }
-  if (externalErr >= 1) {
-    errLvl = Math.max(errLvl, 1);
-    errReasons.push({ level: 1, text: `${windowLabel} \uC678\uBD80(RSS \uB4F1) ${externalErr}\uAC74` });
-  }
-  const errRateText = errRatePct != null ? ` (${errRatePct.toFixed(1)}%)` : "";
-  const hist5xx24 = err24B.internal_5xx ?? 0;
-  const histNote = hist5xx24 > internal5xx ? ` \xB7 24h 5xx \uC774\uB825 ${hist5xx24}\uAC74` : "";
-  record(
-    "\uC624\uB958\uC728",
-    errLvl,
-    `${windowLabel} \uB0B4\uBD80 5xx ${internal5xx}\uAC74${errRateText} \xB7 \uC678\uBD80 ${externalErr}\uAC74 \xB7 \uD074\uB77C/4xx ${clientIgnored}\uAC74(\uC81C\uC678)${histNote}`,
-    errReasons
-  );
-  const dbMs = h.db_ms;
-  const statsMs = stats.perf?.current?.stats_ms;
-  const dbEval = dbMedian7d ?? dbMs;
-  const statsEval = statsMedian7d ?? statsMs;
-  const dbEvalTag = dbMedian7d != null ? "DB 7\uC77C \uC911\uC559" : "DB \uC751\uB2F5";
-  const statsEvalTag = statsMedian7d != null ? "\uD1B5\uACC4 7\uC77C \uC911\uC559" : "\uD1B5\uACC4 \uC9D1\uACC4";
-  let latLvl = 0;
-  const latReasons = [];
-  if (dbEval != null) {
-    if (dbEval >= 2500) {
-      latLvl = Math.max(latLvl, 3);
-      latReasons.push({ level: 3, text: `${dbEvalTag} ${Math.round(dbEval)}ms` });
-    } else if (dbEval >= 1e3) {
-      latLvl = Math.max(latLvl, 2);
-      latReasons.push({ level: 2, text: `${dbEvalTag} ${Math.round(dbEval)}ms` });
-    } else if (dbEval >= 300) {
-      latLvl = Math.max(latLvl, 1);
-      latReasons.push({ level: 1, text: `${dbEvalTag} ${Math.round(dbEval)}ms` });
-    }
-  }
-  if (statsEval != null) {
-    if (statsEval >= 5e3) {
-      latLvl = Math.max(latLvl, 3);
-      latReasons.push({ level: 3, text: `${statsEvalTag} ${Math.round(statsEval)}ms` });
-    } else if (statsEval >= 2500) {
-      latLvl = Math.max(latLvl, 2);
-      latReasons.push({ level: 2, text: `${statsEvalTag} ${Math.round(statsEval)}ms` });
-    } else if (statsEval >= 1e3) {
-      latLvl = Math.max(latLvl, 1);
-      latReasons.push({ level: 1, text: `${statsEvalTag} ${Math.round(statsEval)}ms` });
-    }
-  }
-  if (apiMedian7d != null) {
-    if (apiMedian7d >= 3e3) {
-      latLvl = Math.max(latLvl, 3);
-      latReasons.push({ level: 3, text: `API 7\uC77C \uC911\uC559 ${Math.round(apiMedian7d)}ms` });
-    } else if (apiMedian7d >= 1500) {
-      latLvl = Math.max(latLvl, 2);
-      latReasons.push({ level: 2, text: `API 7\uC77C \uC911\uC559 ${Math.round(apiMedian7d)}ms` });
-    } else if (apiMedian7d >= 600) {
-      latLvl = Math.max(latLvl, 1);
-      latReasons.push({ level: 1, text: `API 7\uC77C \uC911\uC559 ${Math.round(apiMedian7d)}ms` });
-    }
-  }
-  record(
-    "\uC9C0\uC5F0\uC2DC\uAC04",
-    latLvl,
-    `DB ${dbMs ?? "-"}ms${dbMedian7d != null ? `(7d\uC911\uC559 ${Math.round(dbMedian7d)}ms)` : ""} \xB7 \uD1B5\uACC4 ${statsMs ?? "-"}ms${statsMedian7d != null ? `(7d\uC911\uC559 ${Math.round(statsMedian7d)}ms)` : ""}${apiMedian7d != null ? ` \xB7 API 7\uC77C \uC911\uC559 ${Math.round(apiMedian7d)}ms` : ""}`,
-    latReasons
-  );
-  const d1Bytes = q.d1_storage_bytes ?? q.d1_storage_est_bytes ?? null;
-  const d1Pct = pctOf(d1Bytes, lim.d1_storage_per_db_bytes);
-  const wPct = pctOf(q.workers_requests_today_utc, lim.workers_requests_day);
-  const rPct = pctOf(q.d1_rows_read_today_utc, lim.d1_rows_read_day);
-  const wrPct = pctOf(q.d1_rows_written_today_utc, lim.d1_rows_written_day);
-  const bPct = pctOf(q.pages_builds_used, lim.pages_builds_month);
-  let satLvl = 0;
-  const satReasons = [];
-  const checkSat = (label, pct, obs, warn, crit) => {
-    if (pct == null) return;
-    if (pct >= crit) {
-      satLvl = Math.max(satLvl, 3);
-      satReasons.push({ level: 3, text: `${label} ${pct.toFixed(1)}%` });
-    } else if (pct >= warn) {
-      satLvl = Math.max(satLvl, 2);
-      satReasons.push({ level: 2, text: `${label} ${pct.toFixed(1)}%` });
-    } else if (pct >= obs) {
-      satLvl = Math.max(satLvl, 1);
-      satReasons.push({ level: 1, text: `${label} ${pct.toFixed(1)}%` });
-    }
-  };
-  checkSat("D1 \uC6A9\uB7C9", d1Pct, 50, 75, 90);
-  checkSat("Workers \uC694\uCCAD", wPct, 60, 80, 95);
-  checkSat("D1 \uC77D\uAE30", rPct, 60, 80, 95);
-  checkSat("D1 \uC4F0\uAE30", wrPct, 60, 80, 95);
-  checkSat("Pages \uBE4C\uB4DC", bPct, 70, 85, 95);
-  record(
-    "\uD3EC\uD654\uB3C4",
-    satLvl,
-    `D1 ${maxPctLabel(d1Pct)} \xB7 Workers ${maxPctLabel(wPct)} \xB7 \uBE4C\uB4DC ${maxPctLabel(bPct)}`,
-    satReasons
-  );
-  const lateSkills = skills.filter((x) => x.status === "late");
-  const coreSkills = skills.filter((x) => x.tier === "core");
-  const coreOk = coreSkills.filter((x) => x.status === "ok" || x.status === "due").length;
-  const newsCount = hx.news?.count ?? 0;
-  const newsRecent = hx.news?.recent_26h ?? 0;
-  let freshLvl = 0;
-  const freshReasons = [];
-  if (lateSkills.length) {
-    freshLvl = Math.max(freshLvl, 1);
-    const label = lateSkills.map((x) => x.id + (x.delay_hours != null ? ` ${x.delay_hours}h` : "")).join(", ");
-    freshReasons.push({ level: 1, text: `\uC2A4\uD0AC \uC9C0\uC5F0(${label})` });
-  }
-  if (newsCount > 0) {
-    if (newsRecent === 0) {
-      freshLvl = Math.max(freshLvl, 2);
-      freshReasons.push({ level: 2, text: "\uB274\uC2A4 26\uC2DC\uAC04 \uC218\uC9D1 \uC911\uB2E8" });
-    } else if (newsRecent <= 2) {
-      freshLvl = Math.max(freshLvl, 1);
-      freshReasons.push({ level: 1, text: `\uB274\uC2A4 26\uC2DC\uAC04 \uC218\uC9D1 \uBD80\uC871(${newsRecent}\uAC74)` });
-    }
-  }
-  const newsText = newsCount > 0 ? ` \xB7 \uB274\uC2A4 26h ${newsRecent}\uAC74` : " \xB7 \uB274\uC2A4 \uD45C\uBCF8 \uC5C6\uC74C";
-  record(
-    "\uBC30\uCE58 \uC2E0\uC120\uB3C4",
-    freshLvl,
-    `\uD575\uC2EC ${coreOk}/${coreSkills.length} \xB7 \uC9C0\uC5F0 ${lateSkills.length}\uAC1C${newsText}`,
-    freshReasons
-  );
-  const maxLevel = areas.reduce((m, a) => Math.max(m, a.level), 0);
-  const condition = CONDITION_LEVELS[maxLevel];
-  const reasons = maxLevel > 0 ? allReasons.filter((r) => r.level === maxLevel).map((r) => r.text) : [];
-  return {
-    condition,
-    reasons,
-    areas: areas.map(({ name, status, detail }) => ({ name, status, detail }))
-  };
 }
 async function handleWeeklyDoc(request, env, db, actor) {
   const body = await parseJsonBody(request).catch(() => ({}));
@@ -9520,327 +9843,6 @@ async function handleWeeklyDoc(request, env, db, actor) {
     perf_prev_values: prevValues,
     perf_improvement: improvement
   });
-}
-async function adminStats(env, request, userDb = null) {
-  const db = userDb || env.DB;
-  const t0 = Date.now();
-  let dbOk = true;
-  let dbSizeBytes = null;
-  try {
-    const ping = await db.prepare("SELECT 1 AS ok").all();
-    const n = ping?.meta?.size_after;
-    if (Number.isFinite(n) && n > 0) dbSizeBytes = n;
-  } catch {
-    dbOk = false;
-  }
-  const dbMs = Date.now() - t0;
-  const one = async (sql, ...binds) => {
-    try {
-      return await db.prepare(sql).bind(...binds).first();
-    } catch {
-      return null;
-    }
-  };
-  const all = async (sql, ...binds) => {
-    try {
-      return (await db.prepare(sql).bind(...binds).all()).results;
-    } catch {
-      return [];
-    }
-  };
-  const k = kstNow();
-  const today = k.toISOString().slice(0, 10);
-  const dayAgo = (n) => new Date(k.getTime() - n * 86400 * 1e3).toISOString().slice(0, 10);
-  const d7Start = dayAgo(6);
-  const d14Start = dayAgo(13);
-  const d30Start = dayAgo(29);
-  const kstHour = k.getUTCHours();
-  const utcWindowStartDay = kstHour >= 9 ? today : dayAgo(1);
-  const utcToday = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const tStats = Date.now();
-  const [
-    reqRows30d,
-    byGroup,
-    errDetail,
-    apiErrorRows,
-    reqMeta,
-    noteKinds,
-    misc,
-    tableCountsRow,
-    d1Today,
-    d1Since,
-    storage,
-    sess,
-    newsHealth,
-    shortcutHealth,
-    skillExtra,
-    pagesUsageRow,
-    perfHist,
-    ...menuRows
-  ] = await Promise.all([
-    all(`SELECT day, hour, status_class, SUM(count) AS c
-         FROM req_stats WHERE day >= ?
-         GROUP BY day, hour, status_class`, d30Start),
-    all(`SELECT path_group, SUM(count) AS c FROM req_stats WHERE day >= ?
-         GROUP BY path_group ORDER BY c DESC LIMIT 15`, d7Start),
-    all(`SELECT day, hour, path_group, method, status_class, SUM(count) AS c
-         FROM req_stats
-         WHERE day >= ? AND status_class IN ('4xx', '5xx')
-         GROUP BY day, hour, path_group, method, status_class
-         ORDER BY day DESC, hour DESC, c DESC LIMIT 50`, d14Start),
-    all(`SELECT root, method, status, message, created_at FROM api_errors
-         WHERE created_at >= datetime('now', '-30 days')
-         ORDER BY created_at DESC LIMIT 1000`),
-    one("SELECT MIN(day) AS since, COALESCE(SUM(count), 0) AS total FROM req_stats"),
-    all(`SELECT kind, COUNT(*) AS c, MAX(updated_at) AS fresh, MAX(date) AS max_date,
-                COALESCE(SUM(length(COALESCE(body, ''))), 0) AS chars
-         FROM notes WHERE user_id = ? GROUP BY kind`, uidOf(db)),
-    one(
-      `SELECT (SELECT COUNT(*) FROM users) AS users,
-                (SELECT COUNT(*) FROM passkeys WHERE user_id = ?) AS passkeys,
-                (SELECT MAX(created_at) FROM passkeys WHERE user_id = ?) AS passkey_fresh`,
-      uidOf(db),
-      uidOf(db)
-    ),
-    fetchTableCounts(db),
-    one("SELECT rows_read, rows_written, queries FROM d1_usage WHERE day = ?", utcToday),
-    one("SELECT MIN(day) AS since FROM d1_usage"),
-    dbSizeBytes != null ? Promise.resolve(null) : one(`SELECT
-           (SELECT COALESCE(SUM(length(CAST(COALESCE(body, '') AS BLOB))
-                              + length(CAST(COALESCE(title, '') AS BLOB))
-                              + length(CAST(COALESCE(meta, '') AS BLOB))), 0) FROM notes)
-         + (SELECT COALESCE(SUM(length(COALESCE(data, ''))), 0) FROM files)
-         + (SELECT COALESCE(SUM(length(CAST(COALESCE(body, '') AS BLOB))), 0) FROM reports)
-         + (SELECT COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) FROM history)
-           AS bytes`),
-    sessionPayload(request, env),
-    one(`SELECT COUNT(*) AS c, MAX(collected_at) AS fresh,
-           COALESCE(SUM(CASE WHEN collected_at >= datetime('now', '-26 hours') THEN 1 ELSE 0 END), 0) AS recent
-         FROM news_items`),
-    one(
-      `SELECT (SELECT COUNT(*) FROM shortcut_tokens WHERE user_id = ?) AS tokens,
-           (SELECT MAX(last_used_at) FROM shortcut_tokens WHERE user_id = ?) AS token_fresh,
-           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '\uB2E8\uCD95\uC5B4') AS history_fresh`,
-      uidOf(db),
-      uidOf(db),
-      uidOf(db)
-    ),
-    one(
-      `SELECT
-           (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
-           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '\uC2A4\uD0AC' AND entity = 'events') AS cs_date`,
-      uidOf(db),
-      uidOf(db)
-    ),
-    all("SELECT key, value FROM settings WHERE user_id = ? AND key IN ('pages_usage', 'condition_reset_at')", uidOf(db)),
-    perfHistory(db).catch(() => null),
-    ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, uidOf(db)))
-  ]);
-  const totals = { today: 0, d7: 0, d30: 0, total: reqMeta?.total ?? 0 };
-  const statusMap = /* @__PURE__ */ new Map();
-  const hourlyMap = /* @__PURE__ */ new Map();
-  const dailyMap = /* @__PURE__ */ new Map();
-  const daily30Map = /* @__PURE__ */ new Map();
-  const errDailyMap = /* @__PURE__ */ new Map();
-  const yesterday = dayAgo(1);
-  const prevHourDate = new Date(k.getTime() - 3600 * 1e3);
-  const prevHourDay = prevHourDate.toISOString().slice(0, 10);
-  const prevHour = prevHourDate.getUTCHours();
-  let workersTodayCount = 0;
-  let req24Total = 0;
-  let req24_5xx = 0;
-  let req1hTotal = 0;
-  let req1h_5xx = 0;
-  for (const row of reqRows30d) {
-    const c = Number(row.c) || 0;
-    totals.d30 += c;
-    daily30Map.set(row.day, (daily30Map.get(row.day) || 0) + c);
-    if (row.day > yesterday || row.day === yesterday && Number(row.hour) >= kstHour) {
-      req24Total += c;
-      if (row.status_class === "5xx") req24_5xx += c;
-    }
-    if (row.day === today && Number(row.hour) === kstHour || row.day === prevHourDay && Number(row.hour) === prevHour) {
-      req1hTotal += c;
-      if (row.status_class === "5xx") req1h_5xx += c;
-    }
-    if (row.day >= d14Start) {
-      dailyMap.set(row.day, (dailyMap.get(row.day) || 0) + c);
-      if (row.status_class === "4xx" || row.status_class === "5xx") {
-        errDailyMap.set(row.day, (errDailyMap.get(row.day) || 0) + c);
-      }
-    }
-    if (row.day >= d7Start) {
-      totals.d7 += c;
-      statusMap.set(row.status_class, (statusMap.get(row.status_class) || 0) + c);
-    }
-    if (row.day === today) {
-      totals.today += c;
-      hourlyMap.set(row.hour, (hourlyMap.get(row.hour) || 0) + c);
-    }
-    if (row.day === utcWindowStartDay && row.hour >= 9 || row.day > utcWindowStartDay) {
-      workersTodayCount += c;
-    }
-  }
-  const byStatus = [...statusMap.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([status_class, c]) => ({ status_class, c }));
-  const hourly = [...hourlyMap.entries()].sort((a, b) => Number(a[0]) - Number(b[0])).map(([hour, c]) => ({ hour, c }));
-  const daily = [...dailyMap.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([day, c]) => ({ day, c }));
-  const daily30 = [...daily30Map.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([day, c]) => ({ day, c }));
-  const errDaily = [...errDailyMap.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([day, c]) => ({ day, c }));
-  const counting = { since: reqMeta?.since ?? null };
-  const workersToday = { c: workersTodayCount };
-  const noteDateByKind = new Map(noteKinds.map((n) => [n.kind, n.max_date || null]));
-  const skillEvidence = {
-    qt_date: noteDateByKind.get("qt") || null,
-    briefing_date: noteDateByKind.get("briefing") || null,
-    mail_date: noteDateByKind.get("mail") || null,
-    admindoc_date: noteDateByKind.get("admindoc") || null,
-    report_date: skillExtra?.report_date || null,
-    cs_date: skillExtra?.cs_date || null
-  };
-  const menus = ADMIN_MENU_DEFS.map(([label], i) => {
-    const r = menuRows[i];
-    return {
-      label,
-      count: r?.c ?? null,
-      fresh: r?.fresh ?? null,
-      updated: r?.updated ?? null,
-      bytes: r?.bytes ?? null
-    };
-  });
-  const tables = ADMIN_TABLES.map((name) => ({
-    name,
-    rows: tableCountsRow?.[name] ?? null
-  }));
-  const nextReset = /* @__PURE__ */ new Date();
-  nextReset.setUTCHours(24, 0, 0, 0);
-  const adminSettingMap = new Map((Array.isArray(pagesUsageRow) ? pagesUsageRow : []).map((r) => [r.key, r.value]));
-  let pagesUsage = null;
-  try {
-    const rawPages = adminSettingMap.get("pages_usage");
-    pagesUsage = rawPages ? JSON.parse(rawPages) : null;
-  } catch {
-    pagesUsage = null;
-  }
-  let conditionResetAt = null;
-  try {
-    const rawReset = adminSettingMap.get("condition_reset_at");
-    const parsedReset = rawReset ? JSON.parse(rawReset) : null;
-    if (typeof parsedReset === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(parsedReset)) {
-      conditionResetAt = parsedReset;
-    }
-  } catch {
-    conditionResetAt = null;
-  }
-  const utcMonth = (/* @__PURE__ */ new Date()).toISOString().slice(0, 7);
-  const quota = {
-    limits: CF_LIMITS,
-    pages_builds_used: pagesUsage?.month === utcMonth && Number.isFinite(pagesUsage.builds) ? pagesUsage.builds : null,
-    pages_files_used: Number.isFinite(pagesUsage?.files) ? pagesUsage.files : null,
-    pages_usage_synced_at: pagesUsage?.synced_at ?? null,
-    reset_at: nextReset.toISOString(),
-    // 다음 UTC 자정 = KST 오전 9시
-    workers_requests_today_utc: workersToday?.c ?? 0,
-    d1_rows_read_today_utc: d1Today?.rows_read ?? 0,
-    d1_rows_written_today_utc: d1Today?.rows_written ?? 0,
-    d1_queries_today_utc: d1Today?.queries ?? 0,
-    d1_counting_since: d1Since?.since ?? null,
-    d1_storage_est_bytes: storage?.bytes ?? null,
-    d1_storage_bytes: dbSizeBytes,
-    d1_storage_warn_pct: STORAGE_WARN_PCT,
-    d1_storage_warn: (dbSizeBytes ?? storage?.bytes ?? 0) / CF_LIMITS.d1_storage_per_db_bytes * 100 >= STORAGE_WARN_PCT
-  };
-  const EXTERNAL_PROXY_ROOTS = /* @__PURE__ */ new Set(["news", "weather", "fx", "indices"]);
-  const classifyErrors = (rows) => {
-    let internal5xx = 0, external = 0, clientIgnored = 0;
-    for (const x of rows) {
-      const st = Number(x.status);
-      const msg = String(x.message || "");
-      if (x.root === "client-error" || st >= 400 && st < 500) {
-        clientIgnored++;
-      } else if (EXTERNAL_PROXY_ROOTS.has(x.root) || /rss\s*(?:429|502|503|504)|timeout|upstream|fetch failed/i.test(msg)) {
-        external++;
-      } else if (!Number.isFinite(st) || st >= 500 || st === 0) {
-        internal5xx++;
-      } else {
-        clientIgnored++;
-      }
-    }
-    return { internal_5xx: internal5xx, external, client_ignored: clientIgnored };
-  };
-  const cutoff24 = new Date(Date.now() - 864e5).toISOString().slice(0, 19).replace("T", " ");
-  const cutoff1h = new Date(Date.now() - 36e5).toISOString().slice(0, 19).replace("T", " ");
-  const errors24Rows = apiErrorRows.filter((x) => x.created_at >= cutoff24);
-  const resetActive = !!(conditionResetAt && conditionResetAt >= cutoff1h);
-  const errorsLiveRows = resetActive ? apiErrorRows.filter((x) => x.created_at > conditionResetAt) : apiErrorRows.filter((x) => x.created_at >= cutoff1h);
-  const b24 = classifyErrors(errors24Rows);
-  const bLive = classifyErrors(errorsLiveRows);
-  const ext1h5xx = errDetail.reduce((sum, x) => {
-    const isWin = x.day === today && Number(x.hour) === kstHour || x.day === prevHourDay && Number(x.hour) === prevHour;
-    const root = String(x.path_group || "").replace(/^\/api\//, "").split("/")[0];
-    return isWin && x.status_class === "5xx" && EXTERNAL_PROXY_ROOTS.has(root) ? sum + (Number(x.c) || 0) : sum;
-  }, 0);
-  const req1hInternal5xx = Math.max(0, req1h_5xx - ext1h5xx);
-  return {
-    server_time: (/* @__PURE__ */ new Date()).toISOString(),
-    health: { db_ok: dbOk, db_ms: dbMs, session_exp: sess?.exp ?? null },
-    health_extra: {
-      news: { count: newsHealth?.c ?? null, recent_26h: newsHealth?.recent ?? null, fresh: newsHealth?.fresh ?? null },
-      shortcut: {
-        tokens: shortcutHealth?.tokens ?? null,
-        fresh: shortcutHealth?.token_fresh || shortcutHealth?.history_fresh || null
-      },
-      condition_reset_at: conditionResetAt,
-      errors_24h: errors24Rows.length,
-      errors_24h_breakdown: {
-        ...b24,
-        req_24h_total: req24Total,
-        req_24h_5xx: req24_5xx
-      },
-      errors_live_breakdown: {
-        window_label: resetActive ? "\uCD08\uAE30\uD654 \uC774\uD6C4" : "\uCD5C\uADFC 1h",
-        reset_active: resetActive,
-        reset_at: resetActive ? conditionResetAt : null,
-        ...bLive,
-        req_1h_total: req1hTotal,
-        req_1h_5xx: req1h_5xx,
-        req_1h_internal_5xx: req1hInternal5xx
-      }
-    },
-    skills: skillStatuses(skillEvidence, k),
-    // 성능 실측: 기준선(최적화 전)과 이번 요청의 서버 실측값
-    perf: {
-      baseline: PERF_BASELINE,
-      current: { db_ms: dbMs, stats_ms: Date.now() - tStats },
-      history: perfHist
-    },
-    requests: {
-      counting_since: counting?.since ?? null,
-      today: totals?.today ?? 0,
-      d7: totals?.d7 ?? 0,
-      d30: totals?.d30 ?? 0,
-      total: totals?.total ?? 0,
-      by_group_7d: byGroup,
-      by_status_7d: byStatus,
-      hourly_today: hourly,
-      daily_14d: daily,
-      daily_30d: daily30,
-      errors_14d: errDaily,
-      errors_detail: errDetail
-    },
-    // 에러 원인 정리: api_errors(30일)를 종류별로 묶은 그룹 + 해석
-    error_summary: {
-      total_30d: apiErrorRows.length,
-      total_7d: apiErrorRows.filter((x) => x.created_at >= new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 19).replace("T", " ")).length,
-      groups: summarizeApiErrors(apiErrorRows).slice(0, 20)
-    },
-    quota,
-    menus,
-    note_kinds: noteKinds,
-    users: misc?.users ?? null,
-    passkeys: misc?.passkeys ?? null,
-    passkey_fresh: misc?.passkey_fresh ?? null,
-    tables
-  };
 }
 var ICON_PATHS = /* @__PURE__ */ new Set(["/favicon.ico", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/logo.png"]);
 var ICON_B64 = {
