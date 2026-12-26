@@ -6436,164 +6436,7 @@ async function getNews(tab, { ctx = null, origin = "https://kdj-lighthouse.pages
   }
 }
 
-// src/worker/index.js
-async function handleAdminHistory(request, env, db, url, segs) {
-  if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-  await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
-  if (request.method === "GET" && segs.length === 2) {
-    const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
-    const offset = clampInt(url.searchParams.get("offset"), 0, 0, 1e5);
-    const menu = (url.searchParams.get("menu") || "").trim();
-    const actor = (url.searchParams.get("actor") || "").trim();
-    const q = (url.searchParams.get("q") || "").trim();
-    const from = (url.searchParams.get("from") || "").trim();
-    const to = (url.searchParams.get("to") || "").trim();
-    let where = "user_id = ?";
-    const binds = [uidOf(db)];
-    if (menu) {
-      where += " AND menu = ?";
-      binds.push(menu);
-    }
-    if (actor) {
-      where += " AND actor = ?";
-      binds.push(actor);
-    }
-    if (q) {
-      where += " AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')";
-      binds.push(likePat(q), likePat(q));
-    }
-    if (from) {
-      where += " AND created_at >= ?";
-      binds.push(from);
-    }
-    if (to) {
-      where += " AND created_at <= ?";
-      binds.push(to);
-    }
-    const [rowsRes, countRes, menusRes] = await Promise.all([
-      db.prepare(`SELECT id, created_at, actor, entity, entity_id, menu, title, action,
-                    summary, batch_id, restored_from,
-                    (before_json IS NOT NULL) AS has_before,
-                    (after_json IS NOT NULL) AS has_after
-                  FROM history WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all(),
-      db.prepare(`SELECT COUNT(*) AS c FROM history WHERE ${where}`).bind(...binds).first(),
-      db.prepare("SELECT DISTINCT menu FROM history WHERE user_id = ? ORDER BY menu").bind(uidOf(db)).all()
-    ]);
-    return json({
-      history: rowsRes.results,
-      total: countRes?.c ?? 0,
-      menus: menusRes.results.map((r) => r.menu)
-    });
-  }
-  if (segs.length === 3 && segs[2] === "prune" && request.method === "POST") {
-    const cutoff = historyCutoffIso();
-    const stat = await db.prepare(
-      `SELECT COUNT(*) AS c, MIN(created_at) AS oldest, MAX(created_at) AS newest,
-              COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS bytes
-       FROM history WHERE user_id = ? AND created_at < ?`
-    ).bind(uidOf(db), cutoff).first();
-    const count = stat?.c ?? 0;
-    if (count > 0) {
-      await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?").bind(uidOf(db), cutoff).run();
-      markHistoryPruned(uidOf(db));
-      await recordHistory(db, {
-        actor: "\uC0AC\uC6A9\uC790",
-        entity: "history",
-        entityId: null,
-        menu: "\uAD00\uB9AC",
-        title: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC",
-        action: "\uC0AD\uC81C",
-        summary: `\uC624\uB798\uB41C \uBCC0\uACBD \uAE30\uB85D ${count}\uAC74 \uC815\uB9AC (${HISTORY_RETENTION_DAYS}\uC77C \uC774\uC804, \uBCF5\uC6D0 \uBD88\uAC00)`,
-        before: { pruned: count, cutoff, oldest: stat.oldest, newest: stat.newest },
-        after: null
-      });
-    }
-    return json({
-      ok: true,
-      deleted: count,
-      cutoff,
-      retention_days: HISTORY_RETENTION_DAYS,
-      freed_est_bytes: stat?.bytes ?? 0,
-      oldest: stat?.oldest ?? null,
-      newest: stat?.newest ?? null
-    });
-  }
-  if (segs.length === 4 && segs[3] === "preview" && request.method === "GET") {
-    const id = parsePositiveInt(segs[2]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const mode = url.searchParams.get("mode") === "point" ? "point" : "single";
-    const target = await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).first();
-    if (!target) return json({ error: "not found" }, 404);
-    if (target.entity === "passkeys") {
-      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (target.entity === "files") {
-      return json({ error: "\uC0AD\uC81C\uB41C \uD30C\uC77C\uC740 \uB370\uC774\uD130\uAC00 \uBCF4\uAD00\uB418\uC9C0 \uC54A\uC544 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (target.entity === "history") {
-      return json({ error: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (mode === "single" && isUnrestorableSettingRow(target)) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const rows = mode === "point" ? (await db.prepare(
-      "SELECT id, created_at, actor, menu, title, action, summary FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
-    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : [target];
-    const laterSame = mode === "single" ? (await db.prepare(
-      "SELECT COUNT(*) AS c FROM history WHERE user_id = ? AND entity = ? AND entity_id IS ? AND id > ?"
-    ).bind(uidOf(db), target.entity, target.entity_id, id).first())?.c ?? 0 : 0;
-    return json({
-      mode,
-      count: rows.length,
-      over_limit: rows.length > RESTORE_POINT_LIMIT,
-      later_same_entity: laterSame,
-      items: rows.slice(0, 50).map((r) => ({
-        id: r.id,
-        created_at: r.created_at,
-        actor: r.actor,
-        menu: r.menu,
-        title: r.title,
-        action: r.action,
-        summary: r.summary
-      }))
-    });
-  }
-  if (segs.length === 4 && segs[3] === "restore" && request.method === "POST") {
-    const id = parsePositiveInt(segs[2]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const b = await parseJsonBody(request).catch(() => ({}));
-    const mode = b.mode === "point" ? "point" : "single";
-    const rows = mode === "point" ? (await db.prepare(
-      "SELECT * FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
-    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : (await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).all()).results;
-    if (!rows.length) return json({ error: "not found" }, 404);
-    if (rows.length > RESTORE_POINT_LIMIT) {
-      return json({ error: `\uD55C \uBC88\uC5D0 ${RESTORE_POINT_LIMIT}\uAC74\uAE4C\uC9C0\uB9CC \uBCF5\uC6D0\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uB354 \uCD5C\uADFC \uC2DC\uC810\uC744 \uC120\uD0DD\uD574\uC8FC\uC138\uC694.` }, 400);
-    }
-    if (rows.some((r) => r.entity === "passkeys")) {
-      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (rows.some((r) => r.entity === "files" || r.entity === "history")) {
-      return json({ error: "\uD30C\uC77C \uC0AD\uC81C\xB7\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    if (mode === "single" && isUnrestorableSettingRow(rows[0])) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const restorableRows = mode === "point" ? rows.filter((r) => !isUnrestorableSettingRow(r)) : rows;
-    if (!restorableRows.length) {
-      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    }
-    const batchId = "restore-" + Date.now().toString(36) + "-" + crypto.randomUUID().slice(0, 8);
-    const descs = [];
-    for (const row of restorableRows) {
-      const current = await currentStateOf(db, row);
-      descs.push(...inverseDescs(row, current, batchId, uidOf(db)));
-    }
-    await execBatch(db, descs);
-    return json({ ok: true, restored: restorableRows.length, batch_id: batchId });
-  }
-  return null;
-}
+// src/worker/domains/finance.js
 function fxAverages(txRows, holdingUsdPrincipal) {
   const buys = [];
   const cancelBuckets = /* @__PURE__ */ new Map();
@@ -6746,6 +6589,9 @@ var INDEX_SYMBOLS = [
 ];
 var indicesCache = { at: 0, data: null };
 var indicesLastError = "";
+function getIndicesLastError() {
+  return indicesLastError;
+}
 async function getIndices(db) {
   if (indicesCache.data && Date.now() - indicesCache.at < FX_CACHE_TTL_MS) return indicesCache.data;
   const data = {};
@@ -6798,6 +6644,9 @@ async function fxFromReports(db) {
   return fxPayload(series, last.rate, last.date, "reports");
 }
 var fxLastError = "";
+function getFxLastError() {
+  return fxLastError;
+}
 async function getFx(db) {
   if (fxCache.data && Date.now() - fxCache.at < FX_CACHE_TTL_MS) return fxCache.data;
   let data = null;
@@ -7255,6 +7104,165 @@ async function handleReports(request, env, db, url, segs, actor) {
       { sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ? AND entity_id = ?", binds: [uidOf(db), "reports", id] }
     ]);
     return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
+  }
+  return null;
+}
+
+// src/worker/index.js
+async function handleAdminHistory(request, env, db, url, segs) {
+  if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+  await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
+  if (request.method === "GET" && segs.length === 2) {
+    const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
+    const offset = clampInt(url.searchParams.get("offset"), 0, 0, 1e5);
+    const menu = (url.searchParams.get("menu") || "").trim();
+    const actor = (url.searchParams.get("actor") || "").trim();
+    const q = (url.searchParams.get("q") || "").trim();
+    const from = (url.searchParams.get("from") || "").trim();
+    const to = (url.searchParams.get("to") || "").trim();
+    let where = "user_id = ?";
+    const binds = [uidOf(db)];
+    if (menu) {
+      where += " AND menu = ?";
+      binds.push(menu);
+    }
+    if (actor) {
+      where += " AND actor = ?";
+      binds.push(actor);
+    }
+    if (q) {
+      where += " AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')";
+      binds.push(likePat(q), likePat(q));
+    }
+    if (from) {
+      where += " AND created_at >= ?";
+      binds.push(from);
+    }
+    if (to) {
+      where += " AND created_at <= ?";
+      binds.push(to);
+    }
+    const [rowsRes, countRes, menusRes] = await Promise.all([
+      db.prepare(`SELECT id, created_at, actor, entity, entity_id, menu, title, action,
+                    summary, batch_id, restored_from,
+                    (before_json IS NOT NULL) AS has_before,
+                    (after_json IS NOT NULL) AS has_after
+                  FROM history WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all(),
+      db.prepare(`SELECT COUNT(*) AS c FROM history WHERE ${where}`).bind(...binds).first(),
+      db.prepare("SELECT DISTINCT menu FROM history WHERE user_id = ? ORDER BY menu").bind(uidOf(db)).all()
+    ]);
+    return json({
+      history: rowsRes.results,
+      total: countRes?.c ?? 0,
+      menus: menusRes.results.map((r) => r.menu)
+    });
+  }
+  if (segs.length === 3 && segs[2] === "prune" && request.method === "POST") {
+    const cutoff = historyCutoffIso();
+    const stat = await db.prepare(
+      `SELECT COUNT(*) AS c, MIN(created_at) AS oldest, MAX(created_at) AS newest,
+              COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS bytes
+       FROM history WHERE user_id = ? AND created_at < ?`
+    ).bind(uidOf(db), cutoff).first();
+    const count = stat?.c ?? 0;
+    if (count > 0) {
+      await db.prepare("DELETE FROM history WHERE user_id = ? AND created_at < ?").bind(uidOf(db), cutoff).run();
+      markHistoryPruned(uidOf(db));
+      await recordHistory(db, {
+        actor: "\uC0AC\uC6A9\uC790",
+        entity: "history",
+        entityId: null,
+        menu: "\uAD00\uB9AC",
+        title: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC",
+        action: "\uC0AD\uC81C",
+        summary: `\uC624\uB798\uB41C \uBCC0\uACBD \uAE30\uB85D ${count}\uAC74 \uC815\uB9AC (${HISTORY_RETENTION_DAYS}\uC77C \uC774\uC804, \uBCF5\uC6D0 \uBD88\uAC00)`,
+        before: { pruned: count, cutoff, oldest: stat.oldest, newest: stat.newest },
+        after: null
+      });
+    }
+    return json({
+      ok: true,
+      deleted: count,
+      cutoff,
+      retention_days: HISTORY_RETENTION_DAYS,
+      freed_est_bytes: stat?.bytes ?? 0,
+      oldest: stat?.oldest ?? null,
+      newest: stat?.newest ?? null
+    });
+  }
+  if (segs.length === 4 && segs[3] === "preview" && request.method === "GET") {
+    const id = parsePositiveInt(segs[2]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const mode = url.searchParams.get("mode") === "point" ? "point" : "single";
+    const target = await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).first();
+    if (!target) return json({ error: "not found" }, 404);
+    if (target.entity === "passkeys") {
+      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (target.entity === "files") {
+      return json({ error: "\uC0AD\uC81C\uB41C \uD30C\uC77C\uC740 \uB370\uC774\uD130\uAC00 \uBCF4\uAD00\uB418\uC9C0 \uC54A\uC544 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (target.entity === "history") {
+      return json({ error: "\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (mode === "single" && isUnrestorableSettingRow(target)) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const rows = mode === "point" ? (await db.prepare(
+      "SELECT id, created_at, actor, menu, title, action, summary FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
+    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : [target];
+    const laterSame = mode === "single" ? (await db.prepare(
+      "SELECT COUNT(*) AS c FROM history WHERE user_id = ? AND entity = ? AND entity_id IS ? AND id > ?"
+    ).bind(uidOf(db), target.entity, target.entity_id, id).first())?.c ?? 0 : 0;
+    return json({
+      mode,
+      count: rows.length,
+      over_limit: rows.length > RESTORE_POINT_LIMIT,
+      later_same_entity: laterSame,
+      items: rows.slice(0, 50).map((r) => ({
+        id: r.id,
+        created_at: r.created_at,
+        actor: r.actor,
+        menu: r.menu,
+        title: r.title,
+        action: r.action,
+        summary: r.summary
+      }))
+    });
+  }
+  if (segs.length === 4 && segs[3] === "restore" && request.method === "POST") {
+    const id = parsePositiveInt(segs[2]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const b = await parseJsonBody(request).catch(() => ({}));
+    const mode = b.mode === "point" ? "point" : "single";
+    const rows = mode === "point" ? (await db.prepare(
+      "SELECT * FROM history WHERE user_id = ? AND id >= ? ORDER BY id DESC LIMIT ?"
+    ).bind(uidOf(db), id, RESTORE_POINT_LIMIT + 1).all()).results : (await db.prepare("SELECT * FROM history WHERE user_id = ? AND id = ?").bind(uidOf(db), id).all()).results;
+    if (!rows.length) return json({ error: "not found" }, 404);
+    if (rows.length > RESTORE_POINT_LIMIT) {
+      return json({ error: `\uD55C \uBC88\uC5D0 ${RESTORE_POINT_LIMIT}\uAC74\uAE4C\uC9C0\uB9CC \uBCF5\uC6D0\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uB354 \uCD5C\uADFC \uC2DC\uC810\uC744 \uC120\uD0DD\uD574\uC8FC\uC138\uC694.` }, 400);
+    }
+    if (rows.some((r) => r.entity === "passkeys")) {
+      return json({ error: "\uD328\uC2A4\uD0A4 \uB4F1\uB85D \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (rows.some((r) => r.entity === "files" || r.entity === "history")) {
+      return json({ error: "\uD30C\uC77C \uC0AD\uC81C\xB7\uBCC0\uACBD \uAE30\uB85D \uC815\uB9AC \uAE30\uB85D\uC774 \uD3EC\uD568\uB3FC \uC788\uC5B4 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    if (mode === "single" && isUnrestorableSettingRow(rows[0])) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const restorableRows = mode === "point" ? rows.filter((r) => !isUnrestorableSettingRow(r)) : rows;
+    if (!restorableRows.length) {
+      return json({ error: "\uBCF4\uC548\xB7\uC804\uC6A9 \uC124\uC815 \uAE30\uB85D\uC740 \uBCF5\uC6D0\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    }
+    const batchId = "restore-" + Date.now().toString(36) + "-" + crypto.randomUUID().slice(0, 8);
+    const descs = [];
+    for (const row of restorableRows) {
+      const current = await currentStateOf(db, row);
+      descs.push(...inverseDescs(row, current, batchId, uidOf(db)));
+    }
+    await execBatch(db, descs);
+    return json({ ok: true, restored: restorableRows.length, batch_id: batchId });
   }
   return null;
 }
@@ -9400,10 +9408,10 @@ async function onRequest(context) {
       res = json(await getSummary(db));
     } else if (root === "fx" && request.method === "GET" && segs.length === 1) {
       const fx = await getFx(db);
-      res = fx ? json(fx) : json({ error: "\uD658\uC728 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: fxLastError }, 502);
+      res = fx ? json(fx) : json({ error: "\uD658\uC728 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getFxLastError() }, 502);
     } else if (root === "indices" && request.method === "GET" && segs.length === 1) {
       const indices = await getIndices(db);
-      res = indices ? json(indices) : json({ error: "\uC9C0\uC218 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: indicesLastError }, 502);
+      res = indices ? json(indices) : json({ error: "\uC9C0\uC218 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getIndicesLastError() }, 502);
     } else if (root === "weather" && request.method === "GET" && segs.length === 1) {
       const weather = await getWeather(env, db);
       res = weather ? json(weather) : json({ error: "\uB0A0\uC528 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getWeatherLastError() }, 502);
