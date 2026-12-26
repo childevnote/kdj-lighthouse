@@ -168,10 +168,10 @@ export async function recordHistory(db, entry) {
   await maybePruneHistory(db);
 }
 
-// 변경 기록 보관 정책: 최근 90일만 유지 (복원은 최근 90일 기록만 가능).
+// 변경 기록 보관 정책: 최근 2일만 유지 (복원은 최근 2일 기록만 가능).
 // 쓰기 시점에 기회적으로 소량 정리한다 (isolate당 6시간에 1회, 1회 최대 500건).
 // 수동 전체 정리는 관리 페이지 버튼(POST /api/admin/history/prune).
-export const HISTORY_RETENTION_DAYS = 90;
+export const HISTORY_RETENTION_DAYS = 2;
 export const historyCutoffIso = () =>
   new Date(Date.now() - HISTORY_RETENTION_DAYS * 86400000).toISOString();
 const HISTORY_PRUNE_CACHE_MAX = 256;

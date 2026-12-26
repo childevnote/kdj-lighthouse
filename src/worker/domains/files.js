@@ -197,7 +197,7 @@ export async function handleFiles(request, db, segs, actor, env) {
 
 // ---- DB 용량 관리 (세션 전용) ----
 // 실측: D1 쿼리 결과 meta.size_after (DB 전체 크기). 없으면 테이블별 바이트 합산 추정.
-// 데이터 자동 삭제는 하지 않는다. history 90일 보관 정리와 파일 개별 삭제만 제공.
+// 데이터 자동 삭제는 하지 않는다. history 2일 보관 정리와 파일 개별 삭제만 제공.
 
 // 큰 텍스트 컬럼 기준 테이블별 추정 바이트 식 (dbstat 불가 시 폴백)
 const TABLE_BYTES_EXPRS = {

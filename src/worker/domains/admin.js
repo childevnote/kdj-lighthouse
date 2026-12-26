@@ -99,7 +99,7 @@ export async function handleAdminHistory(request, env, db, url, segs) {
     });
   }
 
-  // 오래된 변경 기록 수동 정리 (90일 지난 기록 전체 삭제, 세션 전용은 위에서 검사)
+  // 오래된 변경 기록 수동 정리 (2일 지난 기록 전체 삭제, 세션 전용은 위에서 검사)
   if (segs.length === 3 && segs[2] === "prune" && request.method === "POST") {
     const cutoff = historyCutoffIso();
     const stat = await db.prepare(
