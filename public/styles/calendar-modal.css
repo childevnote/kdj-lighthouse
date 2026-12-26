@@ -253,6 +253,10 @@ html.dark .tag-sky { background: #224252; color: #93cbe8; }
 html.dark .cal-chip.tag-flame { background: #431407; color: #fb923c; }
 .tag-flame { background: #f7e0cd; color: #8a4520; }
 html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
+.cal-chip.tag-holiday { background: #fbd5d5; color: #991b1b; }
+html.dark .cal-chip.tag-holiday { background: #450a0a; color: #fca5a5; }
+.tag-holiday { background: #f7d5d0; color: #7f1d1d; }
+html.dark .tag-holiday { background: #5e2a24; color: #f0a8a0; }
 .cal-chip.done { opacity: .8; }
 .event-item.done .event-title { color: var(--muted-foreground); }
 .event-check { width: 20px; height: 20px; margin-top: 2px; flex-shrink: 0; cursor: pointer; accent-color: var(--foreground); }

@@ -199,6 +199,8 @@ const ip = (addr) => ({ "cf-connecting-ip": addr });
   check("토큰 PUT settings 허용", (await sCall("PUT", "/api/settings", { theme: "dark" }, TOKEN)).status === 200);
   check("토큰 session_version 변경 차단 403", (await sCall("PUT", "/api/settings", { session_version: 99 }, TOKEN)).status === 403);
   check("토큰 registry applied 허용 경로 (없는 id 404)", (await sCall("POST", "/api/registry/9999/applied", {}, TOKEN)).status === 404);
+  check("토큰 POST events 허용 (공휴일 등 일정 등록)", (await sCall("POST", "/api/events", { title: "한글날", date: "2027-10-09", category: "공휴일", priority: "중요도1" }, TOKEN)).status === 200);
+  check("토큰 DELETE events 차단 403", (await sCall("DELETE", "/api/events/1", undefined, TOKEN)).status === 403);
 
   const bk = await sCall("GET", "/api/admin/backup", undefined, mkCookie());
   check("백업 다운로드 200 + attachment", bk.status === 200 && (bk.headers.get("content-disposition") || "").includes("kdj-backup-"));

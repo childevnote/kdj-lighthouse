@@ -15,7 +15,7 @@ const EVENT_CATEGORIES = [
   "데이트", "회사", "약속", "시험", "교회", "일정", "가족", "마라톤", "생일",
   "구독", "여행", "카드값", "러닝", "예약", "리마인드", "기록", "할일",
   "일일회고", "회의록", "독서", "운동", "병원", "경조사", "맛집", "채용마감",
-  "취업", "마감", "만남",
+  "취업", "마감", "만남", "공휴일",
 ];
 
 const CATEGORY_NOTION_COLOR = {
@@ -26,7 +26,7 @@ const CATEGORY_NOTION_COLOR = {
   "할일": "amber", "일일회고": "steel", "회의록": "graphite", "독서": "olive",
   "운동": "lime", "병원": "cyan", "경조사": "peach", "맛집": "coral",
   "채용마감": "gold", "취업": "teal", "마감": "scarlet", "만남": "sky",
-  "대회": "flame", "기타": "gray", "기본": "default",
+  "대회": "flame", "기타": "gray", "기본": "default", "공휴일": "holiday",
 };
 
 const PRIORITIES = ["중요도1", "중요도2", "기록"];

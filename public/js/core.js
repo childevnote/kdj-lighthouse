@@ -29,7 +29,7 @@ export const NOTION_TAG_FG = {
   yellow: "#cb912f", green: "#448361", blue: "#337ea9", purple: "#9065b0",
   pink: "#c14c8a", red: "#d44c47",
   "orange-deep": "#e8590c", violet: "#7c3aed",
-  indigo: "#4f46e5", mint: "#0d9488", crimson: "#be123c", slate: "#64748b", rose: "#e11d78", lavender: "#a78bca", amber: "#d97706", steel: "#5b7a99", graphite: "#525252", olive: "#65a30d", lime: "#84cc16", cyan: "#0891b2", peach: "#f08c4a", coral: "#f0654a", gold: "#b8860b", teal: "#0f766e", scarlet: "#dc2626", sky: "#0284c7", flame: "#ea580c",
+  indigo: "#4f46e5", mint: "#0d9488", crimson: "#be123c", slate: "#64748b", rose: "#e11d78", lavender: "#a78bca", amber: "#d97706", steel: "#5b7a99", graphite: "#525252", olive: "#65a30d", lime: "#84cc16", cyan: "#0891b2", peach: "#f08c4a", coral: "#f0654a", gold: "#b8860b", teal: "#0f766e", scarlet: "#dc2626", sky: "#0284c7", flame: "#ea580c", holiday: "#b91c1c",
 };
 
 export const DOW = ["일", "월", "화", "수", "목", "금", "토"];

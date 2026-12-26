@@ -85,6 +85,7 @@ export function tokenAllowed(method, segs) {
   if (method === "PUT" && root === "notes" && segs.length === 2) return true;
   if (method === "POST" && root === "expenses" && segs.length === 1) return true;
   if (method === "PATCH" && root === "expenses" && segs.length === 2) return true;
+  if (method === "POST" && root === "events" && segs.length === 1) return true;
   if (method === "PATCH" && root === "events" && segs.length === 2) return true;
   if (method === "PUT" && root === "settings" && segs.length <= 2) return true;
   if (method === "POST" && root === "registry" && segs.length === 3 && segs[2] === "applied") return true;
