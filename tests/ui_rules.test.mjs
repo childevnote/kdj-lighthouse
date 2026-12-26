@@ -2,7 +2,8 @@
 // 실행: node tests/ui_rules.test.mjs
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { createChecker } from "./helpers/test_env.mjs";
-import { expenseNet, listCountHtml, pagerHtml, pnlDiffByDate, signedWon } from "../public/js/core.js";
+import { api, expenseNet, invalidateExpenses, listCountHtml, loadExpensesMonth, pagerHtml, pnlDiffByDate, signedWon } from "../public/js/core.js";
+import { donutChart } from "../public/js/ui.js";
 import { filterChips, pageHead } from "../public/js/components.js";
 
 const { check, finish } = createChecker();
@@ -1098,6 +1099,71 @@ const readText = (relPath) => {
     && rulesDoc.includes("모바일 터치 판정·타깃 실측 기준")
     && rulesDoc.includes("모바일 문구·필터·시트 가독성")
     && rulesDoc.includes("회귀 테스트 가드"));
+}
+
+// ---------- absorbed_p0_and_audit_ui ----------
+{
+  const defaultHtml = donutChart([{ label: "식비", value: 15000 }]);
+  check("donutChart 기본값은 원화 표기 유지", defaultHtml.includes("15,000원") && defaultHtml.includes("2만원"));
+  const countHtml = donutChart([{ label: "회사", value: 12 }], { fmt: (v) => `${v}건`, shortFmt: (v) => `${v}건` });
+  check("donutChart 커스텀 단위(건) 지정 시 '원' 미표기", countHtml.includes("12건") && !countHtml.includes("원"), countHtml);
+
+  invalidateExpenses();
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async (url) => {
+      calls++;
+      if (String(url).includes("/api/conflict-test")) {
+        return new Response(JSON.stringify({ error: "다른 곳에서 먼저 수정되었습니다.", code: "version_conflict", version: 3 }), {
+          status: 409, headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({
+        month: "2026-12", months: [{ m: "2026-12", net: 10000 }], expenses: [{ id: 1, name: "커피", amount: 5000 }],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const summaryData = await loadExpensesMonth("2026-12", { includeSummary: true });
+    const rowsData = await loadExpensesMonth("2026-12");
+    check("loadExpensesMonth summary 후 rows 조회는 동일 배열 참조 공유", calls === 1 && summaryData.expenses === rowsData, `calls=${calls}`);
+    rowsData.push({ id: 2, name: "점심", amount: 10000 });
+    const summaryAgain = await loadExpensesMonth("2026-12", { includeSummary: true });
+    check("rows 변이가 summary 캐시에 즉시 반영(낙관적 업데이트)", summaryAgain.expenses.length === 2, `len=${summaryAgain.expenses.length}`);
+    let caught = null;
+    try { await api("/api/conflict-test"); } catch (e) { caught = e; }
+    check("throwFriendly가 status=409, code='version_conflict', version=3 보존",
+      caught?.status === 409 && caught?.code === "version_conflict" && caught?.version === 3);
+  } finally {
+    globalThis.fetch = origFetch;
+    invalidateExpenses();
+  }
+
+  const notesSrc = readText("../public/js/views/notes.js");
+  const workoutSrc = readText("../public/js/views/workout.js");
+  const editorSrc = readText("../public/js/editor.js");
+  const calSrc = readText("../public/js/views/calendar.js");
+  const adminSrc = readText("../public/js/views/admin.js");
+  const swSrc = readText("../public/sw.js");
+  const css = readText("../public/style.css");
+  check("notes.js sortHeadHtml이 col.key/col.label을 esc()로 이스케이프",
+    notesSrc.includes('data-sort="${esc(col.key)}"') && notesSrc.includes('>${esc(col.label)}${arrow}</button>'));
+  check("workout.js 요약 카드가 routine.title을 esc()로 이스케이프",
+    workoutSrc.includes("DAY ${routine.day} ${esc(routine.title)}"));
+  check("workout.js bind()가 data-routine-day-add와 data-routine-day-delete 클릭을 바인딩",
+    workoutSrc.includes('querySelector("[data-routine-day-add]")?.addEventListener("click"') &&
+    workoutSrc.includes('querySelector("[data-routine-day-delete]")?.addEventListener("click"'));
+  check("editor.js 링크 삽입이 안전 프로토콜만 허용",
+    editorSrc.includes("/^(https?:\\/\\/|mailto:|\\/|#)/i.test(url)"));
+  check("calendar.js 칸반 드롭이 PATCH 응답 version을 반영하고 도넛에 건 단위 전달",
+    calSrc.includes("if (r?.version != null)") && calSrc.includes("fmt: (v) => `${v}건`"));
+  check("admin.js admindoc 파일 참조 링크가 /admin?tab=docs/${id} 형태를 만들지 않음",
+    adminSrc.includes('r.kind === "admindoc" ? NOTE_KIND_ROUTE[r.kind] : `${NOTE_KIND_ROUTE[r.kind]}/${r.id}`'));
+  check("admin.js parseDbTime Z/오프셋 유지", adminSrc.includes("/(?:Z|[+-]\\d{2}:?\\d{2})$/i.test(v)"));
+  check("sw.js redirect/login/no-store 캐시 차단",
+    swSrc.includes("!res.redirected") && swSrc.includes("no-store|private") && swSrc.includes('pathname === "/login"'));
+  check("style.css 미정의 토큰 및 오용 --accent 제거",
+    !/--(?:destructive|danger|surface|surface-muted|text|accent-soft)\b/.test(css)
+    && !css.includes("var(--accent, #1e40af)"));
 }
 
 finish();

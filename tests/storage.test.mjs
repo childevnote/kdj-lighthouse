@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { fileName } from "../public/js/components.js";
-import { HOST, createTestDb, createEnv, createChecker } from "./helpers/test_env.mjs";
+import { HOST, createTestDb, wrapDb, createEnv, createChecker } from "./helpers/test_env.mjs";
 
 const sqlite = createTestDb();
 const env = createEnv(sqlite);
@@ -147,5 +147,54 @@ check("파일 목록 크기·형식 뱃지", adminSrc.includes("file-badges") &&
 check("파일명 말줄임 CSS", cssSrc.includes(".file-name-base { overflow: hidden; text-overflow: ellipsis;") &&
   cssSrc.includes(".file-name-ext { flex-shrink: 0;"));
 check("세로 전환 빈 공간 방지", cssSrc.includes(".hist-item .event-main { flex: 1 1 auto; }"));
+
+// dbstat 미지원(프로덕션 D1) 환경 폴백 + migrate-r2 숫자 JSON limit (p0_fixes 병합)
+{
+  const sDb = createTestDb();
+  const baseDb = wrapDb(sDb);
+  const noDbstatEnv = createEnv(sDb, {
+    DB: {
+      prepare(sql) {
+        if (/\bdbstat\b/i.test(sql)) {
+          return {
+            bind() { return this; },
+            async all() { throw new Error("no such table: dbstat"); },
+            async first() { throw new Error("no such table: dbstat"); },
+            async run() { throw new Error("no such table: dbstat"); },
+          };
+        }
+        return baseDb.prepare(sql);
+      },
+    },
+  });
+  const res = await worker.fetch(new Request(HOST + "/api/admin/storage", {
+    headers: { cookie },
+  }), noDbstatEnv, {});
+  const data = await res.json();
+  check("dbstat 불가 시 /api/admin/storage가 200으로 응답", res.status === 200, `status=${res.status}`);
+  check("dbstat 폴백 tables_source=estimate 및 tables 배열 반환",
+    data.tables_source === "estimate" && Array.isArray(data.tables) && data.tables.length > 10,
+    `source=${data.tables_source}, count=${data.tables?.length}`);
+
+  const b64 = Buffer.from("hello").toString("base64");
+  sDb.prepare("INSERT INTO files (user_id, name, mime, size, data) VALUES (1, 'a.txt', 'text/plain', 5, ?)").run(b64);
+  sDb.prepare("INSERT INTO files (user_id, name, mime, size, data) VALUES (1, 'b.txt', 'text/plain', 5, ?)").run(b64);
+  const putKeys = [];
+  const r2Env = createEnv(sDb, {
+    FILES_BUCKET: {
+      async put(k) { putKeys.push(k); },
+      async delete() {},
+    },
+  });
+  const migRes = await worker.fetch(new Request(HOST + "/api/admin/files/migrate-r2", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ limit: 1 }),
+  }), r2Env, {});
+  const migData = await migRes.json();
+  check("migrate-r2가 숫자 JSON limit:1을 반영해 1건만 이관",
+    migRes.status === 200 && migData.migrated === 1 && migData.remaining === 1 && putKeys.length === 1,
+    JSON.stringify(migData));
+}
 
 finish();

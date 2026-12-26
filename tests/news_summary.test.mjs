@@ -185,4 +185,22 @@ const { check, finish } = createChecker();
     cron.includes("MAX_SUMMARIZE_PER_RUN"));
 }
 
+// news-cron apiclick / trends URL 검증 (javascript: / 사설 IP 차단, audit_fixes 병합)
+{
+  const { parseRssItems, parseTrendsItems } = await import("../scripts/news-cron/worker.js");
+  const rss = `<rss><channel>
+    <item><title>JS</title><link>https://www.bing.com/news/apiclick.aspx?url=${encodeURIComponent("javascript:alert(1)")}</link></item>
+    <item><title>Priv</title><link>https://www.bing.com/news/apiclick.aspx?url=${encodeURIComponent("http://127.0.0.1/secret")}</link></item>
+    <item><title>Ok</title><link>https://www.bing.com/news/apiclick.aspx?url=${encodeURIComponent("https://example.com/news/1")}</link></item>
+  </channel></rss>`;
+  const items = parseRssItems(rss, { source: "test" });
+  check("news-cron apiclick 비공개·비http URL 차단",
+    items.length === 1 && items[0].link === "https://example.com/news/1", JSON.stringify(items));
+
+  const trends = `<rss><channel><item><title>T</title><link>javascript:alert(1)</link><ht:news_item><ht:news_item_url>http://169.254.169.254/latest</ht:news_item_url><ht:news_item_title>X</ht:news_item_title></ht:news_item></item></channel></rss>`;
+  const tItems = parseTrendsItems(trends);
+  check("news-cron trends 비공개·비http URL 안전 폴백",
+    tItems.length === 1 && tItems[0].link === "https://trends.google.com/trending?geo=KR", JSON.stringify(tItems));
+}
+
 finish();

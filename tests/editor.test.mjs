@@ -278,4 +278,20 @@ check("코드 밖 마크다운·수식은 정상 동작",
     (notesSrc.match(/destroyActiveEditor\(\)/g) || []).length >= 7);
 }
 
+// mdInline 인라인 수식 보호 + URL 특수문자/태그 파싱 (p0_fixes·audit_fixes 병합)
+{
+  const mathHtml = mdInline("$a * b * c$ 그리고 $x__1__$ **굵게**");
+  check("인라인 수식 안 * 가 <em>으로 깨지지 않음",
+    mathHtml.includes('data-tex="a * b * c">a * b * c</span>') && !mathHtml.includes("<em>"), mathHtml);
+  check("인라인 수식 안 __ 가 <strong>으로 깨지지 않고 밖의 **굵게**만 강조",
+    mathHtml.includes('data-tex="x__1__">x__1__</span>') && mathHtml.includes("<strong>굵게</strong>"), mathHtml);
+
+  const md = '[링크](https://example.com/a__b*c*$x$) <date start="2026-12-23"/> <todo checked="true">할일</todo> <video src="/api/files/1" controls></video>';
+  const html = renderMarkdown(md);
+  check("mdInline URL 특수문자 보존",
+    html.includes('href="https://example.com/a__b*c*$x$"'), html);
+  check("mdInline date/todo/video 태그 렌더링",
+    html.includes("md-date-mention") && html.includes("☑ 할일") && html.includes('<video src="/api/files/1"'), html);
+}
+
 finish();

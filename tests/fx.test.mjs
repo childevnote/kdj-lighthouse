@@ -125,6 +125,25 @@ async function freshWorker(tag) {
     r.status === 200 && r.data.source === "reports" && r.data.rate === 1351.2, JSON.stringify(r.data));
 }
 
+// 4-2) FX 리포트 폴백 크로스유저 캐시 격리 (p0_fixes 병합)
+{
+  const { sqlite, env } = await freshWorker("isolation");
+  sqlite.prepare("INSERT OR IGNORE INTO users (id, email, display_name) VALUES (2, 'user2@example.com', 'user2')").run();
+  sqlite.prepare("INSERT OR REPLACE INTO reports (user_id, date, kind, fx_rate) VALUES (1, '2026-12-25', '총수익률', 1350)").run();
+  sqlite.prepare("INSERT OR REPLACE INTO reports (user_id, date, kind, fx_rate) VALUES (2, '2026-12-25', '총수익률', 1420)").run();
+  const { sessionCookie } = await import("../src/worker/lib/auth.js");
+  const wMod = (await import("../public/_worker.js?fx=isolation")).default;
+  const c1 = (await sessionCookie(env, 1)).split(";")[0];
+  const c2 = (await sessionCookie(env, 2)).split(";")[0];
+  mockFetch(() => { throw new Error("fx upstream down"); });
+  const r1 = await wMod.fetch(new Request(HOST + "/api/fx", { headers: { cookie: c1 } }), env, {});
+  const d1 = await r1.json();
+  const r2 = await wMod.fetch(new Request(HOST + "/api/fx", { headers: { cookie: c2 } }), env, {});
+  const d2 = await r2.json();
+  check("FX 리포트 폴백 사용자 1은 1350 반환", r1.status === 200 && d1.rate === 1350 && d1.source === "reports", JSON.stringify(d1));
+  check("FX 리포트 폴백 사용자 2는 1420 반환 (캐시 누출 없음)", r2.status === 200 && d2.rate === 1420 && d2.source === "reports", JSON.stringify(d2));
+}
+
 // 5) 토글 설정 저장 + 변경 기록
 {
   const { sqlite, call } = await freshWorker("settings");

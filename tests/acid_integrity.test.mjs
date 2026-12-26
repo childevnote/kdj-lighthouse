@@ -1,6 +1,7 @@
 // ACID 무결성 검증: 원자 batch·멱등 키·날짜/실지출 검증·백업 왕복
 // 실행: node tests/acid_integrity.test.mjs
 import worker from "../public/_worker.js";
+import { execBatch } from "../src/worker/lib/db.js";
 import { createHmac } from "node:crypto";
 const _payload = `v1.${Date.now() + 86400000}`;
 const _sig = createHmac("sha256", "test-secret").update(_payload).digest("base64url");
@@ -145,5 +146,32 @@ r = await call("POST", "/api/admin/backup/import", JSON.stringify(tampered), { c
 check("변조된 session_version 백업 복원 후에도 2 유지",
   r.status === 200 && JSON.parse(sqlite.prepare(
     "SELECT value FROM settings WHERE user_id = 1 AND key = 'session_version'").get()?.value || "0") === 2);
+
+// execBatch 네이티브 D1 인터페이스 호환 + notes/:id/column 낙관적 잠금 409 (p0_fixes 병합)
+{
+  const received = [];
+  const nativeD1 = {
+    prepare(sql) {
+      return { sql, binds: [], bind(...a) { this.binds = a; return this; } };
+    },
+    async batch(stmts) {
+      for (const s of stmts) received.push(s);
+      return stmts.map(() => ({ meta: { changes: 1 } }));
+    },
+  };
+  await execBatch(nativeD1, [{ sql: "UPDATE t SET a = ?", binds: [42] }]);
+  check("execBatch가 네이티브 D1 batch에 prepare/bind된 문장을 전달",
+    received.length === 1 && received[0].sql === "UPDATE t SET a = ?" && received[0].binds[0] === 42);
+
+  const colRes = await call("POST", "/api/notes/columns", { kind: "worklog", label: "상태", mode: "sort" }, { cookie: V2_COOKIE });
+  const colId = colRes.data.column?.id;
+  const nRes = await call("POST", "/api/notes", { kind: "worklog", title: "잠금 테스트", date: "2026-12-26", body: "본문" }, { cookie: V2_COOKIE });
+  const badPatch = await call("PATCH", `/api/notes/${nRes.data.id}/column`, { column_id: colId, value: "진행중", expected_version: 99 }, { cookie: V2_COOKIE });
+  check("PATCH /api/notes/:id/column 잘못된 expected_version 시 409 version_conflict",
+    badPatch.status === 409 && badPatch.data.code === "version_conflict", `status=${badPatch.status}`);
+  const okPatch = await call("PATCH", `/api/notes/${nRes.data.id}/column`, { column_id: colId, value: "진행중", expected_version: 1 }, { cookie: V2_COOKIE });
+  check("PATCH /api/notes/:id/column 일치한 expected_version 시 200 및 version 증가",
+    okPatch.status === 200 && okPatch.data.version === 2, JSON.stringify(okPatch.data));
+}
 
 finish();

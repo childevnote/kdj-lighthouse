@@ -1640,4 +1640,67 @@ check("요약 카드 글자·바 배치 통일",
     && histCount() === afterSecondHist + 1);
 }
 
+// NULL exercise_id 기존 행 갱신 + workout_plan 동시성 충돌(409) (p0_fixes·audit_fixes 병합)
+{
+  const kstToday = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+  sqlite.prepare(
+    `INSERT INTO workout_logs (user_id, date, exercise, exercise_id, set_no, weight, reps, to_failure, done, created_at, updated_at)
+     VALUES (1, ?, '벤치프레스', NULL, 1, 60, 10, 0, 1, ?, ?)`
+  ).run(kstToday, kstToday + "T00:00:00Z", kstToday + "T00:00:00Z");
+  const upRes = await call("PUT", "/api/workouts", {
+    date: kstToday, exercise: "벤치프레스", exercise_id: "db:10", set_no: 1, weight: 65, reps: 10, done: true,
+  });
+  check("PUT /api/workouts 기존 NULL exercise_id 행을 200으로 갱신",
+    upRes.status === 200 && upRes.data?.item?.weight === 65 && upRes.data?.item?.exercise_id === "db:10",
+    JSON.stringify(upRes.data));
+
+  const wDomainSrc = readFileSync(new URL("../src/worker/domains/workouts.js", import.meta.url), "utf8");
+  check("workout_plan WHERE value IS ? 낙관적 잠금 및 409",
+    wDomainSrc.includes("WHERE user_id = ? AND key = 'workout_plan' AND value IS ?")
+    && wDomainSrc.includes('code: "version_conflict"'));
+  check("workout_logs 신규 INSERT에서 ON CONFLICT(id) DO UPDATE 제거",
+    !wDomainSrc.includes("ON CONFLICT(id) DO UPDATE"));
+
+  const basePlan = { rest: true, restDows: [0], offset: 0, extra: {}, sets: {}, name: "기본" };
+  const init = await call("PUT", "/api/workouts/plan", basePlan);
+  check("workout_plan 초기 저장 200", init.status === 200);
+  let mutatedOnce = false;
+  const raceEnv = {
+    ...env,
+    DB: {
+      prepare(sql) {
+        const stmt = env.DB.prepare(sql);
+        if (sql.includes("SELECT key, value FROM settings WHERE user_id = ? AND key = 'workout_plan'")) {
+          const wrap = (s) => ({
+            bind: (...args) => wrap(s.bind(...args)),
+            async all() {
+              const res = await s.all();
+              if (!mutatedOnce) {
+                mutatedOnce = true;
+                sqlite.prepare("UPDATE settings SET value = ? WHERE user_id = 1 AND key = 'workout_plan'")
+                  .run(JSON.stringify({ ...init.data.plan, name: "다른탭수정" }));
+              }
+              return res;
+            },
+            first: () => s.first(),
+            run: () => s.run(),
+          });
+          return wrap(stmt);
+        }
+        return stmt;
+      },
+      batch: env.DB.batch ? (stmts) => env.DB.batch(stmts) : undefined,
+    },
+  };
+  const rConflict = await worker.fetch(new Request(HOST + "/api/workouts/plan", {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ ...basePlan, name: "충돌시도" }),
+  }), raceEnv, {});
+  const cData = await rConflict.json().catch(() => null);
+  check("workout_plan 실제 동시 수정 409 충돌",
+    rConflict.status === 409 && cData?.code === "version_conflict",
+    JSON.stringify({ status: rConflict.status, data: cData }));
+}
+
 finish();

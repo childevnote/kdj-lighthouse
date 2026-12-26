@@ -195,4 +195,55 @@ sqlite.prepare(`INSERT INTO reports (user_id, date, kind, body)
 r = await call("GET", "/api/reports?q=채권ETF");
 check("리포트 본문 검색", r.data.reports.length === 1 && r.data.reports[0].snippet.includes("채권ETF"));
 
+// worklog 110+ 태그·손상 meta 방어 + notes meta JSON 검증 + 월별 지출 조회/폴백/단건 (audit_fixes 병합)
+{
+  const aDb = createTestDb();
+  const aEnv = createEnv(aDb);
+  const aCall = async (method, path, body) => {
+    const res = await worker.fetch(new Request(HOST + path, {
+      method,
+      headers: { "content-type": "application/json", cookie: SESSION_COOKIE },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }), aEnv, {});
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  aDb.prepare(
+    `INSERT INTO notes (user_id, kind, title, date, body, meta, created_at, updated_at)
+     VALUES (1, 'worklog', '손상메타', '2026-12-01', '본문', '{bad-json', '2026-12-01', '2026-12-01')`
+  ).run();
+  aDb.prepare(
+    `INSERT INTO notes (user_id, kind, title, date, body, meta, created_at, updated_at)
+     VALUES (1, 'worklog', '정상메타', '2026-12-02', '본문', '{"종류":"[\\"업무\\",\\"환경\\"]"}', '2026-12-02', '2026-12-02')`
+  ).run();
+  const manyTags = Array.from({ length: 110 }, (_, i) => `태그${i}`).concat("업무").join(",");
+  const rTag = await aCall("GET", `/api/notes?kind=worklog&tags=${encodeURIComponent(manyTags)}`);
+  check("worklog 110개 이상 태그 필터·손상 meta 방어",
+    rTag.status === 200 && rTag.data?.notes?.some((n) => n.title === "정상메타"));
+  check("worklog 손상 meta 정렬 200", (await aCall("GET", "/api/notes?kind=worklog&sort=tag&dir=asc")).status === 200);
+  check("POST /api/notes 손상 meta 400", (await aCall("POST", "/api/notes", { kind: "qt", title: "잘못된메타", meta: "{broken" })).status === 400);
+  const okNote = await aCall("POST", "/api/notes", { kind: "qt", title: "정상노트", meta: JSON.stringify({ passage: "창1:1" }) });
+  check("POST /api/notes 정상 meta 200", okNote.status === 200 && okNote.data?.id > 0);
+  check("PUT /api/notes 손상 meta 400", (await aCall("PUT", `/api/notes/${okNote.data.id}`, { title: "수정", meta: "{broken" })).status === 400);
+
+  aDb.prepare(
+    `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime, category, method, io, month)
+     VALUES (1, '전월', '2026-11-10T10:00', 10000, 10000, 500, 200, '식비', '신용카드', '지출', '2026-11')`
+  ).run();
+  const idCur = Number(aDb.prepare(
+    `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime, category, method, io, month)
+     VALUES (1, '당월', '2026-12-15T12:00', 8000, 8000, 300, 100, '카페', '토스페이', '지출', '2026-12')`
+  ).run().lastInsertRowid);
+  const rMonth = await aCall("GET", "/api/expenses?month=2026-12&include_summary=1");
+  check("expenses 월별 조회·요약 합계 일치",
+    rMonth.status === 200 && rMonth.data?.expenses?.length === 1 && rMonth.data.expenses[0].name === "당월"
+    && rMonth.data?.months?.find((x) => x.m === "2026-11")?.net === 9300
+    && rMonth.data?.months?.find((x) => x.m === "2026-12")?.net === 7600,
+    JSON.stringify(rMonth.data));
+  const rFallback = await aCall("GET", "/api/expenses?month=2027-01&include_summary=1");
+  check("expenses 빈 월 요청 시 최신 월 폴백",
+    rFallback.status === 200 && rFallback.data?.month === "2026-12" && rFallback.data?.expenses?.length === 1);
+  const rId = await aCall("GET", `/api/expenses?id=${idCur}`);
+  check("expenses id 단건 조회", rId.status === 200 && rId.data?.expenses?.[0]?.id === idCur);
+}
+
 finish();

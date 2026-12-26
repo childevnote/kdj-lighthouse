@@ -229,6 +229,30 @@ const omPlace = (temp, code) => ({
   check("날씨 타임아웃 + 깨진 응답 전부 실패 → 502", r.status === 502, JSON.stringify(r.data));
 }
 
+// 3-2) 크로스유저 캐시 격리 (업스트림 실패 시 타 사용자 stale 장소 누출 방지, p0_fixes 병합)
+{
+  const { sqlite, env } = await freshWorker("isolation");
+  sqlite.prepare("INSERT OR IGNORE INTO users (id, email, display_name) VALUES (2, 'user2@example.com', 'user2')").run();
+  sqlite.prepare("INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (1, 'weather_places', ?)")
+    .run(JSON.stringify([{ id: "busan", name: "부산", lat: 35.1796, lon: 129.0756, wttr: "Busan" }]));
+  sqlite.prepare("INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (2, 'weather_places', ?)")
+    .run(JSON.stringify([{ id: "jeju", name: "제주", lat: 33.4996, lon: 126.5312, wttr: "Jeju" }]));
+  const { sessionCookie } = await import("../src/worker/lib/auth.js");
+  const wMod = (await import("../public/_worker.js?weather=isolation")).default;
+  const c1 = (await sessionCookie(env, 1)).split(";")[0];
+  const c2 = (await sessionCookie(env, 2)).split(";")[0];
+  mockFetch(() => jsonRes({
+    current: { temperature_2m: 15, apparent_temperature: 14, relative_humidity_2m: 50, weather_code: 0, wind_speed_10m: 5, is_day: 1 },
+    daily: { time: ["2026-12-26"], weather_code: [0], temperature_2m_max: [18], temperature_2m_min: [10], precipitation_probability_max: [10], sunrise: ["2026-12-26T07:30"], sunset: ["2026-12-26T17:20"] },
+  }));
+  const r1 = await wMod.fetch(new Request(HOST + "/api/weather", { headers: { cookie: c1 } }), env, {});
+  const d1 = await r1.json();
+  check("사용자 1 날씨 조회 성공(부산)", r1.status === 200 && d1.locations?.[0]?.id === "busan");
+  mockFetch(() => { throw new Error("upstream down"); });
+  const r2 = await wMod.fetch(new Request(HOST + "/api/weather", { headers: { cookie: c2 } }), env, {});
+  check("업스트림 실패 시 사용자 2에게 사용자 1 캐시(부산) 미누출", r2.status === 502, `status=${r2.status}`);
+}
+
 globalThis.fetch = realFetch;
 
 // 4) 홈/주식 상단 개편 (정적 검증)

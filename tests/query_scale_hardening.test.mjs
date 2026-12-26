@@ -1,7 +1,7 @@
 // 쿼리 최적화 · 구조 개선(nextRowId 제거·R2 듀얼·file_refs·텔레메트리·ResizeObserver) · 멀티유저 격리 검증
 // 실행: node tests/query_scale_hardening.test.mjs
 import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import worker from "../public/_worker.js";
 import { collectNews } from "../scripts/news-cron/worker.js";
 import { reportClientError } from "../public/js/core.js";
@@ -645,6 +645,121 @@ function createMockR2() {
   check("reports merged=1 검색 시 body LIKE 스캔 1회(3회→1회)",
     repSearch.status === 200 && repSearch.data.total === 1 && repBodyLike.length === 1,
     `total=${repSearch.data.total} scans=${repBodyLike.length}`);
+}
+
+// =========================================================================
+// 9) 백업 복원 검증 + storage LIKE + 교차 요청 Promise 캐시 금지·콜드 GET 0 DDL (audit_fixes 병합)
+// =========================================================================
+{
+  function readWorkerSrc(dirUrl = new URL("../src/worker/", import.meta.url)) {
+    let out = "";
+    for (const ent of readdirSync(dirUrl, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (ent.isDirectory()) out += readWorkerSrc(new URL(ent.name + "/", dirUrl));
+      else if (ent.name.endsWith(".js")) out += "\n" + readFileSync(new URL(ent.name, dirUrl), "utf8");
+    }
+    return out;
+  }
+  const wSrc = readWorkerSrc();
+  check("백업 복원 자식→부모 역순 DELETE", wSrc.includes("for (let i = plans.length - 1; i >= 0; i--)"));
+  check("storage 파일 참조 SQL LIKE 필터링", wSrc.includes("body LIKE '%/api/files/%'"));
+  check("전역 WeakMap Promise 캐시 없음 (WeakSet 완료 플래그만 사용)",
+    !wSrc.includes("newsInflight")
+    && wSrc.includes("reqStatsReadyByDb = new WeakSet()")
+    && wSrc.includes("d1UsageReadyByDb = new WeakSet()"));
+  check("ensureOnce 완료 후에만 WeakSet 기록·중복 컬럼 오류 허용",
+    wSrc.includes("async function ensureOnce(doneSet, db, fn)")
+    && wSrc.includes("isDuplicateColErr"));
+
+  const bSqlite = createTestDb();
+  const bEnv = createEnv(bSqlite);
+  const c1 = makeCookie(1, 1);
+  const badUid = {
+    app: "kdj-lighthouse",
+    tables: { notes: [{ id: 999, user_id: 2, kind: "qt", title: "침투", body: "", meta: "{}" }] },
+  };
+  const rUid = await worker.fetch(new Request(HOST + "/api/admin/backup/import", {
+    method: "POST", headers: { "content-type": "application/json", cookie: c1 }, body: JSON.stringify(badUid),
+  }), bEnv, {});
+  check("백업 복원 타 user_id 거부 400", rUid.status === 400);
+  const badMeta = {
+    app: "kdj-lighthouse",
+    tables: { notes: [{ id: 999, user_id: 1, kind: "qt", title: "손상", body: "", meta: "{bad" }] },
+  };
+  const rMeta = await worker.fetch(new Request(HOST + "/api/admin/backup/import", {
+    method: "POST", headers: { "content-type": "application/json", cookie: c1 }, body: JSON.stringify(badMeta),
+  }), bEnv, {});
+  check("백업 복원 손상 notes.meta 거부 400", rMeta.status === 400);
+
+  // 정상 스키마 콜드 isolate GET은 PRAGMA/DDL 0회
+  const coldSqlite = createTestDb();
+  let coldDdlCount = 0;
+  const coldDb = {
+    prepare(sql) {
+      const base = coldSqlite.prepare(sql);
+      let binds = [];
+      const stmt = {
+        bind(...a) { binds = a; return stmt; },
+        async all() {
+          if (/^\s*(PRAGMA|ALTER TABLE|CREATE TABLE|CREATE INDEX)/i.test(sql)) coldDdlCount++;
+          return { results: base.all(...binds), meta: { rows_read: 1, rows_written: 0 } };
+        },
+        async first() { return (await stmt.all()).results[0] ?? null; },
+        async run() {
+          if (/^\s*(PRAGMA|ALTER TABLE|CREATE TABLE|CREATE INDEX)/i.test(sql)) coldDdlCount++;
+          const r = base.run(...binds);
+          return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid), rows_written: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+  };
+  const coldEnv = createEnv(coldSqlite, { DB: coldDb });
+  const coldGets = await Promise.all([
+    worker.fetch(new Request(HOST + "/api/expenses?month=2026-12", { headers: { cookie: c1 } }), coldEnv, { waitUntil() {} }),
+    worker.fetch(new Request(HOST + "/api/events?from=2026-12-01&to=2026-12-31", { headers: { cookie: c1 } }), coldEnv, { waitUntil() {} }),
+    worker.fetch(new Request(HOST + "/api/notes?kind=qt", { headers: { cookie: c1 } }), coldEnv, { waitUntil() {} }),
+    worker.fetch(new Request(HOST + "/api/holdings", { headers: { cookie: c1 } }), coldEnv, { waitUntil() {} }),
+  ]);
+  check("콜드 GET 4종 200 응답 + PRAGMA/DDL 0회",
+    coldGets.every((r) => r.status === 200) && coldDdlCount === 0,
+    `statuses=${coldGets.map((r) => r.status).join(",")}, ddl=${coldDdlCount}`);
+
+  // 구 스키마(version 컬럼 누락) 첫 요청 실패가 동시 요청을 전염시키지 않고 자동 보정
+  const isolatedSqlite = createTestDb();
+  isolatedSqlite.exec("ALTER TABLE events DROP COLUMN version");
+  let firstPragma = true;
+  const flakyDb = {
+    prepare(sql) {
+      const base = isolatedSqlite.prepare(sql);
+      let binds = [];
+      const stmt = {
+        bind(...a) { binds = a; return stmt; },
+        async all() {
+          if (/PRAGMA table_info\(notes\)/i.test(sql) && firstPragma) {
+            firstPragma = false;
+            throw new Error("simulated canceled request");
+          }
+          return { results: base.all(...binds), meta: { rows_read: 1, rows_written: 0 } };
+        },
+        async first() { return (await stmt.all()).results[0] ?? null; },
+        async run() {
+          const r = base.run(...binds);
+          return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid), rows_written: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+  };
+  const flakyEnv = createEnv(isolatedSqlite, { DB: flakyDb });
+  const [res1, res2] = await Promise.all([
+    worker.fetch(new Request(HOST + "/api/events", { headers: { cookie: c1 } }), flakyEnv, { waitUntil() {} }),
+    worker.fetch(new Request(HOST + "/api/holdings", { headers: { cookie: c1 } }), flakyEnv, { waitUntil() {} }),
+  ]);
+  check("첫 요청 스키마 점검 실패가 동시 요청을 전염시키지 않음",
+    res1.status === 500 && res2.status === 200,
+    `res1=${res1.status}, res2=${res2.status}`);
+  const res3 = await worker.fetch(new Request(HOST + "/api/events", { headers: { cookie: c1 } }), flakyEnv, { waitUntil() {} });
+  check("구 스키마 자동 보정 후 재요청 정상 복구", res3.status === 200, `res3=${res3.status}`);
 }
 
 finish();

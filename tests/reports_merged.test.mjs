@@ -73,4 +73,22 @@ r = await call("GET", "/api/reports?limit=500", { auth: true });
 const raw = (await r.json()).reports;
 check("raw 목록 kind 행 유지", raw.length === 5 && raw.some((x) => x.kind === "TradingSecretary"));
 
+// 100개 초과 날짜에서도 D1 바인드 한도 오류 없음 (audit_fixes 병합)
+{
+  const bigDb = createTestDb();
+  const bigEnv = createEnv(bigDb);
+  const ins = bigDb.prepare(
+    "INSERT INTO reports (user_id, date, kind, body, created_at) VALUES (1, ?, '총수익률', ?, ?)"
+  );
+  for (let i = 0; i < 120; i++) {
+    const d = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+    ins.run(d, `본문 내용 ${i}`, "2026-01-01T00:00:00Z");
+  }
+  const res = await worker.fetch(new Request(HOST + "/api/reports?merged=1&per_page=110", {
+    headers: { cookie },
+  }), bigEnv, {});
+  const data = await res.json().catch(() => null);
+  check("reports merged=1 110개 날짜 조회 200", res.status === 200 && data?.reports?.length === 110);
+}
+
 finish();

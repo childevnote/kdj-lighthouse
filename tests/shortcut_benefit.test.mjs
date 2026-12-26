@@ -497,4 +497,30 @@ check("혜택 화면을 포인트 폼으로 오인 안 함", r.status === 200 &&
   r.data.applied === 2 && rows[0].prime === 90 && rows[0].card_discount === 110,
   JSON.stringify({ data: r.data, row: rows[0] }));
 
+// 음수 취소 금액 제외 & lastTextLine 초기화 검증 (audit_fixes 병합)
+{
+  const negText = [
+    "카드 캐시백",
+    "가상취소상점",
+    "2026.12.20 거래",
+    "1% 결제 시 캐시백",
+    "-500원",
+  ].join("\n");
+  const rNeg = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: negText } });
+  check("혜택 OCR 음수 취소 금액 제외(양수 오인 차단)", rNeg.status === 422, JSON.stringify(rNeg.data));
+  const resetText = [
+    "카드 캐시백",
+    "가상상점A",
+    "2026.12.20 거래 · 혜택",
+    "1% 결제 시 캐시백",
+    "+300원",
+    "2026.12.21 거래 · 혜택",
+    "1% 결제 시 캐시백",
+    "+400원",
+  ].join("\n");
+  const rReset = await call("POST", "/api/shortcut/benefit", { headers: auth, body: { text: resetText } });
+  check("혜택 OCR lastTextLine 초기화(가맹점 재사용 차단)",
+    rReset.status === 200 && rReset.data?.unmatched === 1, JSON.stringify(rReset.data));
+}
+
 finish();
