@@ -160,5 +160,6 @@ KDJ Lighthouse의 데이터 정본과 쓰기 규칙. 화면 규칙은 `UI_RULES.
 - CSS 정본은 `public/styles/` 모듈 8개(`tokens`, `layout`, `components`, `calendar-modal`, `editor`, `responsive`, `overlays-motion`, `views-extended`) + `public/styles/index.css`이며, 빌드 시 개발/테스트 호환용 `public/style.css`와 운영용 `public/assets/style-<hash>.css`를 함께 생성한다.
 - 프론트엔드 대형 뷰·편집기는 역할별 모듈로 분리해 관리한다(`public/js/route-state.js`, `public/js/domain/finance-math.js`, `public/js/admin/infra.js`, `public/js/editor/parse.js`, `public/js/workout/model.js`, `public/js/workout/analytics.js`, 구조 가드: `tests/frontend_structure.test.mjs`).
 - 해시 번들(`/assets/*`)은 `Cache-Control: public, max-age=31536000, immutable` 및 Service Worker(`kdj-static-v5`) cache-first로 서빙하고, `/data/*`는 1일 캐시, API와 HTML은 항상 최신(no-store/no-cache)으로 서빙한다.
+- **푸시할 때 빌드 산출물은 `public/assets/` 전체(app·style·chunks 전부)와 `public/index.html`, `public/_worker.js`를 빠짐없이 포함한다.** 해시가 바뀌면 청크 파일명이 전부 바뀌어, 일부만 올리면 청크 요청에 SPA fallback HTML이 반환돼 MIME 오류로 앱 부팅이 죽는다 (2026-12-27 사고: 청크 14개 누락). 푸시 후에는 원격 트리와 로컬 `public/assets`를 대조해 누락이 없는지 확인한다.
 
 

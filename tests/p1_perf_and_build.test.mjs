@@ -23,6 +23,25 @@ const ROOT = path.resolve(new URL("..", import.meta.url).pathname);
   check("raw_scraped_exercises.json 제거 및 default_exercises.json 경량화",
     !existsSync(path.join(ROOT, "public/data/raw_scraped_exercises.json"))
     && statSync(path.join(ROOT, "public/data/default_exercises.json")).size < 80 * 1024);
+
+  // 앱 번들이 (재귀적으로) import하는 청크가 전부 산출물에 있어야 한다.
+  // 해시가 바뀌면 청크 파일명이 전부 바뀌므로, 푸시 목록에서 청크가 빠지면
+  // SPA fallback HTML이 JS 자리에 반환돼 MIME 오류로 앱 부팅이 죽는다 (2026-12-27 사고).
+  const seen = new Set();
+  const missing = [];
+  const queue = jsMatch ? [path.join(ROOT, "public", jsMatch[1])] : [];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!existsSync(file)) { missing.push(path.relative(ROOT, file)); continue; }
+    const src = readFileSync(file, "utf8");
+    for (const m of src.matchAll(/"(\.\.?\/[^"]+\.js)"/g)) {
+      queue.push(path.resolve(path.dirname(file), m[1]));
+    }
+  }
+  check("앱 번들이 참조하는 청크 파일 전부 존재", missing.length === 0,
+    missing.length ? `누락: ${missing.join(", ")}` : `검사 ${seen.size}개 파일`);
 }
 
 // 2. /assets/* 불변 캐시 헤더 + /data/* 1일 캐시 헤더 검증
