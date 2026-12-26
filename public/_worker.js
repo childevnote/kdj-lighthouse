@@ -5682,6 +5682,338 @@ async function handleAdminMigrateR2(request, db, env) {
   return json({ ok: true, migrated, remaining: rem?.c ?? 0 });
 }
 
+// src/worker/domains/weather.js
+var WEATHER_CACHE_TTL_MS = 15 * 60 * 1e3;
+var weatherCache = { at: 0, data: null };
+var WEATHER_PLACES = [
+  { id: "seoul", name: "\uC11C\uC6B8", lat: 37.5665, lon: 126.978, wttr: "Seoul" }
+];
+async function weatherPlaces(db) {
+  try {
+    const row = db && await db.prepare(
+      "SELECT value FROM settings WHERE user_id = ? AND key = 'weather_places'"
+    ).bind(uidOf(db)).first();
+    const places = row ? JSON.parse(row.value) : null;
+    if (Array.isArray(places) && places.length && places.every((p) => p && p.id && p.name && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)))) {
+      return places.map((p) => ({
+        id: String(p.id),
+        name: String(p.name),
+        lat: Number(p.lat),
+        lon: Number(p.lon),
+        wttr: String(p.wttr || p.name)
+      }));
+    }
+  } catch {
+  }
+  return WEATHER_PLACES;
+}
+function wmoCondition(code) {
+  if (code === 0) return ["clear", "\uB9D1\uC74C"];
+  if (code === 1 || code === 2) return ["partly", "\uAD6C\uB984 \uC870\uAE08"];
+  if (code === 3) return ["cloudy", "\uD750\uB9BC"];
+  if (code === 45 || code === 48) return ["fog", "\uC548\uAC1C"];
+  if ([51, 53, 55, 56, 57].includes(code)) return ["drizzle", "\uC774\uC2AC\uBE44"];
+  if ([61, 63, 65, 66, 67].includes(code)) return ["rain", "\uBE44"];
+  if ([71, 73, 75, 77, 85, 86].includes(code)) return ["snow", "\uB208"];
+  if ([80, 81, 82].includes(code)) return ["shower", "\uC18C\uB098\uAE30"];
+  if ([95, 96, 99].includes(code)) return ["thunder", "\uCC9C\uB465\uBC88\uAC1C"];
+  return ["cloudy", "\uD750\uB9BC"];
+}
+function wttrCondition(code) {
+  const c = Number(code);
+  if (c === 113) return ["clear", "\uB9D1\uC74C"];
+  if (c === 116) return ["partly", "\uAD6C\uB984 \uC870\uAE08"];
+  if (c === 119 || c === 122) return ["cloudy", "\uD750\uB9BC"];
+  if ([143, 248, 260].includes(c)) return ["fog", "\uC548\uAC1C"];
+  if ([176, 263, 266, 281, 284, 293, 296].includes(c)) return ["drizzle", "\uC774\uC2AC\uBE44"];
+  if ([299, 302, 305, 308, 311, 314, 317, 350, 356, 359].includes(c)) return ["rain", "\uBE44"];
+  if ([179, 182, 185, 227, 230, 320, 323, 326, 329, 332, 335, 338, 368, 371, 374, 377].includes(c)) return ["snow", "\uB208"];
+  if ([353].includes(c)) return ["shower", "\uC18C\uB098\uAE30"];
+  if ([200, 386, 389, 392, 395].includes(c)) return ["thunder", "\uCC9C\uB465\uBC88\uAC1C"];
+  return ["cloudy", "\uD750\uB9BC"];
+}
+var wRound1 = (v) => Number.isFinite(Number(v)) ? Math.round(Number(v) * 10) / 10 : null;
+var wttrTime = (v) => {
+  const m = String(v || "").match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+  if (!m) return null;
+  let h = Number(m[1]) % 12;
+  if (/pm/i.test(m[3])) h += 12;
+  return `${String(h).padStart(2, "0")}:${m[2]}`;
+};
+function weatherKitCondition(code) {
+  const map = {
+    Clear: ["clear", "\uB9D1\uC74C"],
+    MostlyClear: ["clear", "\uB9D1\uC74C"],
+    PartlyCloudy: ["partly", "\uAD6C\uB984 \uC870\uAE08"],
+    MostlyCloudy: ["cloudy", "\uD750\uB9BC"],
+    Cloudy: ["cloudy", "\uD750\uB9BC"],
+    Foggy: ["fog", "\uC548\uAC1C"],
+    Haze: ["fog", "\uC5F0\uBB34"],
+    Smoky: ["fog", "\uC5F0\uAE30"],
+    Breezy: ["partly", "\uBC14\uB78C"],
+    Windy: ["partly", "\uBC14\uB78C"],
+    Drizzle: ["drizzle", "\uC774\uC2AC\uBE44"],
+    FreezingDrizzle: ["drizzle", "\uC774\uC2AC\uBE44"],
+    Rain: ["rain", "\uBE44"],
+    HeavyRain: ["rain", "\uBE44"],
+    FreezingRain: ["rain", "\uBE44"],
+    Showers: ["shower", "\uC18C\uB098\uAE30"],
+    ScatteredThunderstorms: ["thunder", "\uCC9C\uB465\uBC88\uAC1C"],
+    Thunderstorms: ["thunder", "\uCC9C\uB465\uBC88\uAC1C"],
+    StrongStorms: ["thunder", "\uCC9C\uB465\uBC88\uAC1C"],
+    Hurricane: ["thunder", "\uD0DC\uD48D"],
+    TropicalStorm: ["rain", "\uBE44"],
+    Snow: ["snow", "\uB208"],
+    HeavySnow: ["snow", "\uB208"],
+    Flurries: ["snow", "\uB208"],
+    BlowingSnow: ["snow", "\uB208"],
+    Blizzard: ["snow", "\uB208"],
+    Sleet: ["snow", "\uC9C4\uB208\uAE68\uBE44"],
+    WintryMix: ["snow", "\uC9C4\uB208\uAE68\uBE44"],
+    Hail: ["snow", "\uC6B0\uBC15"],
+    Frigid: ["clear", "\uB9D1\uC74C"],
+    Hot: ["clear", "\uB9D1\uC74C"]
+  };
+  return map[code] || ["cloudy", "\uD750\uB9BC"];
+}
+var b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+var b64urlText = (t) => b64url(new TextEncoder().encode(t).buffer);
+var weatherKitToken = { at: 0, token: null };
+async function weatherKitJwt(env) {
+  if (weatherKitToken.token && Date.now() - weatherKitToken.at < 50 * 60 * 1e3) {
+    return weatherKitToken.token;
+  }
+  const pem = String(env.WEATHERKIT_PRIVATE_KEY || "").replace(/-----BEGIN PRIVATE KEY-----/, "").replace(/-----END PRIVATE KEY-----/, "").replace(/\s+/g, "");
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    der,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const now = Math.floor(Date.now() / 1e3);
+  const header = {
+    alg: "ES256",
+    kid: env.WEATHERKIT_KEY_ID,
+    id: `${env.WEATHERKIT_TEAM_ID}.${env.WEATHERKIT_SERVICE_ID}`,
+    typ: "JWT"
+  };
+  const payload = {
+    iss: env.WEATHERKIT_TEAM_ID,
+    iat: now,
+    exp: now + 3600,
+    sub: env.WEATHERKIT_SERVICE_ID
+  };
+  const unsigned = `${b64urlText(JSON.stringify(header))}.${b64urlText(JSON.stringify(payload))}`;
+  const sig = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    new TextEncoder().encode(unsigned)
+  );
+  const token = `${unsigned}.${b64url(sig)}`;
+  weatherKitToken = { at: Date.now(), token };
+  return token;
+}
+var kstParts = (iso) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const k = new Date(d.getTime() + 9 * 3600 * 1e3);
+  const p = (n) => String(n).padStart(2, "0");
+  return {
+    date: `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())}`,
+    hm: `${p(k.getUTCHours())}:${p(k.getUTCMinutes())}`
+  };
+};
+async function fetchWeatherKit(env, places) {
+  const token = await weatherKitJwt(env);
+  const locations = [];
+  for (const p of places) {
+    const url = `https://weatherkit.apple.com/api/v1/weather/ko/${p.lat}/${p.lon}?dataSets=currentWeather,forecastDaily&timezone=Asia%2FSeoul`;
+    const r = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+    if (!r.ok) throw new Error(`weatherkit ${r.status}`);
+    const d = await r.json();
+    const cur = d?.currentWeather || {};
+    const [icon, label] = weatherKitCondition(cur.conditionCode);
+    locations.push({
+      id: p.id,
+      name: p.name,
+      current: {
+        temp: wRound1(cur.temperature),
+        feels: wRound1(cur.temperatureApparent),
+        humidity: cur.humidity == null ? null : wRound1(cur.humidity * 100),
+        wind: wRound1(cur.windSpeed),
+        code: cur.conditionCode ?? null,
+        icon,
+        label,
+        is_day: cur.daylight == null ? null : !!cur.daylight,
+        time: cur.asOf || null
+      },
+      daily: (d?.forecastDaily?.days || []).slice(0, 7).map((day) => {
+        const [dIcon, dLabel] = weatherKitCondition(day.conditionCode);
+        return {
+          date: kstParts(day.forecastStart)?.date || null,
+          code: day.conditionCode ?? null,
+          icon: dIcon,
+          label: dLabel,
+          min: wRound1(day.temperatureMin),
+          max: wRound1(day.temperatureMax),
+          pop: day.precipitationChance == null ? null : wRound1(day.precipitationChance * 100),
+          sunrise: kstParts(day.sunrise)?.hm || null,
+          sunset: kstParts(day.sunset)?.hm || null
+        };
+      })
+    });
+  }
+  if (locations.some((l) => l.current.temp == null || !l.daily.length)) {
+    throw new Error("weatherkit incomplete");
+  }
+  return { source: "apple-weather", as_of: (/* @__PURE__ */ new Date()).toISOString(), locations };
+}
+function weatherKitConfigured(env) {
+  return !!(env?.WEATHERKIT_TEAM_ID && env?.WEATHERKIT_SERVICE_ID && env?.WEATHERKIT_KEY_ID && env?.WEATHERKIT_PRIVATE_KEY);
+}
+async function fetchWeatherOpenMeteo(places) {
+  const lat = places.map((p) => p.lat).join(",");
+  const lon = places.map((p) => p.lon).join(",");
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&timezone=Asia%2FSeoul&forecast_days=7`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`open-meteo ${r.status}`);
+  const d = await r.json();
+  const list = Array.isArray(d) ? d : [d];
+  if (list.length < places.length) throw new Error("open-meteo empty");
+  const locations = places.map((p, i) => {
+    const cur = list[i]?.current || {};
+    const daily = list[i]?.daily || {};
+    const [icon, label] = wmoCondition(cur.weather_code);
+    return {
+      id: p.id,
+      name: p.name,
+      current: {
+        temp: wRound1(cur.temperature_2m),
+        feels: wRound1(cur.apparent_temperature),
+        humidity: wRound1(cur.relative_humidity_2m),
+        wind: wRound1(cur.wind_speed_10m),
+        code: cur.weather_code ?? null,
+        icon,
+        label,
+        is_day: cur.is_day == null ? null : !!cur.is_day,
+        time: cur.time || null
+      },
+      daily: (daily.time || []).map((date, j) => {
+        const [dIcon, dLabel] = wmoCondition(daily.weather_code?.[j]);
+        return {
+          date,
+          code: daily.weather_code?.[j] ?? null,
+          icon: dIcon,
+          label: dLabel,
+          min: wRound1(daily.temperature_2m_min?.[j]),
+          max: wRound1(daily.temperature_2m_max?.[j]),
+          pop: wRound1(daily.precipitation_probability_max?.[j]),
+          sunrise: daily.sunrise?.[j] || null,
+          sunset: daily.sunset?.[j] || null
+        };
+      })
+    };
+  });
+  if (locations.some((l) => l.current.temp == null || !l.daily.length)) {
+    throw new Error("open-meteo incomplete");
+  }
+  return { source: "open-meteo", as_of: (/* @__PURE__ */ new Date()).toISOString(), locations };
+}
+async function fetchWeatherWttr(places) {
+  const locations = [];
+  for (const p of places) {
+    const r = await fetch(
+      `https://wttr.in/${encodeURIComponent(p.wttr)}?format=j1`,
+      { headers: { "user-agent": "curl/8" } }
+    );
+    if (!r.ok) throw new Error(`wttr ${r.status}`);
+    const d = await r.json();
+    const cur = d?.current_condition?.[0] || {};
+    const [icon, label] = wttrCondition(cur.weatherCode);
+    const astro = d?.weather?.[0]?.astronomy?.[0] || {};
+    const sunrise = wttrTime(astro.sunrise), sunset = wttrTime(astro.sunset);
+    const nowHm = String(cur.localObsDateTime || "").match(/(\d{2}):(\d{2})/);
+    const isDay = sunrise && sunset && nowHm ? `${nowHm[1]}:${nowHm[2]}` >= sunrise && `${nowHm[1]}:${nowHm[2]}` < sunset : null;
+    locations.push({
+      id: p.id,
+      name: p.name,
+      current: {
+        temp: wRound1(cur.temp_C),
+        feels: wRound1(cur.FeelsLikeC),
+        humidity: wRound1(cur.humidity),
+        wind: wRound1(cur.windspeedKmph),
+        code: Number(cur.weatherCode) || null,
+        icon,
+        label,
+        is_day: isDay,
+        time: cur.localObsDateTime || null
+      },
+      daily: (d?.weather || []).slice(0, 7).map((w) => {
+        const mid = w.hourly?.[4] || w.hourly?.[0] || {};
+        const [dIcon, dLabel] = wttrCondition(mid.weatherCode);
+        const pop = Math.max(0, ...(w.hourly || []).map((h) => Number(h.chanceofrain) || 0));
+        return {
+          date: w.date,
+          code: Number(mid.weatherCode) || null,
+          icon: dIcon,
+          label: dLabel,
+          min: wRound1(w.mintempC),
+          max: wRound1(w.maxtempC),
+          pop,
+          sunrise: wttrTime(w.astronomy?.[0]?.sunrise),
+          sunset: wttrTime(w.astronomy?.[0]?.sunset)
+        };
+      })
+    });
+  }
+  if (locations.some((l) => l.current.temp == null || !l.daily.length)) {
+    throw new Error("wttr incomplete");
+  }
+  return { source: "wttr.in", as_of: (/* @__PURE__ */ new Date()).toISOString(), locations };
+}
+var weatherLastError = "";
+function getWeatherLastError() {
+  return weatherLastError;
+}
+async function getWeather(env, db) {
+  const places = await weatherPlaces(db);
+  const cacheKey = places.map((p) => `${p.id}:${p.lat},${p.lon}`).join("|");
+  if (weatherCache.data && weatherCache.key === cacheKey && Date.now() - weatherCache.at < WEATHER_CACHE_TTL_MS) {
+    return weatherCache.data;
+  }
+  let data = null;
+  const reasons = [];
+  if (weatherKitConfigured(env)) {
+    try {
+      data = await fetchWeatherKit(env, places);
+    } catch (e) {
+      reasons.push(`weatherkit: ${e?.message || e}`);
+    }
+  }
+  if (!data) {
+    try {
+      data = await fetchWeatherOpenMeteo(places);
+    } catch (e) {
+      reasons.push(`open-meteo: ${e?.message || e}`);
+    }
+  }
+  if (!data) {
+    try {
+      data = await fetchWeatherWttr(places);
+    } catch (e) {
+      reasons.push(`wttr: ${e?.message || e}`);
+    }
+  }
+  weatherLastError = reasons.join("; ");
+  if (!data) {
+    return weatherCache.data ? { ...weatherCache.data, stale: true } : null;
+  }
+  weatherCache = { at: Date.now(), data, key: cacheKey };
+  return data;
+}
+
 // src/worker/index.js
 async function handleAdminHistory(request, env, db, url, segs) {
   if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
@@ -6064,333 +6396,6 @@ async function getFx(db) {
   if (!data) data = await fxFromReports(db);
   if (!data) return null;
   fxCache = { at: Date.now() - (data.source === "reports" ? FX_CACHE_TTL_MS - 6e4 : 0), data };
-  return data;
-}
-var WEATHER_CACHE_TTL_MS = 15 * 60 * 1e3;
-var weatherCache = { at: 0, data: null };
-var WEATHER_PLACES = [
-  { id: "seoul", name: "\uC11C\uC6B8", lat: 37.5665, lon: 126.978, wttr: "Seoul" }
-];
-async function weatherPlaces(db) {
-  try {
-    const row = db && await db.prepare(
-      "SELECT value FROM settings WHERE user_id = ? AND key = 'weather_places'"
-    ).bind(uidOf(db)).first();
-    const places = row ? JSON.parse(row.value) : null;
-    if (Array.isArray(places) && places.length && places.every((p) => p && p.id && p.name && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)))) {
-      return places.map((p) => ({
-        id: String(p.id),
-        name: String(p.name),
-        lat: Number(p.lat),
-        lon: Number(p.lon),
-        wttr: String(p.wttr || p.name)
-      }));
-    }
-  } catch {
-  }
-  return WEATHER_PLACES;
-}
-function wmoCondition(code) {
-  if (code === 0) return ["clear", "\uB9D1\uC74C"];
-  if (code === 1 || code === 2) return ["partly", "\uAD6C\uB984 \uC870\uAE08"];
-  if (code === 3) return ["cloudy", "\uD750\uB9BC"];
-  if (code === 45 || code === 48) return ["fog", "\uC548\uAC1C"];
-  if ([51, 53, 55, 56, 57].includes(code)) return ["drizzle", "\uC774\uC2AC\uBE44"];
-  if ([61, 63, 65, 66, 67].includes(code)) return ["rain", "\uBE44"];
-  if ([71, 73, 75, 77, 85, 86].includes(code)) return ["snow", "\uB208"];
-  if ([80, 81, 82].includes(code)) return ["shower", "\uC18C\uB098\uAE30"];
-  if ([95, 96, 99].includes(code)) return ["thunder", "\uCC9C\uB465\uBC88\uAC1C"];
-  return ["cloudy", "\uD750\uB9BC"];
-}
-function wttrCondition(code) {
-  const c = Number(code);
-  if (c === 113) return ["clear", "\uB9D1\uC74C"];
-  if (c === 116) return ["partly", "\uAD6C\uB984 \uC870\uAE08"];
-  if (c === 119 || c === 122) return ["cloudy", "\uD750\uB9BC"];
-  if ([143, 248, 260].includes(c)) return ["fog", "\uC548\uAC1C"];
-  if ([176, 263, 266, 281, 284, 293, 296].includes(c)) return ["drizzle", "\uC774\uC2AC\uBE44"];
-  if ([299, 302, 305, 308, 311, 314, 317, 350, 356, 359].includes(c)) return ["rain", "\uBE44"];
-  if ([179, 182, 185, 227, 230, 320, 323, 326, 329, 332, 335, 338, 368, 371, 374, 377].includes(c)) return ["snow", "\uB208"];
-  if ([353].includes(c)) return ["shower", "\uC18C\uB098\uAE30"];
-  if ([200, 386, 389, 392, 395].includes(c)) return ["thunder", "\uCC9C\uB465\uBC88\uAC1C"];
-  return ["cloudy", "\uD750\uB9BC"];
-}
-var wRound1 = (v) => Number.isFinite(Number(v)) ? Math.round(Number(v) * 10) / 10 : null;
-var wttrTime = (v) => {
-  const m = String(v || "").match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-  if (!m) return null;
-  let h = Number(m[1]) % 12;
-  if (/pm/i.test(m[3])) h += 12;
-  return `${String(h).padStart(2, "0")}:${m[2]}`;
-};
-function weatherKitCondition(code) {
-  const map = {
-    Clear: ["clear", "\uB9D1\uC74C"],
-    MostlyClear: ["clear", "\uB9D1\uC74C"],
-    PartlyCloudy: ["partly", "\uAD6C\uB984 \uC870\uAE08"],
-    MostlyCloudy: ["cloudy", "\uD750\uB9BC"],
-    Cloudy: ["cloudy", "\uD750\uB9BC"],
-    Foggy: ["fog", "\uC548\uAC1C"],
-    Haze: ["fog", "\uC5F0\uBB34"],
-    Smoky: ["fog", "\uC5F0\uAE30"],
-    Breezy: ["partly", "\uBC14\uB78C"],
-    Windy: ["partly", "\uBC14\uB78C"],
-    Drizzle: ["drizzle", "\uC774\uC2AC\uBE44"],
-    FreezingDrizzle: ["drizzle", "\uC774\uC2AC\uBE44"],
-    Rain: ["rain", "\uBE44"],
-    HeavyRain: ["rain", "\uBE44"],
-    FreezingRain: ["rain", "\uBE44"],
-    Showers: ["shower", "\uC18C\uB098\uAE30"],
-    ScatteredThunderstorms: ["thunder", "\uCC9C\uB465\uBC88\uAC1C"],
-    Thunderstorms: ["thunder", "\uCC9C\uB465\uBC88\uAC1C"],
-    StrongStorms: ["thunder", "\uCC9C\uB465\uBC88\uAC1C"],
-    Hurricane: ["thunder", "\uD0DC\uD48D"],
-    TropicalStorm: ["rain", "\uBE44"],
-    Snow: ["snow", "\uB208"],
-    HeavySnow: ["snow", "\uB208"],
-    Flurries: ["snow", "\uB208"],
-    BlowingSnow: ["snow", "\uB208"],
-    Blizzard: ["snow", "\uB208"],
-    Sleet: ["snow", "\uC9C4\uB208\uAE68\uBE44"],
-    WintryMix: ["snow", "\uC9C4\uB208\uAE68\uBE44"],
-    Hail: ["snow", "\uC6B0\uBC15"],
-    Frigid: ["clear", "\uB9D1\uC74C"],
-    Hot: ["clear", "\uB9D1\uC74C"]
-  };
-  return map[code] || ["cloudy", "\uD750\uB9BC"];
-}
-var b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-var b64urlText = (t) => b64url(new TextEncoder().encode(t).buffer);
-var weatherKitToken = { at: 0, token: null };
-async function weatherKitJwt(env) {
-  if (weatherKitToken.token && Date.now() - weatherKitToken.at < 50 * 60 * 1e3) {
-    return weatherKitToken.token;
-  }
-  const pem = String(env.WEATHERKIT_PRIVATE_KEY || "").replace(/-----BEGIN PRIVATE KEY-----/, "").replace(/-----END PRIVATE KEY-----/, "").replace(/\s+/g, "");
-  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
-  const key = await crypto.subtle.importKey(
-    "pkcs8",
-    der,
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"]
-  );
-  const now = Math.floor(Date.now() / 1e3);
-  const header = {
-    alg: "ES256",
-    kid: env.WEATHERKIT_KEY_ID,
-    id: `${env.WEATHERKIT_TEAM_ID}.${env.WEATHERKIT_SERVICE_ID}`,
-    typ: "JWT"
-  };
-  const payload = {
-    iss: env.WEATHERKIT_TEAM_ID,
-    iat: now,
-    exp: now + 3600,
-    sub: env.WEATHERKIT_SERVICE_ID
-  };
-  const unsigned = `${b64urlText(JSON.stringify(header))}.${b64urlText(JSON.stringify(payload))}`;
-  const sig = await crypto.subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
-    key,
-    new TextEncoder().encode(unsigned)
-  );
-  const token = `${unsigned}.${b64url(sig)}`;
-  weatherKitToken = { at: Date.now(), token };
-  return token;
-}
-var kstParts = (iso) => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  const k = new Date(d.getTime() + 9 * 3600 * 1e3);
-  const p = (n) => String(n).padStart(2, "0");
-  return {
-    date: `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())}`,
-    hm: `${p(k.getUTCHours())}:${p(k.getUTCMinutes())}`
-  };
-};
-async function fetchWeatherKit(env, places) {
-  const token = await weatherKitJwt(env);
-  const locations = [];
-  for (const p of places) {
-    const url = `https://weatherkit.apple.com/api/v1/weather/ko/${p.lat}/${p.lon}?dataSets=currentWeather,forecastDaily&timezone=Asia%2FSeoul`;
-    const r = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
-    if (!r.ok) throw new Error(`weatherkit ${r.status}`);
-    const d = await r.json();
-    const cur = d?.currentWeather || {};
-    const [icon, label] = weatherKitCondition(cur.conditionCode);
-    locations.push({
-      id: p.id,
-      name: p.name,
-      current: {
-        temp: wRound1(cur.temperature),
-        feels: wRound1(cur.temperatureApparent),
-        humidity: cur.humidity == null ? null : wRound1(cur.humidity * 100),
-        wind: wRound1(cur.windSpeed),
-        code: cur.conditionCode ?? null,
-        icon,
-        label,
-        is_day: cur.daylight == null ? null : !!cur.daylight,
-        time: cur.asOf || null
-      },
-      daily: (d?.forecastDaily?.days || []).slice(0, 7).map((day) => {
-        const [dIcon, dLabel] = weatherKitCondition(day.conditionCode);
-        return {
-          date: kstParts(day.forecastStart)?.date || null,
-          code: day.conditionCode ?? null,
-          icon: dIcon,
-          label: dLabel,
-          min: wRound1(day.temperatureMin),
-          max: wRound1(day.temperatureMax),
-          pop: day.precipitationChance == null ? null : wRound1(day.precipitationChance * 100),
-          sunrise: kstParts(day.sunrise)?.hm || null,
-          sunset: kstParts(day.sunset)?.hm || null
-        };
-      })
-    });
-  }
-  if (locations.some((l) => l.current.temp == null || !l.daily.length)) {
-    throw new Error("weatherkit incomplete");
-  }
-  return { source: "apple-weather", as_of: (/* @__PURE__ */ new Date()).toISOString(), locations };
-}
-function weatherKitConfigured(env) {
-  return !!(env?.WEATHERKIT_TEAM_ID && env?.WEATHERKIT_SERVICE_ID && env?.WEATHERKIT_KEY_ID && env?.WEATHERKIT_PRIVATE_KEY);
-}
-async function fetchWeatherOpenMeteo(places) {
-  const lat = places.map((p) => p.lat).join(",");
-  const lon = places.map((p) => p.lon).join(",");
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&timezone=Asia%2FSeoul&forecast_days=7`;
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`open-meteo ${r.status}`);
-  const d = await r.json();
-  const list = Array.isArray(d) ? d : [d];
-  if (list.length < places.length) throw new Error("open-meteo empty");
-  const locations = places.map((p, i) => {
-    const cur = list[i]?.current || {};
-    const daily = list[i]?.daily || {};
-    const [icon, label] = wmoCondition(cur.weather_code);
-    return {
-      id: p.id,
-      name: p.name,
-      current: {
-        temp: wRound1(cur.temperature_2m),
-        feels: wRound1(cur.apparent_temperature),
-        humidity: wRound1(cur.relative_humidity_2m),
-        wind: wRound1(cur.wind_speed_10m),
-        code: cur.weather_code ?? null,
-        icon,
-        label,
-        is_day: cur.is_day == null ? null : !!cur.is_day,
-        time: cur.time || null
-      },
-      daily: (daily.time || []).map((date, j) => {
-        const [dIcon, dLabel] = wmoCondition(daily.weather_code?.[j]);
-        return {
-          date,
-          code: daily.weather_code?.[j] ?? null,
-          icon: dIcon,
-          label: dLabel,
-          min: wRound1(daily.temperature_2m_min?.[j]),
-          max: wRound1(daily.temperature_2m_max?.[j]),
-          pop: wRound1(daily.precipitation_probability_max?.[j]),
-          sunrise: daily.sunrise?.[j] || null,
-          sunset: daily.sunset?.[j] || null
-        };
-      })
-    };
-  });
-  if (locations.some((l) => l.current.temp == null || !l.daily.length)) {
-    throw new Error("open-meteo incomplete");
-  }
-  return { source: "open-meteo", as_of: (/* @__PURE__ */ new Date()).toISOString(), locations };
-}
-async function fetchWeatherWttr(places) {
-  const locations = [];
-  for (const p of places) {
-    const r = await fetch(
-      `https://wttr.in/${encodeURIComponent(p.wttr)}?format=j1`,
-      { headers: { "user-agent": "curl/8" } }
-    );
-    if (!r.ok) throw new Error(`wttr ${r.status}`);
-    const d = await r.json();
-    const cur = d?.current_condition?.[0] || {};
-    const [icon, label] = wttrCondition(cur.weatherCode);
-    const astro = d?.weather?.[0]?.astronomy?.[0] || {};
-    const sunrise = wttrTime(astro.sunrise), sunset = wttrTime(astro.sunset);
-    const nowHm = String(cur.localObsDateTime || "").match(/(\d{2}):(\d{2})/);
-    const isDay = sunrise && sunset && nowHm ? `${nowHm[1]}:${nowHm[2]}` >= sunrise && `${nowHm[1]}:${nowHm[2]}` < sunset : null;
-    locations.push({
-      id: p.id,
-      name: p.name,
-      current: {
-        temp: wRound1(cur.temp_C),
-        feels: wRound1(cur.FeelsLikeC),
-        humidity: wRound1(cur.humidity),
-        wind: wRound1(cur.windspeedKmph),
-        code: Number(cur.weatherCode) || null,
-        icon,
-        label,
-        is_day: isDay,
-        time: cur.localObsDateTime || null
-      },
-      daily: (d?.weather || []).slice(0, 7).map((w) => {
-        const mid = w.hourly?.[4] || w.hourly?.[0] || {};
-        const [dIcon, dLabel] = wttrCondition(mid.weatherCode);
-        const pop = Math.max(0, ...(w.hourly || []).map((h) => Number(h.chanceofrain) || 0));
-        return {
-          date: w.date,
-          code: Number(mid.weatherCode) || null,
-          icon: dIcon,
-          label: dLabel,
-          min: wRound1(w.mintempC),
-          max: wRound1(w.maxtempC),
-          pop,
-          sunrise: wttrTime(w.astronomy?.[0]?.sunrise),
-          sunset: wttrTime(w.astronomy?.[0]?.sunset)
-        };
-      })
-    });
-  }
-  if (locations.some((l) => l.current.temp == null || !l.daily.length)) {
-    throw new Error("wttr incomplete");
-  }
-  return { source: "wttr.in", as_of: (/* @__PURE__ */ new Date()).toISOString(), locations };
-}
-var weatherLastError = "";
-async function getWeather(env, db) {
-  const places = await weatherPlaces(db);
-  const cacheKey = places.map((p) => `${p.id}:${p.lat},${p.lon}`).join("|");
-  if (weatherCache.data && weatherCache.key === cacheKey && Date.now() - weatherCache.at < WEATHER_CACHE_TTL_MS) {
-    return weatherCache.data;
-  }
-  let data = null;
-  const reasons = [];
-  if (weatherKitConfigured(env)) {
-    try {
-      data = await fetchWeatherKit(env, places);
-    } catch (e) {
-      reasons.push(`weatherkit: ${e?.message || e}`);
-    }
-  }
-  if (!data) {
-    try {
-      data = await fetchWeatherOpenMeteo(places);
-    } catch (e) {
-      reasons.push(`open-meteo: ${e?.message || e}`);
-    }
-  }
-  if (!data) {
-    try {
-      data = await fetchWeatherWttr(places);
-    } catch (e) {
-      reasons.push(`wttr: ${e?.message || e}`);
-    }
-  }
-  weatherLastError = reasons.join("; ");
-  if (!data) {
-    return weatherCache.data ? { ...weatherCache.data, stale: true } : null;
-  }
-  weatherCache = { at: Date.now(), data, key: cacheKey };
   return data;
 }
 var NEWS_FRESH_MS = 30 * 60 * 1e3;
@@ -9399,7 +9404,7 @@ async function onRequest(context) {
       res = indices ? json(indices) : json({ error: "\uC9C0\uC218 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: indicesLastError }, 502);
     } else if (root === "weather" && request.method === "GET" && segs.length === 1) {
       const weather = await getWeather(env, db);
-      res = weather ? json(weather) : json({ error: "\uB0A0\uC528 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: weatherLastError }, 502);
+      res = weather ? json(weather) : json({ error: "\uB0A0\uC528 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getWeatherLastError() }, 502);
     } else if (root === "news" && request.method === "GET" && segs.length === 1) {
       const tab = url.searchParams.get("tab") || "stocks";
       if (tab !== "stocks" && !NEWS_SOURCES[tab]) {
