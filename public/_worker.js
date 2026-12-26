@@ -5276,6 +5276,412 @@ async function handleGlobalSearch(request, db, url) {
   });
 }
 
+// src/worker/domains/files.js
+async function handleFileUpload(request, db, actor, env) {
+  await ensureFilesSchema(db);
+  const body = await parseJsonBody(request, 30 * 1024 * 1024);
+  const check = (f) => {
+    if (!f || typeof f !== "object") throw new HttpError(400, "\uD30C\uC77C \uC815\uBCF4\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4.");
+    const name = String(f.name || "\uD30C\uC77C").slice(0, 200);
+    const mime = String(f.mime || "").split(";")[0].trim().toLowerCase();
+    const data = String(f.data || "");
+    if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+      throw new HttpError(400, "\uD30C\uC77C \uB370\uC774\uD130\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
+    }
+    const pad = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+    const size = Math.floor(data.length * 3 / 4) - pad;
+    const isVideo = UPLOAD_VIDEO_MIMES.has(mime);
+    const isImage = UPLOAD_IMAGE_MIMES.has(mime);
+    const isFile = UPLOAD_FILE_MIMES.has(mime);
+    if (!(isImage || isVideo || isFile)) {
+      throw new HttpError(400, `\uC9C0\uC6D0\uD558\uC9C0 \uC54A\uB294 \uD615\uC2DD\uC785\uB2C8\uB2E4: ${mime || "\uC54C \uC218 \uC5C6\uC74C"}`);
+    }
+    const cap = isVideo ? UPLOAD_VIDEO_MAX : isFile ? UPLOAD_FILE_MAX : UPLOAD_IMAGE_MAX;
+    if (size > cap) {
+      throw new HttpError(
+        413,
+        `${name}: ${(size / 1048576).toFixed(1)}MB\uB77C \uC0C1\uD55C ${(cap / 1048576).toFixed(0)}MB\uB97C \uB118\uC2B5\uB2C8\uB2E4.`
+      );
+    }
+    return { name, mime, data, size };
+  };
+  const main = check(body);
+  const idemKey = idempotencyKeyOf(request, body);
+  const dup = await findIdempotent(db, idemKey);
+  if (dup) return json({ ok: true, id: Number(dup.entity_id), duplicate: true });
+  const bucket = env?.FILES_BUCKET || null;
+  let r2Key = null;
+  if (bucket) {
+    r2Key = `u${uidOf(db)}/${Date.now()}-${crypto.randomUUID()}`;
+    await bucket.put(r2Key, b64ToBytes(main.data), {
+      httpMetadata: { contentType: main.mime }
+    });
+  }
+  try {
+    const results = await atomicWrite(db, [{
+      sql: "INSERT INTO files (user_id, name, mime, size, data, r2_key) VALUES (?, ?, ?, ?, ?, ?)",
+      binds: [uidOf(db), main.name, main.mime, main.size, r2Key ? null : main.data, r2Key]
+    }], [
+      rowChangeDesc(
+        actor,
+        "files",
+        null,
+        { id: null, user_id: uidOf(db), name: main.name, mime: main.mime, size: main.size },
+        null,
+        false,
+        true
+      ),
+      idempotencyDesc(idemKey, "files", null, { fromHistoryLastId: true, userId: uidOf(db) })
+    ]);
+    const id = Number(results[0]?.meta?.last_row_id);
+    return json({ ok: true, id, ...r2Key ? { storage: "r2" } : {} });
+  } catch (e) {
+    if (bucket && r2Key) {
+      try {
+        await bucket.delete(r2Key);
+      } catch {
+      }
+    }
+    throw e;
+  }
+}
+async function handleFiles(request, db, segs, actor, env) {
+  if (request.method === "POST" && segs.length === 1) {
+    return handleFileUpload(request, db, actor, env);
+  }
+  if (request.method !== "GET" || segs.length !== 2) return null;
+  const id = parsePositiveInt(segs[1]);
+  if (!id) return json({ error: "bad id" }, 400);
+  const row = await readWithSchemaFallback(
+    () => db.prepare("SELECT name, mime, size, data, r2_key FROM files WHERE user_id = ? AND id = ?").bind(uidOf(db), id).first(),
+    () => ensureFilesSchema(db)
+  );
+  if (!row) return json({ error: "not found" }, 404);
+  const mime = (row.mime || "application/octet-stream").split(";")[0].trim().toLowerCase();
+  const safeInline = SAFE_INLINE_MIMES.has(mime);
+  const filename = encodeURIComponent(row.name || "file");
+  const headers = {
+    ...SECURITY_HEADERS,
+    "content-type": safeInline ? mime : "application/octet-stream",
+    "content-disposition": `${safeInline ? "inline" : "attachment"}; filename*=UTF-8''${filename}`,
+    "cache-control": "private, max-age=86400",
+    "accept-ranges": "bytes"
+  };
+  if (!safeInline || mime === "image/svg+xml") {
+    headers["content-security-policy"] = "sandbox";
+  }
+  const range = request.headers.get("range") || "";
+  const m = range.match(/^bytes=(\d*)-(\d*)$/);
+  if (row.r2_key && env?.FILES_BUCKET) {
+    const bucket = env.FILES_BUCKET;
+    if (m && (m[1] || m[2])) {
+      let totalSize = Number(row.size);
+      if (!Number.isFinite(totalSize) || totalSize <= 0) {
+        const head = typeof bucket.head === "function" ? await bucket.head(row.r2_key) : null;
+        totalSize = Number(head?.size || 0);
+      }
+      let start = m[1] ? Number(m[1]) : Math.max(totalSize - Number(m[2]), 0);
+      let end = m[1] && m[2] ? Math.min(Number(m[2]), totalSize - 1) : totalSize - 1;
+      if (!totalSize || start > end || start >= totalSize) {
+        return new Response(null, {
+          status: 416,
+          headers: { ...headers, "content-range": `bytes */${totalSize}` }
+        });
+      }
+      const len = end - start + 1;
+      const obj2 = await bucket.get(row.r2_key, { range: { offset: start, length: len } });
+      if (!obj2) return json({ error: "not found" }, 404);
+      return new Response(obj2.body, {
+        status: 206,
+        headers: {
+          ...headers,
+          "content-range": `bytes ${start}-${end}/${totalSize}`,
+          "content-length": String(len)
+        }
+      });
+    }
+    const obj = await bucket.get(row.r2_key);
+    if (obj) {
+      const sz = obj.size ?? row.size;
+      if (Number.isFinite(Number(sz))) headers["content-length"] = String(sz);
+      return new Response(obj.body, { headers });
+    }
+    if (!row.data) return json({ error: "not found" }, 404);
+  }
+  const bytes = b64ToBytes(row.data || "");
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? Number(m[1]) : Math.max(bytes.length - Number(m[2]), 0);
+    let end = m[1] && m[2] ? Math.min(Number(m[2]), bytes.length - 1) : bytes.length - 1;
+    if (start > end || start >= bytes.length) {
+      return new Response(null, {
+        status: 416,
+        headers: { ...headers, "content-range": `bytes */${bytes.length}` }
+      });
+    }
+    const slice = bytes.subarray(start, end + 1);
+    return new Response(slice, {
+      status: 206,
+      headers: {
+        ...headers,
+        "content-range": `bytes ${start}-${end}/${bytes.length}`,
+        "content-length": String(slice.length)
+      }
+    });
+  }
+  headers["content-length"] = String(bytes.length);
+  return new Response(bytes, { headers });
+}
+var TABLE_BYTES_EXPRS = {
+  notes: "SUM(length(CAST(COALESCE(body, '') AS BLOB)) + length(CAST(COALESCE(title, '') AS BLOB)) + length(CAST(COALESCE(meta, '') AS BLOB)))",
+  files: "SUM(length(COALESCE(data, '')))",
+  history: `SUM(${HISTORY_BYTES_EXPR})`,
+  reports: "SUM(length(CAST(COALESCE(body, '') AS BLOB)))",
+  registry: "SUM(length(CAST(COALESCE(content, '') AS BLOB)) + length(CAST(COALESCE(data_desc, '') AS BLOB)))",
+  settings: "SUM(length(CAST(COALESCE(value, '') AS BLOB)) + length(CAST(COALESCE(key, '') AS BLOB)))"
+};
+async function dbSizeAfter(db) {
+  try {
+    const r = await db.prepare("SELECT 1 AS ok").all();
+    const n = r?.meta?.size_after;
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+async function backfillFileRefsIfNeeded(db) {
+  const flag = await db.prepare(
+    "SELECT value FROM settings WHERE user_id = ? AND key = 'file_refs_backfilled'"
+  ).bind(uidOf(db)).first();
+  if (flag?.value === "1") return;
+  const [noteBodies, reportBodies] = await Promise.all([
+    db.prepare("SELECT id, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'").bind(uidOf(db)).all().then((r) => r.results),
+    db.prepare("SELECT id, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'").bind(uidOf(db)).all().then((r) => r.results)
+  ]);
+  const descs = [];
+  for (const n of noteBodies || []) {
+    descs.push(...fileRefSyncDescs(uidOf(db), "notes", n.id, n.body, { deleteOld: false }));
+  }
+  for (const r of reportBodies || []) {
+    descs.push(...fileRefSyncDescs(uidOf(db), "reports", r.id, r.body, { deleteOld: false }));
+  }
+  descs.push({
+    sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'file_refs_backfilled', '1')
+          ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`,
+    binds: [uidOf(db)]
+  });
+  await execBatch(db, descs);
+}
+async function handleAdminStorage(db, env) {
+  await Promise.all([
+    ensureHistory(db),
+    ensureRegistry(db),
+    ensureAssets(db),
+    ensureWorkouts(db),
+    ensureShortcutTokens(db),
+    ensureBenefitLedger(db),
+    ensureIdempotency(db),
+    ensureAuthAttempts(db),
+    ensureFilesSchema(db),
+    ensureFileRefs(db)
+  ]);
+  await backfillFileRefsIfNeeded(db);
+  const cutoff = historyCutoffIso();
+  const one = async (sql, ...binds) => {
+    try {
+      return await db.prepare(sql).bind(...binds).first();
+    } catch {
+      return null;
+    }
+  };
+  const all = async (sql, ...binds) => {
+    try {
+      return (await db.prepare(sql).bind(...binds).all()).results;
+    } catch {
+      return null;
+    }
+  };
+  const [dbSize, tableCountsRow, histStat, fileRows, refRows] = await Promise.all([
+    dbSizeAfter(db),
+    fetchTableCounts(db),
+    one(`SELECT COUNT(*) AS total, MIN(created_at) AS oldest,
+                  COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS total_bytes,
+                  COALESCE(SUM(CASE WHEN created_at < ? THEN 1 ELSE 0 END), 0) AS prunable,
+                  COALESCE(SUM(CASE WHEN created_at < ? THEN ${HISTORY_BYTES_EXPR} ELSE 0 END), 0) AS prunable_bytes,
+                  MIN(CASE WHEN created_at < ? THEN created_at END) AS prunable_oldest,
+                  MAX(CASE WHEN created_at < ? THEN created_at END) AS prunable_newest
+           FROM history WHERE user_id = ?`, cutoff, cutoff, cutoff, cutoff, uidOf(db)),
+    // files 테이블을 1회만 스캔해 전체 집계와 상위 30개 목록을 함께 산출한다
+    all(`SELECT id, name, mime, size, r2_key, created_at,
+                  length(COALESCE(data, '')) AS stored_bytes
+           FROM files WHERE user_id = ?`, uidOf(db)),
+    all(`SELECT fr.file_id, 'note' AS type, n.id, n.kind, n.title
+           FROM file_refs fr
+           JOIN notes n ON n.user_id = fr.user_id AND n.id = fr.entity_id
+           WHERE fr.user_id = ? AND fr.entity = 'notes'
+           UNION ALL
+           SELECT fr.file_id, 'report' AS type, r.id, r.kind, (r.date || ' ' || r.kind) AS title
+           FROM file_refs fr
+           JOIN reports r ON r.user_id = fr.user_id AND r.id = fr.entity_id
+           WHERE fr.user_id = ? AND fr.entity = 'reports'`, uidOf(db), uidOf(db))
+  ]);
+  let tables = null;
+  let tablesSource = "estimate";
+  const dbstat = await all(
+    `SELECT name, SUM(pgsize) AS bytes FROM dbstat
+     WHERE name NOT LIKE 'sqlite_%' GROUP BY name ORDER BY bytes DESC`
+  );
+  if (dbstat?.length) {
+    tablesSource = "dbstat";
+    tables = dbstat.map((t) => ({
+      name: t.name,
+      bytes: t.bytes ?? 0,
+      rows: tableCountsRow?.[t.name] ?? null
+    }));
+  } else {
+    const estRows = await Promise.all(Object.entries(TABLE_BYTES_EXPRS).map(
+      async ([name, expr]) => {
+        const r = await one(`SELECT COALESCE(${expr}, 0) AS bytes FROM ${name}`);
+        return { name, bytes: r?.bytes ?? 0, rows: tableCountsRow?.[name] ?? null };
+      }
+    ));
+    const covered = new Set(Object.keys(TABLE_BYTES_EXPRS));
+    for (const name of ADMIN_TABLES) {
+      if (covered.has(name)) continue;
+      const rows = tableCountsRow?.[name] ?? 0;
+      estRows.push({ name, bytes: rows * 160, rows });
+    }
+    tables = estRows.sort((a, b) => b.bytes - a.bytes);
+  }
+  const estBytes = tables.reduce((s, t) => s + (t.bytes || 0), 0);
+  const usedBytes = dbSize ?? estBytes;
+  const usedPct = usedBytes / D1_STORAGE_LIMIT_BYTES * 100;
+  const refsByFile = /* @__PURE__ */ new Map();
+  for (const row of refRows || []) {
+    if (!refsByFile.has(row.file_id)) refsByFile.set(row.file_id, []);
+    refsByFile.get(row.file_id).push({
+      type: row.type,
+      id: row.id,
+      kind: row.kind,
+      title: row.title
+    });
+  }
+  const allFiles = fileRows || [];
+  const orphanFiles = allFiles.filter((f) => !refsByFile.has(f.id));
+  const r2Count = allFiles.filter((f) => !!f.r2_key).length;
+  const largest = [...allFiles].sort((a, b) => {
+    const sa = a.stored_bytes || 0 || (a.size || 0);
+    const sb = b.stored_bytes || 0 || (b.size || 0);
+    return sb - sa || b.id - a.id;
+  }).slice(0, 30);
+  return {
+    limit_bytes: D1_STORAGE_LIMIT_BYTES,
+    warn_pct: STORAGE_WARN_PCT,
+    db_size_bytes: dbSize,
+    // 실측 (null이면 추정 사용)
+    est_bytes: estBytes,
+    used_bytes: usedBytes,
+    used_pct: Math.round(usedPct * 100) / 100,
+    warn: usedPct >= STORAGE_WARN_PCT,
+    tables_source: tablesSource,
+    tables,
+    history: {
+      total: histStat?.total ?? 0,
+      total_bytes: histStat?.total_bytes ?? 0,
+      oldest: histStat?.oldest ?? null,
+      retention_days: HISTORY_RETENTION_DAYS,
+      cutoff,
+      prunable: histStat?.prunable ?? 0,
+      prunable_bytes: histStat?.prunable_bytes ?? 0,
+      prunable_oldest: histStat?.prunable_oldest ?? null,
+      prunable_newest: histStat?.prunable_newest ?? null
+    },
+    files: {
+      storage_backend: env?.FILES_BUCKET ? "r2" : "d1",
+      r2_bound: !!env?.FILES_BUCKET,
+      r2_count: r2Count,
+      d1_count: allFiles.length - r2Count,
+      total: allFiles.length,
+      total_stored_bytes: allFiles.reduce((s, f) => s + (f.stored_bytes || 0), 0),
+      orphan_count: orphanFiles.length,
+      orphan_stored_bytes: orphanFiles.reduce((s, f) => s + (f.stored_bytes || 0), 0),
+      largest: (largest || []).map((f) => ({
+        id: f.id,
+        name: f.name,
+        mime: f.mime,
+        size: f.size,
+        stored_bytes: f.stored_bytes,
+        storage: f.r2_key ? "r2" : "d1",
+        created_at: f.created_at,
+        refs: refsByFile.get(f.id) || [],
+        orphan: !refsByFile.has(f.id)
+      }))
+    }
+  };
+}
+async function handleAdminFileDelete(db, id, env) {
+  await Promise.all([ensureFilesSchema(db), ensureFileRefs(db)]);
+  const before = await db.prepare(
+    `SELECT id, name, mime, size, r2_key, source_ref, created_at,
+            length(COALESCE(data, '')) AS stored_bytes
+     FROM files WHERE user_id = ? AND id = ?`
+  ).bind(uidOf(db), id).first();
+  if (!before) return json({ error: "not found" }, 404);
+  await atomicWrite(db, [{
+    sql: "DELETE FROM files WHERE user_id = ? AND id = ?",
+    binds: [uidOf(db), id]
+  }], [
+    historyInsertDesc({
+      userId: uidOf(db),
+      actor: "\uC0AC\uC6A9\uC790",
+      entity: "files",
+      entityId: id,
+      menu: "\uAD00\uB9AC",
+      title: before.name,
+      action: "\uC0AD\uC81C",
+      summary: `\uD30C\uC77C \uC0AD\uC81C: ${before.name} (DB \uC810\uC720 ${before.stored_bytes}\uBC14\uC774\uD2B8, \uBCF5\uC6D0 \uBD88\uAC00)`,
+      before,
+      after: null,
+      guardChanges: true
+    }),
+    { sql: "DELETE FROM file_refs WHERE user_id = ? AND file_id = ?", binds: [uidOf(db), id] }
+  ]);
+  if (before.r2_key && env?.FILES_BUCKET) {
+    try {
+      await env.FILES_BUCKET.delete(before.r2_key);
+    } catch {
+    }
+  }
+  return json({ ok: true, deleted: before });
+}
+async function handleAdminMigrateR2(request, db, env) {
+  if (!env?.FILES_BUCKET) {
+    return json({ error: "R2 \uBC84\uD0B7(FILES_BUCKET)\uC774 \uBC14\uC778\uB529\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4." }, 400);
+  }
+  await ensureFilesSchema(db);
+  const body = await parseJsonBody(request).catch(() => ({}));
+  const limit = Math.min(Math.max(parsePositiveInt(body?.limit) || 20, 1), 50);
+  const rows = (await db.prepare(
+    `SELECT id, mime, data FROM files
+     WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL
+     LIMIT ?`
+  ).bind(uidOf(db), limit).all()).results || [];
+  let migrated = 0;
+  for (const r of rows) {
+    const r2Key = `u${uidOf(db)}/f${r.id}-${crypto.randomUUID()}`;
+    await env.FILES_BUCKET.put(r2Key, b64ToBytes(r.data), {
+      httpMetadata: { contentType: (r.mime || "application/octet-stream").split(";")[0].trim() }
+    });
+    await db.prepare(
+      "UPDATE files SET r2_key = ?, data = NULL WHERE user_id = ? AND id = ?"
+    ).bind(r2Key, uidOf(db), r.id).run();
+    migrated++;
+  }
+  const rem = await db.prepare(
+    "SELECT COUNT(*) AS c FROM files WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL"
+  ).bind(uidOf(db)).first();
+  return json({ ok: true, migrated, remaining: rem?.c ?? 0 });
+}
+
 // src/worker/index.js
 async function handleAdminHistory(request, env, db, url, segs) {
   if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
@@ -8738,160 +9144,6 @@ async function handleExpenses(request, db, url, segs, actor) {
   }
   return null;
 }
-async function handleFileUpload(request, db, actor, env) {
-  await ensureFilesSchema(db);
-  const body = await parseJsonBody(request, 30 * 1024 * 1024);
-  const check = (f) => {
-    if (!f || typeof f !== "object") throw new HttpError(400, "\uD30C\uC77C \uC815\uBCF4\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4.");
-    const name = String(f.name || "\uD30C\uC77C").slice(0, 200);
-    const mime = String(f.mime || "").split(";")[0].trim().toLowerCase();
-    const data = String(f.data || "");
-    if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
-      throw new HttpError(400, "\uD30C\uC77C \uB370\uC774\uD130\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
-    }
-    const pad = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-    const size = Math.floor(data.length * 3 / 4) - pad;
-    const isVideo = UPLOAD_VIDEO_MIMES.has(mime);
-    const isImage = UPLOAD_IMAGE_MIMES.has(mime);
-    const isFile = UPLOAD_FILE_MIMES.has(mime);
-    if (!(isImage || isVideo || isFile)) {
-      throw new HttpError(400, `\uC9C0\uC6D0\uD558\uC9C0 \uC54A\uB294 \uD615\uC2DD\uC785\uB2C8\uB2E4: ${mime || "\uC54C \uC218 \uC5C6\uC74C"}`);
-    }
-    const cap = isVideo ? UPLOAD_VIDEO_MAX : isFile ? UPLOAD_FILE_MAX : UPLOAD_IMAGE_MAX;
-    if (size > cap) {
-      throw new HttpError(
-        413,
-        `${name}: ${(size / 1048576).toFixed(1)}MB\uB77C \uC0C1\uD55C ${(cap / 1048576).toFixed(0)}MB\uB97C \uB118\uC2B5\uB2C8\uB2E4.`
-      );
-    }
-    return { name, mime, data, size };
-  };
-  const main = check(body);
-  const idemKey = idempotencyKeyOf(request, body);
-  const dup = await findIdempotent(db, idemKey);
-  if (dup) return json({ ok: true, id: Number(dup.entity_id), duplicate: true });
-  const bucket = env?.FILES_BUCKET || null;
-  let r2Key = null;
-  if (bucket) {
-    r2Key = `u${uidOf(db)}/${Date.now()}-${crypto.randomUUID()}`;
-    await bucket.put(r2Key, b64ToBytes(main.data), {
-      httpMetadata: { contentType: main.mime }
-    });
-  }
-  try {
-    const results = await atomicWrite(db, [{
-      sql: "INSERT INTO files (user_id, name, mime, size, data, r2_key) VALUES (?, ?, ?, ?, ?, ?)",
-      binds: [uidOf(db), main.name, main.mime, main.size, r2Key ? null : main.data, r2Key]
-    }], [
-      rowChangeDesc(
-        actor,
-        "files",
-        null,
-        { id: null, user_id: uidOf(db), name: main.name, mime: main.mime, size: main.size },
-        null,
-        false,
-        true
-      ),
-      idempotencyDesc(idemKey, "files", null, { fromHistoryLastId: true, userId: uidOf(db) })
-    ]);
-    const id = Number(results[0]?.meta?.last_row_id);
-    return json({ ok: true, id, ...r2Key ? { storage: "r2" } : {} });
-  } catch (e) {
-    if (bucket && r2Key) {
-      try {
-        await bucket.delete(r2Key);
-      } catch {
-      }
-    }
-    throw e;
-  }
-}
-async function handleFiles(request, db, segs, actor, env) {
-  if (request.method === "POST" && segs.length === 1) {
-    return handleFileUpload(request, db, actor, env);
-  }
-  if (request.method !== "GET" || segs.length !== 2) return null;
-  const id = parsePositiveInt(segs[1]);
-  if (!id) return json({ error: "bad id" }, 400);
-  const row = await readWithSchemaFallback(
-    () => db.prepare("SELECT name, mime, size, data, r2_key FROM files WHERE user_id = ? AND id = ?").bind(uidOf(db), id).first(),
-    () => ensureFilesSchema(db)
-  );
-  if (!row) return json({ error: "not found" }, 404);
-  const mime = (row.mime || "application/octet-stream").split(";")[0].trim().toLowerCase();
-  const safeInline = SAFE_INLINE_MIMES.has(mime);
-  const filename = encodeURIComponent(row.name || "file");
-  const headers = {
-    ...SECURITY_HEADERS,
-    "content-type": safeInline ? mime : "application/octet-stream",
-    "content-disposition": `${safeInline ? "inline" : "attachment"}; filename*=UTF-8''${filename}`,
-    "cache-control": "private, max-age=86400",
-    "accept-ranges": "bytes"
-  };
-  if (!safeInline || mime === "image/svg+xml") {
-    headers["content-security-policy"] = "sandbox";
-  }
-  const range = request.headers.get("range") || "";
-  const m = range.match(/^bytes=(\d*)-(\d*)$/);
-  if (row.r2_key && env?.FILES_BUCKET) {
-    const bucket = env.FILES_BUCKET;
-    if (m && (m[1] || m[2])) {
-      let totalSize = Number(row.size);
-      if (!Number.isFinite(totalSize) || totalSize <= 0) {
-        const head = typeof bucket.head === "function" ? await bucket.head(row.r2_key) : null;
-        totalSize = Number(head?.size || 0);
-      }
-      let start = m[1] ? Number(m[1]) : Math.max(totalSize - Number(m[2]), 0);
-      let end = m[1] && m[2] ? Math.min(Number(m[2]), totalSize - 1) : totalSize - 1;
-      if (!totalSize || start > end || start >= totalSize) {
-        return new Response(null, {
-          status: 416,
-          headers: { ...headers, "content-range": `bytes */${totalSize}` }
-        });
-      }
-      const len = end - start + 1;
-      const obj2 = await bucket.get(row.r2_key, { range: { offset: start, length: len } });
-      if (!obj2) return json({ error: "not found" }, 404);
-      return new Response(obj2.body, {
-        status: 206,
-        headers: {
-          ...headers,
-          "content-range": `bytes ${start}-${end}/${totalSize}`,
-          "content-length": String(len)
-        }
-      });
-    }
-    const obj = await bucket.get(row.r2_key);
-    if (obj) {
-      const sz = obj.size ?? row.size;
-      if (Number.isFinite(Number(sz))) headers["content-length"] = String(sz);
-      return new Response(obj.body, { headers });
-    }
-    if (!row.data) return json({ error: "not found" }, 404);
-  }
-  const bytes = b64ToBytes(row.data || "");
-  if (m && (m[1] || m[2])) {
-    let start = m[1] ? Number(m[1]) : Math.max(bytes.length - Number(m[2]), 0);
-    let end = m[1] && m[2] ? Math.min(Number(m[2]), bytes.length - 1) : bytes.length - 1;
-    if (start > end || start >= bytes.length) {
-      return new Response(null, {
-        status: 416,
-        headers: { ...headers, "content-range": `bytes */${bytes.length}` }
-      });
-    }
-    const slice = bytes.subarray(start, end + 1);
-    return new Response(slice, {
-      status: 206,
-      headers: {
-        ...headers,
-        "content-range": `bytes ${start}-${end}/${bytes.length}`,
-        "content-length": String(slice.length)
-      }
-    });
-  }
-  headers["content-length"] = String(bytes.length);
-  return new Response(bytes, { headers });
-}
 var BACKUP_TABLES = [
   "users",
   "settings",
@@ -9124,256 +9376,6 @@ async function handleLogoutAll(env, db) {
   return json({ ok: true, session_version: next }, 200, [
     ["set-cookie", "kdj_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"]
   ]);
-}
-var TABLE_BYTES_EXPRS = {
-  notes: "SUM(length(CAST(COALESCE(body, '') AS BLOB)) + length(CAST(COALESCE(title, '') AS BLOB)) + length(CAST(COALESCE(meta, '') AS BLOB)))",
-  files: "SUM(length(COALESCE(data, '')))",
-  history: `SUM(${HISTORY_BYTES_EXPR})`,
-  reports: "SUM(length(CAST(COALESCE(body, '') AS BLOB)))",
-  registry: "SUM(length(CAST(COALESCE(content, '') AS BLOB)) + length(CAST(COALESCE(data_desc, '') AS BLOB)))",
-  settings: "SUM(length(CAST(COALESCE(value, '') AS BLOB)) + length(CAST(COALESCE(key, '') AS BLOB)))"
-};
-async function dbSizeAfter(db) {
-  try {
-    const r = await db.prepare("SELECT 1 AS ok").all();
-    const n = r?.meta?.size_after;
-    return Number.isFinite(n) && n > 0 ? n : null;
-  } catch {
-    return null;
-  }
-}
-async function backfillFileRefsIfNeeded(db) {
-  const flag = await db.prepare(
-    "SELECT value FROM settings WHERE user_id = ? AND key = 'file_refs_backfilled'"
-  ).bind(uidOf(db)).first();
-  if (flag?.value === "1") return;
-  const [noteBodies, reportBodies] = await Promise.all([
-    db.prepare("SELECT id, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'").bind(uidOf(db)).all().then((r) => r.results),
-    db.prepare("SELECT id, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'").bind(uidOf(db)).all().then((r) => r.results)
-  ]);
-  const descs = [];
-  for (const n of noteBodies || []) {
-    descs.push(...fileRefSyncDescs(uidOf(db), "notes", n.id, n.body, { deleteOld: false }));
-  }
-  for (const r of reportBodies || []) {
-    descs.push(...fileRefSyncDescs(uidOf(db), "reports", r.id, r.body, { deleteOld: false }));
-  }
-  descs.push({
-    sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'file_refs_backfilled', '1')
-          ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`,
-    binds: [uidOf(db)]
-  });
-  await execBatch(db, descs);
-}
-async function handleAdminStorage(db, env) {
-  await Promise.all([
-    ensureHistory(db),
-    ensureRegistry(db),
-    ensureAssets(db),
-    ensureWorkouts(db),
-    ensureShortcutTokens(db),
-    ensureBenefitLedger(db),
-    ensureIdempotency(db),
-    ensureAuthAttempts(db),
-    ensureFilesSchema(db),
-    ensureFileRefs(db)
-  ]);
-  await backfillFileRefsIfNeeded(db);
-  const cutoff = historyCutoffIso();
-  const one = async (sql, ...binds) => {
-    try {
-      return await db.prepare(sql).bind(...binds).first();
-    } catch {
-      return null;
-    }
-  };
-  const all = async (sql, ...binds) => {
-    try {
-      return (await db.prepare(sql).bind(...binds).all()).results;
-    } catch {
-      return null;
-    }
-  };
-  const [dbSize, tableCountsRow, histStat, fileRows, refRows] = await Promise.all([
-    dbSizeAfter(db),
-    fetchTableCounts(db),
-    one(`SELECT COUNT(*) AS total, MIN(created_at) AS oldest,
-                  COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS total_bytes,
-                  COALESCE(SUM(CASE WHEN created_at < ? THEN 1 ELSE 0 END), 0) AS prunable,
-                  COALESCE(SUM(CASE WHEN created_at < ? THEN ${HISTORY_BYTES_EXPR} ELSE 0 END), 0) AS prunable_bytes,
-                  MIN(CASE WHEN created_at < ? THEN created_at END) AS prunable_oldest,
-                  MAX(CASE WHEN created_at < ? THEN created_at END) AS prunable_newest
-           FROM history WHERE user_id = ?`, cutoff, cutoff, cutoff, cutoff, uidOf(db)),
-    // files 테이블을 1회만 스캔해 전체 집계와 상위 30개 목록을 함께 산출한다
-    all(`SELECT id, name, mime, size, r2_key, created_at,
-                  length(COALESCE(data, '')) AS stored_bytes
-           FROM files WHERE user_id = ?`, uidOf(db)),
-    all(`SELECT fr.file_id, 'note' AS type, n.id, n.kind, n.title
-           FROM file_refs fr
-           JOIN notes n ON n.user_id = fr.user_id AND n.id = fr.entity_id
-           WHERE fr.user_id = ? AND fr.entity = 'notes'
-           UNION ALL
-           SELECT fr.file_id, 'report' AS type, r.id, r.kind, (r.date || ' ' || r.kind) AS title
-           FROM file_refs fr
-           JOIN reports r ON r.user_id = fr.user_id AND r.id = fr.entity_id
-           WHERE fr.user_id = ? AND fr.entity = 'reports'`, uidOf(db), uidOf(db))
-  ]);
-  let tables = null;
-  let tablesSource = "estimate";
-  const dbstat = await all(
-    `SELECT name, SUM(pgsize) AS bytes FROM dbstat
-     WHERE name NOT LIKE 'sqlite_%' GROUP BY name ORDER BY bytes DESC`
-  );
-  if (dbstat?.length) {
-    tablesSource = "dbstat";
-    tables = dbstat.map((t) => ({
-      name: t.name,
-      bytes: t.bytes ?? 0,
-      rows: tableCountsRow?.[t.name] ?? null
-    }));
-  } else {
-    const estRows = await Promise.all(Object.entries(TABLE_BYTES_EXPRS).map(
-      async ([name, expr]) => {
-        const r = await one(`SELECT COALESCE(${expr}, 0) AS bytes FROM ${name}`);
-        return { name, bytes: r?.bytes ?? 0, rows: tableCountsRow?.[name] ?? null };
-      }
-    ));
-    const covered = new Set(Object.keys(TABLE_BYTES_EXPRS));
-    for (const name of ADMIN_TABLES) {
-      if (covered.has(name)) continue;
-      const rows = tableCountsRow?.[name] ?? 0;
-      estRows.push({ name, bytes: rows * 160, rows });
-    }
-    tables = estRows.sort((a, b) => b.bytes - a.bytes);
-  }
-  const estBytes = tables.reduce((s, t) => s + (t.bytes || 0), 0);
-  const usedBytes = dbSize ?? estBytes;
-  const usedPct = usedBytes / D1_STORAGE_LIMIT_BYTES * 100;
-  const refsByFile = /* @__PURE__ */ new Map();
-  for (const row of refRows || []) {
-    if (!refsByFile.has(row.file_id)) refsByFile.set(row.file_id, []);
-    refsByFile.get(row.file_id).push({
-      type: row.type,
-      id: row.id,
-      kind: row.kind,
-      title: row.title
-    });
-  }
-  const allFiles = fileRows || [];
-  const orphanFiles = allFiles.filter((f) => !refsByFile.has(f.id));
-  const r2Count = allFiles.filter((f) => !!f.r2_key).length;
-  const largest = [...allFiles].sort((a, b) => {
-    const sa = a.stored_bytes || 0 || (a.size || 0);
-    const sb = b.stored_bytes || 0 || (b.size || 0);
-    return sb - sa || b.id - a.id;
-  }).slice(0, 30);
-  return {
-    limit_bytes: D1_STORAGE_LIMIT_BYTES,
-    warn_pct: STORAGE_WARN_PCT,
-    db_size_bytes: dbSize,
-    // 실측 (null이면 추정 사용)
-    est_bytes: estBytes,
-    used_bytes: usedBytes,
-    used_pct: Math.round(usedPct * 100) / 100,
-    warn: usedPct >= STORAGE_WARN_PCT,
-    tables_source: tablesSource,
-    tables,
-    history: {
-      total: histStat?.total ?? 0,
-      total_bytes: histStat?.total_bytes ?? 0,
-      oldest: histStat?.oldest ?? null,
-      retention_days: HISTORY_RETENTION_DAYS,
-      cutoff,
-      prunable: histStat?.prunable ?? 0,
-      prunable_bytes: histStat?.prunable_bytes ?? 0,
-      prunable_oldest: histStat?.prunable_oldest ?? null,
-      prunable_newest: histStat?.prunable_newest ?? null
-    },
-    files: {
-      storage_backend: env?.FILES_BUCKET ? "r2" : "d1",
-      r2_bound: !!env?.FILES_BUCKET,
-      r2_count: r2Count,
-      d1_count: allFiles.length - r2Count,
-      total: allFiles.length,
-      total_stored_bytes: allFiles.reduce((s, f) => s + (f.stored_bytes || 0), 0),
-      orphan_count: orphanFiles.length,
-      orphan_stored_bytes: orphanFiles.reduce((s, f) => s + (f.stored_bytes || 0), 0),
-      largest: (largest || []).map((f) => ({
-        id: f.id,
-        name: f.name,
-        mime: f.mime,
-        size: f.size,
-        stored_bytes: f.stored_bytes,
-        storage: f.r2_key ? "r2" : "d1",
-        created_at: f.created_at,
-        refs: refsByFile.get(f.id) || [],
-        orphan: !refsByFile.has(f.id)
-      }))
-    }
-  };
-}
-async function handleAdminFileDelete(db, id, env) {
-  await Promise.all([ensureFilesSchema(db), ensureFileRefs(db)]);
-  const before = await db.prepare(
-    `SELECT id, name, mime, size, r2_key, source_ref, created_at,
-            length(COALESCE(data, '')) AS stored_bytes
-     FROM files WHERE user_id = ? AND id = ?`
-  ).bind(uidOf(db), id).first();
-  if (!before) return json({ error: "not found" }, 404);
-  await atomicWrite(db, [{
-    sql: "DELETE FROM files WHERE user_id = ? AND id = ?",
-    binds: [uidOf(db), id]
-  }], [
-    historyInsertDesc({
-      userId: uidOf(db),
-      actor: "\uC0AC\uC6A9\uC790",
-      entity: "files",
-      entityId: id,
-      menu: "\uAD00\uB9AC",
-      title: before.name,
-      action: "\uC0AD\uC81C",
-      summary: `\uD30C\uC77C \uC0AD\uC81C: ${before.name} (DB \uC810\uC720 ${before.stored_bytes}\uBC14\uC774\uD2B8, \uBCF5\uC6D0 \uBD88\uAC00)`,
-      before,
-      after: null,
-      guardChanges: true
-    }),
-    { sql: "DELETE FROM file_refs WHERE user_id = ? AND file_id = ?", binds: [uidOf(db), id] }
-  ]);
-  if (before.r2_key && env?.FILES_BUCKET) {
-    try {
-      await env.FILES_BUCKET.delete(before.r2_key);
-    } catch {
-    }
-  }
-  return json({ ok: true, deleted: before });
-}
-async function handleAdminMigrateR2(request, db, env) {
-  if (!env?.FILES_BUCKET) {
-    return json({ error: "R2 \uBC84\uD0B7(FILES_BUCKET)\uC774 \uBC14\uC778\uB529\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4." }, 400);
-  }
-  await ensureFilesSchema(db);
-  const body = await parseJsonBody(request).catch(() => ({}));
-  const limit = Math.min(Math.max(parsePositiveInt(body?.limit) || 20, 1), 50);
-  const rows = (await db.prepare(
-    `SELECT id, mime, data FROM files
-     WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL
-     LIMIT ?`
-  ).bind(uidOf(db), limit).all()).results || [];
-  let migrated = 0;
-  for (const r of rows) {
-    const r2Key = `u${uidOf(db)}/f${r.id}-${crypto.randomUUID()}`;
-    await env.FILES_BUCKET.put(r2Key, b64ToBytes(r.data), {
-      httpMetadata: { contentType: (r.mime || "application/octet-stream").split(";")[0].trim() }
-    });
-    await db.prepare(
-      "UPDATE files SET r2_key = ?, data = NULL WHERE user_id = ? AND id = ?"
-    ).bind(r2Key, uidOf(db), r.id).run();
-    migrated++;
-  }
-  const rem = await db.prepare(
-    "SELECT COUNT(*) AS c FROM files WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL"
-  ).bind(uidOf(db)).first();
-  return json({ ok: true, migrated, remaining: rem?.c ?? 0 });
 }
 async function onRequest(context) {
   const { request, env, params, ctx } = context;
