@@ -452,7 +452,6 @@ const SKILL_SCHEDULES = [
   { id: "mo", name: "mo 메일정리", label: "화·목·토·일 19:00", days: [0,2,4,6], hour: 19, min: 0, evidence: "mail_date", tier: "aux", graceMin: 240 },
   { id: "wb", name: "wb 주간예산", label: "월 08:16", days: [1], hour: 8, min: 16, evidence: null, tier: "aux", graceMin: 240 },
   { id: "cs", name: "cs 일정동기화", label: "즉시 훅 (변경 시 실행)", days: null, hour: null, min: null, evidence: "cs_date", tier: "aux", eventDriven: true },
-  { id: "md", name: "md 관리문서", label: "월 08:24", days: [1], hour: 8, min: 24, evidence: "admindoc_date", tier: "aux", graceMin: 240 },
 ];
 export function lastExpectedRun(skill, k) {
   if (!Array.isArray(skill.days) || !skill.days.length) return null;

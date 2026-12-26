@@ -457,9 +457,9 @@ check("기준 시각 초기화는 API 토큰 차단(403)", r.status === 403, Str
 r = await tokenCall("GET", "/api/admin/stats");
 check("다른 admin 엔드포인트는 토큰 차단 유지", r.status === 403, String(r.status));
 r = await tokenCall("GET", "/api/registry");
-check("md 스킬 레지스트리 등록 행 시드",
-  r.data.registry?.some((x) => x.skill === "md" && x.cron_id === "skill-md" && x.status === "applied"),
+check("md 스킬 레지스트리 시드 없음",
+  !r.data.registry?.some((x) => x.skill === "md"),
   JSON.stringify(r.data.registry?.map((x) => x.skill)));
-check("인프라 구성도 스킬 노드에 md 포함(cs 정기 제거)", adminJs.includes("gm·ts·dq·mo·wb·md"));
+check("인프라 구성도 스킬 노드에 md 없음", adminJs.includes("gm·ts·dq·mo·wb") && !adminJs.includes("wb·md"));
 
 finish();

@@ -29,7 +29,7 @@ check("health_extra 포함", d.health_extra && "news" in d.health_extra && "shor
 check("뉴스 크론 수집 기록 (collected_at 기준)",
   d.health_extra.news.count === 1 && d.health_extra.news.recent_26h === 1
   && !!d.health_extra.news.fresh);
-check("스킬 7종 상태(vc 제거·md 포함)", Array.isArray(d.skills) && d.skills.length === 7 && !d.skills.some((s) => s.id === "vc") && d.skills.some((s) => s.id === "md")
+check("스킬 6종 상태(vc·md 제거)", Array.isArray(d.skills) && d.skills.length === 6 && !d.skills.some((s) => s.id === "vc") && !d.skills.some((s) => s.id === "md")
   && d.skills.every((s) => ["ok", "late", "due", "unknown"].includes(s.status)));
 check("조회 전용 wb 확인 불가",
   d.skills.find((s) => s.id === "wb")?.status === "unknown");

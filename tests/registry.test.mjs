@@ -47,8 +47,7 @@ check("이름 누락 400", r.status === 400);
 
 // 토큰 읽기 허용 (동기화 에이전트)
 r = await call("GET", "/api/registry", null, { session: false, token: true });
-check("토큰 읽기 허용(md 시드 포함)", r.status === 200 && r.data.registry.length === 2
-  && r.data.registry.some((x) => x.skill === "md"));
+check("토큰 읽기 허용", r.status === 200 && r.data.registry.length === 1);
 
 // 적용 완료 (토큰) → applied
 r = await call("POST", `/api/registry/${id}/applied`, {}, { session: false, token: true });
@@ -76,7 +75,7 @@ check("레지스트리 변경 기록 3건",
 r = await call("DELETE", `/api/registry/${id}`);
 check("레지스트리 삭제", r.status === 200);
 r = await call("GET", "/api/registry");
-check("삭제 후 md 시드만 남음", r.data.registry.length === 1 && r.data.registry[0].skill === "md");
+check("삭제 후 빈 목록", r.data.registry.length === 0);
 r = await call("POST", `/api/registry/${id}/applied`, {}, { session: false, token: true });
 check("없는 항목 적용 완료 404", r.status === 404);
 

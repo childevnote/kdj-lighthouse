@@ -356,13 +356,5 @@ export function ensureRegistry(db) {
   return ensureOnce(registryReadyByDb, db, async () => {
     await db.prepare(REGISTRY_DDL).run();
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_registry_user_menu ON registry(user_id, menu, id)").run();
-    // md 스킬 등록 행 시드 (없을 때만; 삭제해도 다음 콜드 스타트에 복원됨)
-    await db.prepare(
-      `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, skill_path, schedule, cron_id, status, created_at, updated_at, applied_at)
-       SELECT ?, '관리', '문서 md (주간 점검)', '전체 컨디션·인프라 구성도 상태·성능 실측 개선치를 주간 점검 문서로 쌓음',
-              '스킬 자동', 'md', '~/workspace/custom-skills/local-admin-doc-md/SKILL.md', '월 08:24', 'skill-md',
-              'applied', datetime('now'), datetime('now'), datetime('now')
-       WHERE NOT EXISTS (SELECT 1 FROM registry WHERE user_id = ? AND skill = 'md')`
-    ).bind(uidOf(db), uidOf(db)).run();
   });
 }
