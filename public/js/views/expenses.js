@@ -13,6 +13,7 @@ import {
   bindTips, openGenericModal, openInfoModal, closeInfoModal, showAlert, viewShellHtml, skeletonHtml,
 } from "../ui.js";
 import { detailRow, detailList, pageHead, cardPerfExportButton } from "../components.js";
+import { computeMonthBudgetStats } from "../domain/finance-math.js";
 
 const EXPENSE_CATEGORIES = {
   "커피전문점": "orange", "주점": "red", "베이커리": "blue", "편의점": "brown",
@@ -118,7 +119,9 @@ export async function openExpenseById(id) {
   else await renderExpenses();
 }
 
+let expensesRenderSeq = 0;
 export async function renderExpenses() {
+  const seq = ++expensesRenderSeq;
   const el = $("#view-expenses");
   const scrollAnchor = expenseScrollAnchor;
   // 스켈레톤으로 본문이 짧아지는 동안 문서 높이가 줄면 브라우저가
@@ -137,6 +140,7 @@ export async function renderExpenses() {
   const curMonth = todayIso().slice(0, 7);
   if (pendingExpenseId != null) {
     const found = await api(`/api/expenses?id=${encodeURIComponent(pendingExpenseId)}`).catch(() => null);
+    if (seq !== expensesRenderSeq) return;
     const hit = found?.expenses?.[0];
     if (hit) {
       expenseMonth = expMonthOf(hit) || expenseMonth || curMonth;
@@ -151,6 +155,7 @@ export async function renderExpenses() {
     if (scrollAnchor) el.style.minHeight = "";
     throw err;
   });
+  if (seq !== expensesRenderSeq || !el.isConnected) return;
   const rows = [...(monthData.expenses || [])]
     .sort((a, b) => (String(a.paid_at) < String(b.paid_at) ? -1 : 1));
   // 월 예산 정본은 D1 settings.month_budget (지출 화면에서 수정, 변경 기록에 남음)
@@ -208,16 +213,12 @@ export async function renderExpenses() {
     if (d >= 1 && d <= daysInMonth) daily[d - 1].value += net;
   }
 
-  const perf = cardPerfTotal(cardPerfRows(rows, expenseMonth));
+  const {
+    perf, remain, remainRatio, usedRatioRaw, usedRatio, dayLeft, dailyLimit,
+  } = computeMonthBudgetStats(rows, expenseMonth, monthBudget);
   const totalSpend = cumSpend;
   const totalBenefit = totalDiscount + totalPrime;
   const totalNet = cumNet;
-  const remain = monthBudget == null ? null : monthBudget - totalNet;
-  const remainRatio = monthBudget ? remain / monthBudget : 0;
-  const usedRatioRaw = monthBudget ? Math.max(totalNet / monthBudget, 0) : 0;
-  const usedRatio = Math.min(usedRatioRaw, 1); // 진행 바만 100%에서 멈추고 숫자(%)는 실제 비율 표시
-  const dayLeft = isCurMonth ? daysInMonth - new Date().getDate() + 1 : 0;
-  const dailyLimit = isCurMonth && dayLeft > 0 && remain != null ? remain / dayLeft : null;
 
   const catItems = Object.entries(byCategory).map(([label, value]) => ({
     label, value, color: deepColor(EXPENSE_CATEGORIES[label] || "default"),
@@ -654,7 +655,8 @@ function openExpenseEditor(e, anchorRow = null) {
       };
       if (!body.name) throw new Error("이름을 입력해주세요.");
       const targetMonth = body.paid_at ? body.paid_at.slice(0, 7) : expenseMonth;
-      const all = await loadExpensesMonth(targetMonth);
+      const monthData = await loadExpensesMonth(targetMonth, { includeSummary: true });
+      const all = monthData.expenses;
       if (body.paid_at) {
         expenseMonth = targetMonth;
         if (expenseDate) expenseDate = body.paid_at.slice(0, 10);
@@ -693,7 +695,8 @@ function openExpenseEditor(e, anchorRow = null) {
       }
     },
     onDelete: isNew ? null : async () => {
-      const all = await loadExpensesMonth(expMonthOf(e) || expenseMonth);
+      const monthData = await loadExpensesMonth(expMonthOf(e) || expenseMonth, { includeSummary: true });
+      const all = monthData.expenses;
       const idx = all.findIndex((x) => x.id === e.id);
       const removed = idx >= 0 ? all.splice(idx, 1)[0] : e;
       expenseScrollAnchor = scrollAnchor;

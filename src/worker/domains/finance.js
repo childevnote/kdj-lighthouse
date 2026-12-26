@@ -249,19 +249,33 @@ async function fxFromReports(db) {
   return fxPayload(series, last.rate, last.date, "reports");
 }
 
+const FX_REPORT_CACHE_TTL_MS = 60 * 1000;
+const FX_REPORT_CACHE_MAX = 64;
+const fxReportCache = new Map();
 let fxLastError = "";
 export function getFxLastError() { return fxLastError; }
 export async function getFx(db) {
-  if (fxCache.data && Date.now() - fxCache.at < FX_CACHE_TTL_MS) return fxCache.data;
+  const now = Date.now();
+  if (fxCache.data && now - fxCache.at < FX_CACHE_TTL_MS) return fxCache.data;
+  const uid = uidOf(db);
+  const reportHit = fxReportCache.get(uid);
+  if (reportHit && now - reportHit.at < FX_REPORT_CACHE_TTL_MS) return reportHit.data;
   let data = null;
   const reasons = [];
   try { data = await fetchFxYahoo(); } catch (e) { reasons.push(`yahoo: ${e?.message || e}`); }
   if (!data) { try { data = await fetchFxFrankfurter(); } catch (e) { reasons.push(`frankfurter: ${e?.message || e}`); } }
   fxLastError = reasons.join("; ");
-  if (!data) data = await fxFromReports(db);
+  if (data) {
+    fxCache = { at: Date.now(), data };
+    return data;
+  }
+  data = await fxFromReports(db);
   if (!data) return null;
-  // 외부 소스 성공 시에만 10분 캐시, 리포트 폴백은 1분만(복구 시 빨리 전환)
-  fxCache = { at: Date.now() - (data.source === "reports" ? FX_CACHE_TTL_MS - 60000 : 0), data };
+  // 리포트 폴백은 사용자별 데이터라 전역 캐시에 넣지 않고 사용자 키로 1분만 보관
+  if (fxReportCache.size >= FX_REPORT_CACHE_MAX) {
+    fxReportCache.delete(fxReportCache.keys().next().value);
+  }
+  fxReportCache.set(uid, { at: Date.now(), data });
   return data;
 }
 

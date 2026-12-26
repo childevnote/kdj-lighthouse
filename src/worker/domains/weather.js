@@ -11,7 +11,8 @@ import { uidOf } from "../lib/db.js";
 // 외부 호출은 isolate 메모리 캐시 15분으로 제한. 프론트는 워커 경유라 CSP connect-src 'self' 유지.
 
 const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
-let weatherCache = { at: 0, data: null };
+const WEATHER_CACHE_MAX = 32;
+const weatherCache = new Map();
 // 기본 장소는 서울. 실제 장소는 DB settings.weather_places
 // ([{id,name,lat,lon,wttr}])에 저장해 코드에 개인 생활권을 남기지 않는다.
 const WEATHER_PLACES = [
@@ -280,9 +281,9 @@ export function getWeatherLastError() { return weatherLastError; }
 export async function getWeather(env, db) {
   const places = await weatherPlaces(db);
   const cacheKey = places.map((p) => `${p.id}:${p.lat},${p.lon}`).join("|");
-  if (weatherCache.data && weatherCache.key === cacheKey &&
-      Date.now() - weatherCache.at < WEATHER_CACHE_TTL_MS) {
-    return weatherCache.data;
+  const cached = weatherCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < WEATHER_CACHE_TTL_MS) {
+    return cached.data;
   }
   let data = null;
   const reasons = [];
@@ -296,10 +297,13 @@ export async function getWeather(env, db) {
   if (!data) { try { data = await fetchWeatherWttr(places); } catch (e) { reasons.push(`wttr: ${e?.message || e}`); } }
   weatherLastError = reasons.join("; ");
   if (!data) {
-    // 외부 소스 전부 실패: 마지막 캐시가 있으면 기준 시각과 함께 stale로 반환
-    return weatherCache.data ? { ...weatherCache.data, stale: true } : null;
+    // 외부 소스 전부 실패: 같은 장소 키의 마지막 캐시가 있을 때만 stale로 반환 (타 사용자 장소 누출 방지)
+    return cached ? { ...cached.data, stale: true } : null;
   }
-  weatherCache = { at: Date.now(), data, key: cacheKey };
+  if (weatherCache.size >= WEATHER_CACHE_MAX && !weatherCache.has(cacheKey)) {
+    weatherCache.delete(weatherCache.keys().next().value);
+  }
+  weatherCache.set(cacheKey, { at: Date.now(), data });
   return data;
 }
 

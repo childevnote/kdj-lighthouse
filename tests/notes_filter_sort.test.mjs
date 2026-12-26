@@ -126,7 +126,8 @@ check("업무·프로젝트 종류 컬럼 선택 필터(라디오 칩 없음)",
   && notesJs.includes("note-col-kind") && notesJs.includes("kindFilterHeadHtml")
   && !notesJs.includes("data-worklog-tag") && !notesJs.includes('name: "project-group"')
   && !notesJs.includes('name: "mail-state"'));
-check("전역검색 종류 칩", notesJs.includes("data-gs-kind") && notesJs.includes("kind_counts"));
+const routeStateJs = readFileSync(new URL("../public/js/route-state.js", import.meta.url), "utf8");
+check("전역검색 종류 칩", routeStateJs.includes("data-gs-kind") && routeStateJs.includes("kind_counts"));
 check("스켈레톤 툴바 자리(설교만 칩·고정 카드)", uiJs.includes('view === "sermon"')
   && uiJs.includes('noteToolbarSkel') && uiJs.includes('note-filter-skel')
   && uiJs.includes('note-pinned-skel'));

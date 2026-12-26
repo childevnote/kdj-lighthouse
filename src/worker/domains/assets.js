@@ -114,14 +114,11 @@ async function assetSettings(db) {
 
 async function assetPayload(db) {
   const today = kstToday();
-  const [assetRows, holdingsRes, latest, snapshotsRes, reportRows, settings] = await Promise.all([
+  const [assetRows, holdingsRes, snapshotsRes, reportRows, settings] = await Promise.all([
     db.prepare("SELECT * FROM assets WHERE user_id = ? ORDER BY sort, id").bind(uidOf(db)).all()
       .then((r) => r.results),
     db.prepare("SELECT * FROM holdings WHERE user_id = ? AND qty > 0 ORDER BY eval_krw DESC")
       .bind(uidOf(db)).all().then((r) => r.results),
-    db.prepare(
-      "SELECT date, total_eval_krw FROM reports WHERE user_id = ? AND kind = '총수익률' ORDER BY date DESC LIMIT 1")
-      .bind(uidOf(db)).first(),
     db.prepare(
       "SELECT date, total_krw, cash_krw, stock_krw FROM asset_snapshots WHERE user_id = ? ORDER BY date")
       .bind(uidOf(db)).all().then((r) => r.results),
@@ -131,6 +128,7 @@ async function assetPayload(db) {
       .bind(uidOf(db)).all().then((r) => r.results),
     assetSettings(db),
   ]);
+  const latest = reportRows.length ? reportRows[reportRows.length - 1] : null;
 
   const assets = assetRows.map((a) => ({
     ...a,
@@ -173,7 +171,7 @@ async function assetPayload(db) {
     cash_krw: cashTotal + otherTotal, total_krw: netWorth,
   });
   const history = [...historyByDate.values()]
-    .sort((a, b) => (a.date < b.date ? -1 : 1));
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 
   return {
     today,
@@ -198,9 +196,26 @@ async function assetPayload(db) {
   };
 }
 
-// 오늘 날짜 스냅샷 upsert (잔액 변경·수동 기록 시)
+// 오늘 날짜 스냅샷 upsert (잔액 변경·수동 기록 시 — assets+holdings 2쿼리만 실행)
 async function recordAssetSnapshot(db) {
-  const p = await assetPayload(db);
+  const today = kstToday();
+  const [assetRows, stockRow] = await Promise.all([
+    db.prepare("SELECT kind, balance, monthly, base_date, maturity FROM assets WHERE user_id = ?")
+      .bind(uidOf(db)).all().then((r) => r.results),
+    db.prepare("SELECT COALESCE(SUM(eval_krw), 0) AS total FROM holdings WHERE user_id = ? AND qty > 0")
+      .bind(uidOf(db)).first(),
+  ]);
+  const stockTotal = Math.round(stockRow?.total || 0);
+  let cashTotal = 0;
+  let otherTotal = 0;
+  const byKind = { "주식": stockTotal };
+  for (const a of assetRows) {
+    const est = assetEstBalance(a, today);
+    if (ASSET_CASH_KINDS.has(a.kind)) cashTotal += est;
+    else otherTotal += est;
+    byKind[a.kind] = (byKind[a.kind] || 0) + est;
+  }
+  const netWorth = stockTotal + cashTotal + otherTotal;
   await db.prepare(
     `INSERT INTO asset_snapshots (user_id, date, total_krw, cash_krw, stock_krw, detail_json)
      VALUES (?, ?, ?, ?, ?, ?)
@@ -208,30 +223,20 @@ async function recordAssetSnapshot(db) {
        total_krw = excluded.total_krw, cash_krw = excluded.cash_krw,
        stock_krw = excluded.stock_krw, detail_json = excluded.detail_json`
   ).bind(
-    uidOf(db), p.today, p.totals.net_worth, p.totals.cash, p.stock.total_eval_krw,
-    JSON.stringify({ by_kind: p.totals.by_kind })
+    uidOf(db), today, netWorth, cashTotal, stockTotal,
+    JSON.stringify({ by_kind: byKind })
   ).run();
-  return p;
+  return { today, totals: { net_worth: netWorth, cash: cashTotal, other: otherTotal, by_kind: byKind }, stock: { total_eval_krw: stockTotal } };
 }
 
 export async function handleAssets(request, db, segs, actor) {
-  // ensure(테이블 생성·레지스트리 등록) 실패가 조회까지 막지 않게 한다.
-  // 운영 DB에는 테이블이 이미 있어 DDL 일시 오류 시에도 조회는 가능하다.
+  await ensureAssets(db);
   if (request.method !== "GET") {
-    await Promise.all([ensureVersionColumns(db), ensureAssets(db)]);
-  } else {
-    try { await ensureAssets(db); }
-    catch (e) { console.error("[assets] ensure failed", e); }
+    await ensureVersionColumns(db);
   }
 
   if (request.method === "GET" && segs.length === 1) {
-    try {
-      return json(await assetPayload(db));
-    } catch (e) {
-      // D1 일시 오류 대비 1회 재시도
-      console.error("[assets] payload failed, retrying", e);
-      return json(await assetPayload(db));
-    }
+    return json(await assetPayload(db));
   }
   if (request.method === "POST" && segs.length === 2 && segs[1] === "snapshot") {
     const p = await recordAssetSnapshot(db);

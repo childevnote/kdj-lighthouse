@@ -21,7 +21,8 @@ function walk(dir) {
   return out;
 }
 
-const files = walk(root).filter((f) => !f.includes("/vendor/"));
+const files = walk(root).filter((f) =>
+  !f.includes("/vendor/") && !f.includes("/assets/") && !f.endsWith("/_worker.js"));
 const srcCache = new Map();
 const srcOf = (f) => {
   if (!srcCache.has(f)) srcCache.set(f, readFileSync(f, "utf8"));

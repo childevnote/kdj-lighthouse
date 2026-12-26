@@ -36,6 +36,18 @@ export async function ensureOnce(doneSet, db, fn) {
   doneSet.add(cacheKey);
 }
 
+// 사용자별 1회성 마이그레이션·시드용 완료 플래그 (Promise가 아닌 완료된 user_id Set만 저장).
+export async function ensureOnceForUser(doneMap, db, fn) {
+  const cacheKey = db.__historyKey || db;
+  const uid = uidOf(db);
+  let users = doneMap.get(cacheKey);
+  if (users?.has(uid)) return;
+  await fn(uid);
+  users = doneMap.get(cacheKey);
+  if (!users) { users = new Set(); doneMap.set(cacheKey, users); }
+  users.add(uid);
+}
+
 export const isDuplicateColErr = (e) => /duplicate column/i.test(String(e?.message || e));
 export const isMissingSchemaErr = (e) => /no such (?:column|table)/i.test(String(e?.message || e));
 
@@ -49,6 +61,14 @@ export async function readWithSchemaFallback(queryFn, ensureFn) {
     await ensureFn();
     return queryFn();
   }
+}
+
+const txChains = new WeakMap();
+function runSerializedTx(rawDb, fn) {
+  const prev = txChains.get(rawDb) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  txChains.set(rawDb, next);
+  return next;
 }
 
 // 모든 쿼리의 meta.rows_read/rows_written을 요청 단위로 집계한다.
@@ -80,21 +100,24 @@ export function trackedDb(db, usage) {
   });
   return {
     __historyKey: db,
+    __isTrackedDb: true,
     prepare: (sql) => wrapStmt(db.prepare(sql)),
     // 복원 원자 적용: {sql, binds} 목록을 D1 batch(트랜잭션)로 실행
     async batch(descs) {
       if (typeof db.batch !== "function") {
-        // batch 없는 환경(테스트 에뮬레이터)은 BEGIN/COMMIT으로 원자성을 맞춘다.
-        await db.prepare("BEGIN").run();
-        const out = [];
-        try {
-          for (const d of descs) out.push(await wrapStmt(db.prepare(d.sql)).bind(...d.binds).run());
-          await db.prepare("COMMIT").run();
-        } catch (e) {
-          try { await db.prepare("ROLLBACK").run(); } catch { /* 무시 */ }
-          throw e;
-        }
-        return out;
+        // batch 없는 환경(테스트 에뮬레이터)은 DB별 직렬화된 BEGIN/COMMIT으로 원자성을 맞춘다.
+        return runSerializedTx(db, async () => {
+          await db.prepare("BEGIN").run();
+          const out = [];
+          try {
+            for (const d of descs) out.push(await wrapStmt(db.prepare(d.sql)).bind(...d.binds).run());
+            await db.prepare("COMMIT").run();
+          } catch (e) {
+            try { await db.prepare("ROLLBACK").run(); } catch { /* 무시 */ }
+            throw e;
+          }
+          return out;
+        });
       }
       const stmts = descs.map((d) => db.prepare(d.sql).bind(...d.binds));
       const results = await db.batch(stmts);
@@ -105,24 +128,29 @@ export function trackedDb(db, usage) {
 }
 
 // 복원 등 다중 문장을 원자적으로 실행. D1 batch(트랜잭션) 우선,
-// batch 없는 환경(테스트 에뮬레이터)은 BEGIN/COMMIT으로 대체.
+// batch 없는 환경(테스트 에뮬레이터)은 DB별 직렬화된 BEGIN/COMMIT으로 대체.
 export async function execBatch(db, descs) {
   if (!descs.length) return [];
   if (typeof db.batch === "function") {
-    // D1 batch는 {sql, binds}를 prepared statement로 바꿔 넘긴다.
-    // trackedDb 래퍼가 batch를 제공하면 그쪽이 변환한다.
-    return db.batch(descs);
+    // trackedDb 래퍼는 {sql, binds} 디스크립터를 받아 내부에서 prepare·bind한다.
+    // 네이티브 D1Database에는 prepared statement 배열을 변환해 넘긴다.
+    if (db.__isTrackedDb) return db.batch(descs);
+    const stmts = descs.map((d) => db.prepare(d.sql).bind(...d.binds));
+    return db.batch(stmts);
   }
-  await db.prepare("BEGIN").run();
-  const results = [];
-  try {
-    for (const d of descs) results.push(await db.prepare(d.sql).bind(...d.binds).run());
-    await db.prepare("COMMIT").run();
-  } catch (e) {
-    try { await db.prepare("ROLLBACK").run(); } catch { /* 무시 */ }
-    throw e;
-  }
-  return results;
+  const rawDb = db.__historyKey || db;
+  return runSerializedTx(rawDb, async () => {
+    await db.prepare("BEGIN").run();
+    const results = [];
+    try {
+      for (const d of descs) results.push(await db.prepare(d.sql).bind(...d.binds).run());
+      await db.prepare("COMMIT").run();
+    } catch (e) {
+      try { await db.prepare("ROLLBACK").run(); } catch { /* 무시 */ }
+      throw e;
+    }
+    return results;
+  });
 }
 
 // 생성 API 멱등 키: 같은 키 재전송은 새 행을 만들지 않고 기존 행 id를 돌려준다.

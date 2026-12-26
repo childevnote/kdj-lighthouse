@@ -10,6 +10,8 @@ import {
 import { skeletonNoteDoc, showAlert, showConfirm, openGenericModal } from "../ui.js";
 import { scrollToBlockAnchor } from "../rich.js";
 import { segTabs, filterChips, pageHead } from "../components.js";
+import { NOTE_CONFIG, noteState, initGlobalNotesSearch } from "../route-state.js";
+export { NOTE_CONFIG, noteState, initGlobalNotesSearch };
 
 // 편집기(148KB)는 노트 상세 진입 시에만 동적 로드한다 (초기 번들에서 분리).
 // 목록 진입 시 프리페치해 상세 전환 체감 지연을 없앤다.
@@ -61,32 +63,6 @@ const WORKLOG_TAG_COLORS = {
   "회의": "blue", "업무": "green", "공부": "purple", "환경": "orange",
   "신입교육": "pink", "과제": "yellow", "개발로그": "brown", "총괄표": "red",
 };
-
-export const NOTE_CONFIG = {
-  qt: { label: "매일묵상", view: "qt", addLabel: "+ 묵상 등록" },
-  sermon: { label: "설교노트", view: "sermon", addLabel: "+ 설교노트 등록" },
-  resume: { label: "이력서", view: "resume", addLabel: "+ 문서 추가" },
-  project: { label: "프로젝트", view: "project", addLabel: "+ 프로젝트 추가" },
-  worklog: { label: "업무", view: "worklog", addLabel: "+ 일지 추가" },
-  briefing: { label: "보고", view: "briefing", addLabel: "+ 보고 등록" },
-  mail: { label: "메일", view: "mail", addLabel: "+ 메일 등록" },
-  // 관리 메뉴 문서 탭 안에 공통 노트 폼으로 임베드되는 주간 점검 문서
-  admindoc: { label: "문서", view: "admindoc", addLabel: "+ 문서 추가" },
-};
-
-const notesState = {};
-export function noteState(kind) {
-  return (notesState[kind] ??= {
-    list: null, selectedId: null, mode: "list", query: "",
-    results: null, resultsQuery: null, group: "전체", seq: 0,
-    page: null, total: 0, groups: null, tag: "전체", tags: null, selected: new Set(), category: "전체",
-    sort: null, sortDir: "desc",
-    month: "", dateState: "", preacher: "", passage: "", mailState: "",
-    selectedTags: [], months: null, dateStates: null, preachers: null,
-    columns: null, columnFacets: {}, customFilters: {},
-    passages: null, mailStates: null, pinnedNotes: null, pinBusy: new Set(), urlHydrated: false,
-  });
-}
 
 // 필터·정렬·검색·페이지를 URL에 남겨 새로고침해도 같은 목록으로 돌아온다.
 // 히스토리 push는 하지 않고 현재 항목만 replace한다 (뒤로가기 단계 오염 방지).
@@ -370,7 +346,7 @@ function sortHeadHtml(st, col) {
   const active = st.sort === col.key;
   const arrow = active ? (st.sortDir === "asc" ? " ↑" : " ↓") : "";
   return `<button type="button" class="note-sort-btn ${active ? "active" : ""}"
-    data-sort="${col.key}" title="${esc(col.title || `${col.label} 기준 정렬`)}">${col.label}${arrow}</button>`;
+    data-sort="${esc(col.key)}" title="${esc(col.title || `${col.label} 기준 정렬`)}">${esc(col.label)}${arrow}</button>`;
 }
 // 종류 컬럼 머리 선택 필터: 전체+값별 건수 (지출 목록 헤더 필터와 같은 방식)
 function kindFilterHeadHtml({ attr, options, current, total }) {
@@ -1099,14 +1075,15 @@ async function renderNoteDetail(kind, el, st, token) {
   let dirty = false;
   let saving = null;
   let failed = false;
+  let versionConflicted = false;
   let rawMode = false;
   let editor = null; // 동적 로드 완료 후 할당 (로드 중 자동저장 가드)
   let timer = null;
   const statusEl = $('[data-role="nt-status"]', el);
-  const setStatus = (text, isFail = false) => {
+  const setStatus = (text, isFail = false, titleText = "") => {
     statusEl.textContent = text;
     statusEl.classList.toggle("fail", isFail);
-    statusEl.title = isFail ? "눌러서 다시 저장" : "";
+    statusEl.title = titleText || (isFail ? "눌러서 다시 저장" : "");
   };
   const collect = () => {
     if (readOnly) return { kind, title: n?.title || "", date: n?.date || null,
@@ -1161,6 +1138,7 @@ async function renderNoteDetail(kind, el, st, token) {
     if (readOnly) return true;
     clearTimeout(timer);
     if (saving) { await saving.catch(() => {}); }
+    if (versionConflicted) return false;
     if (!dirty) return !failed;
     const payload = collect();
     if (!payload.title) {
@@ -1176,6 +1154,7 @@ async function renderNoteDetail(kind, el, st, token) {
       : apiWrite("/api/notes", "POST", payload, { silent: true, keepalive: opts.keepalive })
     ).then((r) => {
       failed = false;
+      versionConflicted = false;
       if (r?.version != null) noteVersion = r.version;
       const isActive = activeNoteSaver === saver && el.isConnected;
       if (!noteId && r?.id) {
@@ -1205,8 +1184,14 @@ async function renderNoteDetail(kind, el, st, token) {
     }).catch((e) => {
       dirty = true;
       failed = true;
+      const isConflict = e?.code === "version_conflict" || e?.status === 409;
+      if (isConflict) versionConflicted = true;
       if (activeNoteSaver === saver && el.isConnected) {
-        setStatus("저장 실패 · 다시 시도", true);
+        if (isConflict) {
+          setStatus("다른 곳에서 수정됨 · 새로고침", true, "눌러서 최신 버전 다시 불러오기");
+        } else {
+          setStatus("저장 실패 · 다시 시도", true);
+        }
         $('[data-role="nt-msg"]', el).textContent = "자동 저장 실패: " + friendlyErrorMessage(e);
       }
       return false;
@@ -1216,7 +1201,7 @@ async function renderNoteDetail(kind, el, st, token) {
     return ok;
   }
   const scheduleSave = () => {
-    if (readOnly) return;
+    if (readOnly || versionConflicted) return;
     dirty = true;
     failed = false;
     setStatus("편집 중…");
@@ -1238,7 +1223,22 @@ async function renderNoteDetail(kind, el, st, token) {
     }
     return false;
   });
-  statusEl.addEventListener("click", () => { if (failed) flush(); });
+  statusEl.addEventListener("click", async () => {
+    if (versionConflicted) {
+      if (await showConfirm("다른 곳에서 먼저 수정된 최신 버전을 다시 불러올까요? 저장되지 않은 현재 편집 내용은 사라집니다.", { okLabel: "불러오기" })) {
+        clearTimeout(timer);
+        dirty = false;
+        versionConflicted = false;
+        if (activeNoteSaver === saver) activeNoteSaver = null;
+        destroyActiveEditor();
+        setLeaveGuard(null);
+        st.detailRenderedId = null;
+        renderNoteDetail(el, kind);
+      }
+      return;
+    }
+    if (failed) flush();
+  });
 
   const { createBlockEditor } = await prefetchEditor();
   if (token !== st.renderSeq || !el.isConnected || activeNoteSaver !== saver) return;
@@ -1543,108 +1543,6 @@ export async function openNoteById(id) {
   st.enteredViaPush = true;
   if (getCurrentView() !== NOTE_CONFIG[kind].view) await showView(NOTE_CONFIG[kind].view);
   else await renderNotes(kind);
-}
-
-let globalNotesBound = false;
-export function initGlobalNotesSearch() {
-  if (globalNotesBound) return;
-  globalNotesBound = true;
-
-  document.addEventListener("click", async (e) => {
-    const a = e.target.closest("[data-note-link]");
-    if (!a) return;
-    e.preventDefault();
-    try { await openNoteById(Number(a.dataset.noteLink)); }
-    catch (err) { showAlert("문서를 열 수 없습니다: " + friendlyErrorMessage(err)); }
-  });
-
-  const gsInput = $("#global-search");
-  const gsResults = $("#search-results");
-  let gsSeq = 0;
-  let gsKind = ""; // 전역 검색 종류 필터 (""=전체, 노트 kind 또는 expense)
-  let gsQuery = "";
-  const gsItem = (n) => {
-    const label = n.type === "expense" ? "지출" : (NOTE_CONFIG[n.kind]?.label || n.kind);
-    return `<button data-gs="${n.id}" data-gs-type="${n.type === "expense" ? "expense" : "note"}">
-      <span class="sr-main"><span class="sr-title">${esc(n.title)}</span>
-      ${n.snippet ? `<span class="sr-snippet">${esc(cleanSnippet(n.snippet))}</span>` : ""}</span>
-      <span class="sr-kind">${esc(label)}${n.date ? "<br>" + esc(n.date) : ""}</span>
-    </button>`;
-  };
-  const bindGsItems = () => {
-    $$("[data-gs]", gsResults).forEach((b) => {
-      if (b.dataset.bound) return;
-      b.dataset.bound = "1";
-      b.addEventListener("click", async () => {
-        gsResults.classList.add("hidden");
-        gsInput.value = "";
-        try {
-          if (b.dataset.gsType === "expense") {
-            const { openExpenseById } = await import("./expenses.js");
-            await openExpenseById(Number(b.dataset.gs));
-          } else await openNoteById(Number(b.dataset.gs));
-        }
-        catch (err) { showAlert("열 수 없습니다: " + friendlyErrorMessage(err)); }
-      });
-    });
-  };
-  const gsKindChips = (kindCounts) => {
-    if (!kindCounts?.length) return "";
-    const totalAll = kindCounts.reduce((a, x) => a + x.c, 0);
-    const chip = (id, label, count) => `<button type="button"
-      class="sr-kind-chip ${gsKind === id ? "active" : ""}" data-gs-kind="${esc(id)}"
-      aria-pressed="${gsKind === id}">${esc(label)}<span>${num(count, 0)}</span></button>`;
-    return `<div class="sr-kind-chips" role="group" aria-label="검색 종류 필터">
-      ${chip("", "전체", totalAll)}
-      ${kindCounts.map((x) => chip(x.kind,
-        x.kind === "expense" ? "지출" : (NOTE_CONFIG[x.kind]?.label || x.kind), x.c)).join("")}
-    </div>`;
-  };
-  const runGs = async (q, page, seq) => {
-    const kindParam = gsKind ? `&kind=${encodeURIComponent(gsKind)}` : "";
-    const d = await api(`/api/search?q=${encodeURIComponent(q)}&per_page=${PAGE_SIZE}&page=${page}${kindParam}`);
-    if (seq !== gsSeq) return;
-    const hits = d.results;
-    const total = d.total ?? hits.length;
-    const shown = (page - 1) * PAGE_SIZE + hits.length;
-    gsResults.querySelector("[data-gs-more]")?.remove();
-    if (page === 1)
-      gsResults.innerHTML = `<div class="sr-count">검색 결과 총 ${num(total, 0)}건</div>`
-        + gsKindChips(d.kind_counts)
-        + (hits.length ? hits.map(gsItem).join("") : "<button disabled>결과 없음</button>");
-    else gsResults.insertAdjacentHTML("beforeend", hits.map(gsItem).join(""));
-    if (shown < total)
-      gsResults.insertAdjacentHTML("beforeend",
-        `<button data-gs-more="1">더 보기 (${num(shown, 0)}/${num(total, 0)}건)</button>`);
-    bindGsItems();
-    $$("[data-gs-kind]", gsResults).forEach((b) => b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (gsKind === b.dataset.gsKind) return;
-      gsKind = b.dataset.gsKind;
-      const seq2 = ++gsSeq;
-      runGs(gsQuery, 1, seq2).catch((err) => showAlert("검색 실패: " + friendlyErrorMessage(err)));
-    }));
-    gsResults.querySelector("[data-gs-more]")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      runGs(q, page + 1, seq).catch((err) => showAlert("검색 실패: " + friendlyErrorMessage(err)));
-    });
-  };
-  bindSearchInput(gsInput, async (q) => {
-    if (!q) { gsKind = ""; gsQuery = ""; gsResults.classList.add("hidden"); return; }
-    if (q !== gsQuery) gsKind = ""; // 새 검색어는 종류 필터 초기화
-    gsQuery = q;
-    const seq = ++gsSeq;
-    gsResults.innerHTML = '<div style="padding:10px"><div class="skel skel-line"></div><div class="skel skel-line" style="width:70%"></div><div class="skel skel-line" style="width:85%"></div></div>';
-    gsResults.classList.remove("hidden");
-    try { await runGs(q, 1, seq); }
-    catch (e) {
-      if (seq === gsSeq) gsResults.innerHTML = `<button disabled>검색 실패: ${esc(friendlyErrorMessage(e))}</button>`;
-    }
-  });
-
-  document.addEventListener("click", (e) => {
-    if (!e.target.closest(".search-wrap")) gsResults?.classList.add("hidden");
-  });
 }
 
 export const renderQt = () => renderNotes("qt");

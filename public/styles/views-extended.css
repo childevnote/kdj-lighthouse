@@ -1,0 +1,979 @@
+/* ---------- 페이지 제목 머리 (좌측 제목+설명, 우측 seg 탭 같은 줄) ---------- */
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-5); }
+.page-head-main { min-width: 0; }
+.page-heading { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; margin: 0; line-height: 1.2; }
+.page-desc { color: var(--muted-foreground); font-size: 13.5px; margin: var(--sp-1) 0 0; }
+.page-head-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+.page-head-right .stock-tabs { margin-bottom: 0; }
+
+/* ---------- 노트 목록 (스크린샷 스타일: 툴바 카드 + 라벨 내장 필터 박스 + 큰 행) ---------- */
+.note-list-card { border-radius: 16px; padding: 12px 20px; }
+.note-list-head, .note-item {
+  display: grid; align-items: center; column-gap: 14px;
+  grid-template-columns: 76px minmax(0, 1fr) 96px 96px 96px 84px;
+}
+.note-list-head {
+  padding: 12px 6px; border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground); font-size: 13px; font-weight: 700;
+}
+.note-item { padding: 16px 6px; border-bottom: 1px solid var(--border); cursor: pointer; border-radius: 10px; }
+.note-item:last-child { border-bottom: 0; }
+.note-item .event-main { min-width: 0; }
+.note-item .event-title { font-size: 16.5px; font-weight: 750; letter-spacing: -0.015em; }
+.note-item .note-badges { justify-content: flex-start; margin-top: 6px; }
+.note-item .badge, .note-table-tags .badge { padding: 3px 10px; font-size: 12.5px; }
+.note-col-date { color: var(--muted-foreground); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.note-col-len { color: var(--muted-foreground); font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.note-sort-btn {
+  font: inherit; color: inherit; background: none; border: 0; padding: 2px 0;
+  cursor: pointer; font-weight: 700; white-space: nowrap;
+}
+.note-sort-btn:hover { color: var(--foreground); text-decoration: underline; }
+.note-sort-btn.active { color: var(--foreground); }
+.note-table th .note-sort-btn { font-size: 13px; }
+.note-table th.note-table-len { text-align: right; }
+.note-table-wrap { border-radius: 16px; padding: 8px 20px 12px; }
+.note-table { font-size: 14px; }
+.note-table tbody td { padding: 16px 10px; }
+.note-table-title { font-size: 15.5px; font-weight: 700; }
+/* 프로젝트 종류 컬럼 (그룹 선택 필터) */
+.note-list-head--project, .note-item--project {
+  grid-template-columns: 76px minmax(0, 1fr) 132px 96px 96px 96px 84px;
+}
+.note-col-kind { min-width: 0; }
+.note-col-kind .badge {
+  display: inline-block; max-width: 100%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
+}
+/* 종류 컬럼 머리 선택 필터 (프로젝트·업무 공용, 지출 헤더 필터와 같은 모양) */
+.note-list-head .csel, .note-table th .csel { width: 100%; }
+.note-list-head .csel-btn, .note-table th .csel-btn {
+  height: 32px; min-height: 32px; padding: 0 8px; font-size: 12.5px; font-weight: 700;
+  color: var(--muted-foreground); border-color: transparent; background: transparent;
+}
+.note-list-head .csel-btn:hover, .note-table th .csel-btn:hover {
+  background: var(--accent); color: var(--foreground);
+}
+.note-list-head .csel:has(> select.active) .csel-btn,
+.note-table th .csel:has(> select.active) .csel-btn {
+  color: var(--foreground); border-color: var(--foreground); background: var(--accent);
+}
+/* 수동 고정 카드: 전 노트 종류 공통 (검색조건 위, 목록에서 분리) */
+.note-pinned-list { display: grid; gap: var(--sp-3); min-width: 0; }
+.note-pinned-list:not(:empty) { margin-bottom: var(--sp-4); }
+.note-pinned-card {
+  display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap;
+  border-radius: 16px; padding: var(--sp-4) 20px; margin-bottom: 0;
+  cursor: pointer; min-width: 0;
+}
+.note-pinned-card:hover { background: var(--accent); }
+.note-pinned-open {
+  min-width: 0; padding: 0; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.note-pinned-title { font-size: 16.5px; font-weight: 750; letter-spacing: -0.015em; min-width: 0; overflow-wrap: anywhere; }
+.note-pinned-meta { margin-left: auto; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.note-unpin-btn { flex: 0 0 auto; min-height: 36px; white-space: nowrap; }
+.note-pinned-skel { cursor: default; justify-content: space-between; }
+.note-pinned-skel:hover { background: var(--card); }
+/* 목록 행 제목 + 고정 버튼 */
+.note-title-row { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.note-title-row > .event-title, .note-title-row > span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.note-pin-btn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--muted-foreground); cursor: pointer; opacity: .55;
+}
+.note-pin-btn:hover, .note-pin-btn:focus-visible {
+  opacity: 1; color: var(--foreground); background: var(--accent); border-color: var(--border);
+}
+@media (hover: none) { .note-pin-btn { opacity: .75; } }
+/* 상단 툴바 카드: 검색(돋보기) + 라벨 내장 필터 박스 + 정렬 + 문서 추가(우측 끝) 한 줄 */
+.note-list-controls {
+  flex-wrap: nowrap; min-width: 0; gap: var(--sp-3);
+  background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+  padding: var(--sp-4); margin-bottom: var(--sp-4);
+}
+.note-search-input {
+  flex: 1 1 220px; min-width: 150px; height: 48px; border-radius: 10px;
+  padding: 0 16px 0 42px; font-size: 14.5px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%238a9199' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: 15px center;
+}
+.note-filter-toolbar {
+  display: flex; gap: var(--sp-3); flex-wrap: nowrap; align-items: center;
+  flex: 0 0 auto; min-width: 0;
+}
+.note-filter-select {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+  height: 48px; padding: 0 12px 0 14px; cursor: pointer;
+  border: 1px solid var(--input); border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 45%, var(--card));
+}
+.note-filter-select:focus-within {
+  border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground);
+}
+.note-filter-label {
+  font-size: 13px; font-weight: 600; color: var(--muted-foreground); white-space: nowrap;
+}
+.note-filter-select .csel { flex: 1 1 auto; min-width: 0; }
+.note-filter-select .csel-btn {
+  height: 46px; min-height: 46px; padding: 0; border: 0; border-radius: 0;
+  background: transparent; font-size: 14px; font-weight: 600;
+}
+.note-filter-select .csel-btn:hover { background: transparent; }
+.note-filter-select .csel-btn:focus-visible, .note-filter-select .csel.open .csel-btn {
+  border-color: transparent; box-shadow: none;
+}
+.note-month-select { width: 172px; }
+.note-preacher-select { width: 132px; }
+.note-passage-select { width: 120px; }
+.note-filter-skel { height: 20px; flex: 1 1 auto; min-width: 0; }
+.note-add-btn, .note-add-skel {
+  margin-left: auto; flex: 0 0 auto; height: 48px; min-height: 48px;
+  padding: 0 20px; border-radius: 10px; font-size: 14.5px; font-weight: 700;
+}
+.note-add-skel { width: 128px; }
+.note-col-add-skel { flex: 0 0 auto; width: 104px; height: 48px; border-radius: 10px; }
+.note-filter-select:has(> .csel > select.active) {
+  border-color: var(--foreground); background: var(--accent);
+}
+.note-filter-select:has(> .csel > select.active) .csel-btn { font-weight: 750; }
+@media (max-width: 1100px) {
+  /* 중간 너비도 한 줄 유지: 카드 패딩·간격·폼 폭만 줄이고 라벨은 박스 안에 유지 */
+  .note-list-controls { gap: var(--sp-2); padding: var(--sp-3); }
+  .note-search-input { min-width: 96px; padding-left: 38px; background-position: 12px center; }
+  .note-filter-toolbar { gap: var(--sp-2); }
+  .note-filter-select { gap: 6px; padding: 0 8px 0 10px; }
+  .note-filter-label { font-size: 12px; }
+  .note-filter-select .csel-btn { font-size: 13px; }
+  .note-month-select { width: 140px; }
+  .note-preacher-select { width: 102px; }
+  .note-passage-select { width: 94px; }
+  .note-add-btn, .note-add-skel { padding: 0 12px; font-size: 13.5px; }
+}
+/* 전역 검색 종류 칩 */
+.sr-kind-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 6px 8px; }
+.search-results .sr-kind-chip {
+  width: auto; min-height: 32px; padding: 0 10px; border: 1px solid var(--input);
+  border-radius: 999px; font-size: 12.5px; font-weight: 650; gap: 5px;
+}
+.search-results .sr-kind-chip span { font-size: 11.5px; opacity: .65; font-variant-numeric: tabular-nums; }
+.search-results .sr-kind-chip.active {
+  background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
+}
+@media (max-width: 768px) {
+  /* 모바일: 툴바 카드 안에서 검색 한 줄, 그 아래 연월·목록추가·문서 추가 1:1:1 한 줄
+     (설교 설교자·본문 필터는 다음 줄, 관리 문서는 연월만 한 줄 전체) */
+  .note-list-controls {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-2); align-items: center; padding: var(--sp-3); border-radius: 14px;
+  }
+  .note-search-input { grid-column: 1 / -1; width: 100%; max-width: none; min-width: 0; }
+  .note-filter-toolbar { display: contents; }
+  .note-filter-select { width: auto; min-width: 0; gap: 4px; padding: 0 6px 0 8px; }
+  .note-filter-label { font-size: 12px; }
+  .note-filter-select .csel-btn { height: 46px; min-height: 46px; font-size: 13px; gap: 4px; }
+  .note-month-select { grid-column: 1; grid-row: 2; }
+  .note-preacher-select { grid-column: 1; grid-row: 3; }
+  .note-passage-select { grid-column: 2; grid-row: 3; }
+  .note-list-controls--readonly .note-month-select { grid-column: 1 / -1; }
+  .note-col-add-btn, .note-col-add-skel {
+    grid-column: 2; grid-row: 2; justify-self: stretch; width: 100%; min-width: 0;
+  }
+  .note-add-btn, .note-add-skel {
+    grid-column: 3; grid-row: 2; justify-self: stretch; margin-left: 0; width: 100%;
+  }
+  .note-list-controls .note-col-add-btn, .note-list-controls .note-add-btn {
+    height: 48px; min-height: 48px;
+    padding: 0 2px; font-size: 12.5px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .note-list-card { padding: 8px 14px; border-radius: 14px; }
+  .note-table-wrap { padding: 4px 14px 10px; border-radius: 14px; }
+  .note-item { padding: 14px 4px; }
+  .note-item .event-title { font-size: 15.5px; }
+  .search-results .sr-kind-chip { min-height: 40px; }
+}
+
+/* ---------- 공통 다이얼로그 ---------- */
+.dialog-modal { width: min(420px, 100%); }
+.dialog-msg { font-size: 14.5px; line-height: 1.6; margin: 0; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+.btn-danger-solid { background: var(--up); border-color: var(--up); color: #fff; }
+.btn-danger-solid:hover { filter: brightness(1.05); }
+
+@media (max-width: 768px) {
+  .page-heading { font-size: 22px; }
+  .page-head { margin-bottom: var(--sp-4); }
+  /* 노트 목록: 본문 길이 열 숨김, 날짜 열 축소 */
+  .note-list-head, .note-item { grid-template-columns: 48px minmax(0, 1fr) 68px; column-gap: 8px; }
+  .note-list-head .note-col-len, .note-item .note-col-len,
+  .note-list-head .col-updated, .note-item .col-updated,
+  .note-list-head .col-created, .note-item .col-created { display: none; }
+  .note-col-date { font-size: 12px; }
+  .note-item { flex-wrap: initial; }
+  .note-item .event-main { flex: initial; }
+  .note-item .event-title { white-space: normal; overflow: visible; text-overflow: clip; word-break: keep-all; overflow-wrap: break-word; }
+  .note-item .note-badges { flex: initial; }
+  /* 업무 표: 등록/수정 날짜 열 숨김 (가로 스크롤 축소) */
+  .note-table .col-date-meta { display: none; }
+  .note-table { min-width: 460px; }
+  .note-table-title { min-width: 140px; }
+  .note-sort-btn { min-height: 40px; }
+  .note-list-head--project, .note-item--project {
+    grid-template-columns: 44px minmax(0, 1fr) 72px 68px; column-gap: 5px;
+  }
+  /* 업무 표 모바일: 가로 스크롤 없이 종류 필터까지 한 화면에 (본문 길이 열 숨김) */
+  .note-table { min-width: 0; width: 100%; table-layout: fixed; }
+  .note-table tbody td { padding: 12px 6px; }
+  .note-table-check { width: 48px; }
+  .note-table th:nth-child(3), .note-table td:nth-child(3) { width: 100px; }
+  .note-table th:nth-child(4), .note-table td:nth-child(4) { width: 72px; }
+  .note-table th:nth-child(7), .note-table td:nth-child(7) { display: none; }
+  .note-table-title { min-width: 0; }
+  .note-table-tags { white-space: normal; }
+  .note-table-tags .badge { margin-bottom: 2px; }
+  .note-item--project .note-seq, .note-table .note-seq { min-width: 16px; }
+  .note-list-head .csel-btn, .note-table th .csel-btn { height: 40px; min-height: 40px; }
+  .note-pinned-card { padding: var(--sp-3) 14px; border-radius: 14px; }
+  .note-pinned-meta { margin-left: 0; }
+  .note-unpin-btn { min-height: 40px; margin-left: auto; }
+  .note-pin-btn { width: 40px; height: 40px; }
+}
+
+/* iOS 포커스 확대 방지: 입력 요소 글자가 16px 미만이면 Safari가 화면을 확대한다.
+   모바일에서 모든 텍스트 입력·편집 영역을 16px 이상으로 (제목처럼 큰 글자는 유지).
+   viewport maximum-scale/user-scalable로 막지 않는다 (접근성 확대 허용). */
+@media (max-width: 768px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea, select, [contenteditable] { font-size: 16px; }
+  /* 위 규칙보다 구체적인 선택자로 16px 미만이던 곳들 */
+  .field textarea, .blk-code-langsel,
+  .md-code.blk-editable, .md-code code, .blk-math-src,
+  h5.md-h, h6.md-h, .md-tab-title.blk-editable { font-size: 16px; }
+  /* 편집기 본문(문단·목록·인용·표 셀·토글 제목이 상속) */
+  .md-body { font-size: 16px; }
+  /* 일괄 규칙이 큰 제목 입력까지 줄이지 않게 기존 크기 유지 */
+  input[type="text"].note-title-input { font-size: 21px; }
+  /* 입력 중(키보드 올라옴, app.js가 body.kb-open 토글)에는 하단 네비바를 내린다 */
+  .sidebar { transition: transform .18s ease; }
+  body.kb-open .sidebar { transform: translateY(110%); pointer-events: none; }
+}
+@media (max-width: 768px) and (prefers-reduced-motion: reduce) {
+  .sidebar { transition: none; }
+}
+
+/* ---------- iOS 홈 화면 웹앱(standalone) 최적화 ----------
+   주소창이 없어 노치·홈 인디케이터 영역까지 화면이 차므로 safe-area를
+   상단 바·본문·하단 네비에 반영하고, 탭 하이라이트·롱프레스 콜아웃·
+   스크롤 바운스 같은 브라우저 기본 동작을 앱답게 다듬는다.
+   본문 텍스트 선택은 유지하고 UI 컨트롤만 선택·콜아웃을 막는다. */
+.layout { min-height: 100vh; min-height: 100dvh; }
+.sidebar { height: 100vh; height: 100dvh; }
+.topbar {
+  padding-top: calc(14px + env(safe-area-inset-top));
+  padding-left: max(28px, env(safe-area-inset-left));
+  padding-right: max(28px, env(safe-area-inset-right));
+}
+button, a, [role="button"], summary, .brand, .mobile-nav, .nav, tr.clickable {
+  -webkit-tap-highlight-color: transparent;
+}
+button, [role="button"], summary, .brand, .mobile-nav, .nav, .seg, .filter-chips {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; }
+/* PC 다중 블록 텍스트 선택 중(editor.js가 블록을 잠시 읽기 전용으로 전환):
+   선택은 서식 무관하게 이어지고, 블록 핸들은 숨긴다 */
+.block-editor.blk-multi-select .blk-editable {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+.block-editor.blk-multi-select .blk-add,
+.block-editor.blk-multi-select .blk-handle {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+/* 다중 블록 선택 하이라이트는 네이티브 선택(여백까지 직사각형으로 칠함)을
+   끄고 블록 모양에 맞춘 오버레이(editor.js paintSelOverlay)로 그린다 */
+.block-editor.blk-multi-select ::selection { background: transparent; }
+.blk-sel-overlay {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none;
+}
+.blk-sel-rect {
+  position: absolute;
+  background: color-mix(in srgb, var(--down) 34%, transparent);
+}
+/* 모바일 편집기: 기본 읽기 전용(contenteditable=false, editor.js가 탭한
+   블록 하나만 true로 연다). 판정은 editor.js가 blk-touch 클래스로 넘긴다
+   (MQ4 중첩 not 미디어쿼리는 iOS Safari에서 전체가 무효가 될 수 있음).
+   iOS는 contenteditable 안에서 user-select:none을 무시하므로 선택 차단은
+   구조로 하고, CSS는 보조로 둔다. 편집 중인 블록 하나만 iOS 편집에 필요한
+   user-select:text를 허용하고, 나머지 전부는 선택·콜아웃을 끈다.
+   드래그 선택 하이라이트도 끄고 커서 이동은 탭으로만 한다. PC 선택 유지. */
+.block-editor.blk-touch .blk-editable { touch-action: pan-x pan-y; }
+.block-editor.blk-touch,
+.block-editor.blk-touch * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none;
+}
+.block-editor.blk-touch .blk-editing,
+.block-editor.blk-touch .blk-editing * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+.block-editor.blk-touch ::selection { background: transparent; }
+/* 표 툴바는 셀을 편집 중인 표에서만 (스크롤 터치로 뜨지 않게) */
+.block-editor.blk-touch .blk .blk-table-tools { display: none; }
+.block-editor.blk-touch .blk.blk-active:has(.blk-editing) .blk-table-tools { display: flex; }
+/* 편집기 안 실제 입력칸(캡션 등)은 선택 유지 */
+.block-editor.blk-touch input, .block-editor.blk-touch textarea {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+/* 보기 전용 편집기(관리 문서): 편집 어포던스를 전부 숨긴다 */
+.block-editor.blk-readonly { cursor: default; padding-bottom: 0; }
+.block-editor.blk-readonly .blk-add,
+.block-editor.blk-readonly .blk-handle,
+.block-editor.blk-readonly .blk-table-tools,
+.block-editor.blk-readonly .blk-image-tools,
+.block-editor.blk-readonly .blk-image-resize,
+.block-editor.blk-readonly .blk-col-grip,
+.block-editor.blk-readonly .blk-raw-bar,
+.block-editor.blk-readonly .md-template-bar { display: none !important; }
+.block-editor.blk-readonly .blk-cell-focus { outline: 0; }
+.modal-backdrop { overscroll-behavior: contain; }
+/* 오버레이 열림 중 배경 스크롤 잠금 (ui.js initScrollLock이 body에 클래스+고정) */
+body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
+/* 오버레이 내부 스크롤이 끝에서 배경으로 전파되지 않게 */
+.modal, .csel-panel, .slash-menu, .search-results, .detail-list {
+  overscroll-behavior: contain;
+}
+@media (max-width: 768px) {
+  /* 하단 네비(모바일 사이드바)는 내용 높이에 맞춘다 (위 100dvh 덮기 방지) */
+  .sidebar { height: auto; }
+  .topbar {
+    padding-top: calc(10px + env(safe-area-inset-top));
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  main {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  .sidebar {
+    padding-left: max(8px, env(safe-area-inset-left));
+    padding-right: max(8px, env(safe-area-inset-right));
+  }
+  .modal {
+    padding-left: max(20px, env(safe-area-inset-left));
+    padding-right: max(20px, env(safe-area-inset-right));
+  }
+}
+@media (display-mode: standalone) {
+  /* 웹앱에서는 당겨서 새로고침·스크롤 바운스로 빈 배경이 드러나지 않게.
+     새로고침은 상단 바 버튼이 담당한다. */
+  html, body { overscroll-behavior-y: none; }
+}
+
+/* 운동 루틴 체크 */
+/* 홈 최상단 3열: 볼륨 그래프 | 3대 운동 예측 | 연속 운동주 + 루틴 순서 */
+.workout-overview { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 0.95fr); align-items: stretch; }
+.workout-volume-card, .workout-big3-card, .workout-overview-side, .workout-streak-card, .workout-shift-card { min-width: 0; }
+.workout-overview-side { display: flex; flex-direction: column; gap: var(--sp-3); }
+.workout-big3-card, .workout-streak-card { display: flex; flex-direction: column; }
+.workout-streak-card { flex: 1; }
+.workout-bw-status { font-size: 12.5px; font-weight: 500; color: var(--muted-foreground); min-width: 0; overflow-wrap: anywhere; }
+.workout-volume-head { margin-bottom: var(--sp-3); }
+.workout-volume-head .workout-ex-head { align-items: center; margin-bottom: var(--sp-2); }
+.workout-big3-card .workout-ex-head, .workout-streak-card .workout-ex-head { margin-bottom: var(--sp-3); }
+.workout-volume-card .seg { flex: none; }
+.workout-big3-total { margin: 0; font-size: 34px; font-weight: 850; line-height: 1.1; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.workout-big3-total span { margin-left: var(--sp-2); font-size: 14px; font-weight: 700; color: var(--muted-foreground); }
+.workout-big3-list { display: flex; flex-direction: column; margin-top: auto; padding-top: var(--sp-3); }
+.workout-big3-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-2) 0; border-top: 1px solid var(--border); min-width: 0; }
+.workout-big3-row:first-child { border-top: 0; padding-top: 0; }
+.workout-big3-row:last-child { padding-bottom: 0; }
+.workout-big3-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.workout-big3-name { font-size: 13.5px; font-weight: 750; color: var(--foreground); }
+.workout-big3-src { font-size: 11.5px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workout-big3-kg { flex: none; font-size: 16px; font-weight: 800; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.workout-streak-value { margin: 0; font-size: 34px; font-weight: 850; line-height: 1.1;
+  color: var(--ok); font-variant-numeric: tabular-nums; }
+.workout-streak-value span { margin-left: var(--sp-2); font-size: 14.5px; font-weight: 750; color: var(--foreground); }
+.workout-streak-sub { margin-top: var(--sp-2); }
+.workout-streak-meta { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3);
+  margin-top: auto; padding-top: var(--sp-3); border-top: 1px solid var(--border);
+  font-size: 12.5px; color: var(--muted-foreground); }
+.workout-streak-meta strong { color: var(--foreground); font-variant-numeric: tabular-nums; }
+.workout-shift-card { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) 20px; }
+.workout-shift-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.workout-shift-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.workout-shift-actions .btn { width: 100%; min-width: 0; min-height: 40px; justify-content: center; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .workout-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workout-overview > .workout-volume-card { grid-column: 1 / -1; }
+}
+@media (max-width: 768px) {
+  .workout-overview { grid-template-columns: minmax(0, 1fr); }
+  .workout-overview > .workout-volume-card { grid-column: auto; }
+  .workout-shift-card { padding: var(--sp-3) 16px; }
+}
+@media (max-width: 640px) {
+  .workout-volume-card .workout-ex-head { flex-direction: column; gap: var(--sp-2); }
+  .workout-volume-card .seg { align-self: flex-start; }
+}
+/* 요약 카드 4개: 설명 줄 수(1~2줄)가 달라도 라벨·숫자·설명·진행 바 위치를 같은 행끼리 맞춘다.
+   설명은 두 줄 자리를 고정하고, 바 없는 카드(볼륨)도 같은 높이로 늘어나 바 자리만큼 비운다. */
+.workout-summary > .card { display: flex; }
+.workout-summary .stat-block { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.workout-summary .stat-sub { line-height: 1.45; min-height: 2.9em; margin-bottom: var(--sp-4); }
+.workout-summary .budget-track { margin-top: auto; }
+.workout-summary .skel-stat-card { min-height: 172px; box-sizing: border-box; }
+.workout-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--sp-2); }
+.workout-day {
+  display: flex; flex-direction: column; align-items: center; gap: var(--sp-1);
+  min-width: 0; min-height: 96px; padding: var(--sp-3) var(--sp-1);
+  background: var(--card); color: var(--foreground);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  font: inherit; cursor: pointer;
+}
+.workout-day.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.workout-day.today:not(.active) { border-color: var(--foreground); }
+.workout-day-dow { font-size: 12px; font-weight: 650; color: var(--muted-foreground); }
+.workout-day.active .workout-day-dow { color: inherit; opacity: .75; }
+.workout-day-num { font-size: 19px; font-weight: 800; line-height: 1.1; }
+.workout-day-label { font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+.workout-day-part { min-height: 15px; font-size: 11.5px; font-weight: 650; line-height: 1.3; color: var(--muted-foreground); white-space: nowrap; }
+.workout-day.active .workout-day-part { color: inherit; opacity: .75; }
+.workout-day-bar { width: 100%; min-height: 6px; }
+.workout-day-bar .budget-track { height: 5px; }
+.skel-workout-day { min-height: 96px; }
+/* 루틴 설정·부위 비율·종목 추가 */
+.workout-setting-row { display: flex; align-items: flex-start; gap: var(--sp-3); margin-top: var(--sp-4); }
+.workout-setting-label { flex: none; min-width: 64px; padding-top: var(--sp-2); font-size: 13px; font-weight: 750; }
+.workout-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+.workout-chips .filter-chip { min-height: 40px; font: inherit; font-size: 13.5px; }
+.workout-chip-danger.active { background: var(--up); border-color: var(--up); color: #fff; }
+.workout-setting-note { margin-top: var(--sp-3); }
+.workout-shift { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; margin-left: auto; }
+.workout-shift .btn { min-height: 40px; }
+.workout-custom-badge { display: inline-block; vertical-align: 2px; padding: 2px var(--sp-2); border-radius: 999px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; font-weight: 750; }
+.workout-add-exercise { width: 100%; min-height: 44px; }
+@media (max-width: 768px) {
+  .workout-setting-row { flex-direction: column; gap: var(--sp-2); }
+  .workout-setting-label { padding-top: 0; }
+}
+/* 종목 카드: 오늘의 루틴 헤더 + 2열/4열 보기 seg(기본 2열), 자극 비율 막대+범례,
+   세트 표 행(번호·무게·횟수·실패·완료 아이콘 토글), 하단 세트 삭제/추가 */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; }
+.workout-routine-head { display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-5); }
+.workout-routine-title { display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--sp-2) var(--sp-3); min-width: 0; }
+.workout-routine-title h2 { margin: 0; font-size: 19px; font-weight: 850; letter-spacing: -0.02em; }
+.workout-routine-title h2 span { color: var(--muted-foreground); font-weight: 650; }
+.workout-day-title-field { display: inline-flex; min-width: 0; }
+.workout-day-title-field input { width: 168px; max-width: 100%; min-width: 0; min-height: 40px;
+  padding: 0 var(--sp-3); border: 1px solid var(--input); border-radius: 8px;
+  background: var(--card); color: var(--foreground);
+  font: inherit; font-size: 15px; font-weight: 750; }
+.workout-day-title-field input:focus { outline: 0; border-color: var(--foreground);
+  box-shadow: 0 0 0 1px var(--foreground); }
+@media (max-width: 768px) {
+  .workout-day-title-field { flex: 1 1 140px; }
+  .workout-day-title-field input { width: 100%; font-size: 16px; }
+}
+.workout-routine-done { display: inline-flex; align-items: center; gap: var(--sp-2);
+  min-height: 28px; padding: 0 var(--sp-3); border: 1px solid var(--border);
+  border-radius: 999px; background: var(--card); color: var(--muted-foreground);
+  font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.workout-routine-done::before { content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--muted-foreground); }
+.workout-routine-controls { display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--sp-2); margin-left: auto; }
+.workout-exercises { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4); margin-top: var(--sp-4); align-items: start; }
+.workout-exercises.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.workout-ex-card { position: relative; min-width: 0; }
+.workout-insert-exercise { position: absolute; left: 50%; bottom: -14px; z-index: 2;
+  transform: translateX(-50%); min-height: 28px; padding: 0 var(--sp-3);
+  border: 1px dashed var(--border); border-radius: 999px; background: var(--card);
+  color: var(--muted-foreground); font: inherit; font-size: 12px; font-weight: 750;
+  white-space: nowrap; cursor: pointer; }
+.workout-insert-exercise:hover { color: var(--foreground); border-color: var(--foreground); }
+.workout-ex-card .workout-ex-head { margin-bottom: var(--sp-3); }
+.workout-ex-card .card-title { font-size: 16.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.workout-ex-target { margin: var(--sp-1) 0 0; color: var(--muted-foreground);
+  font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.workout-ex-meta { margin: 2px 0 0; color: var(--muted-foreground); font-size: 12.5px;
+  font-weight: 550; line-height: 1.55; overflow-wrap: anywhere; }
+.workout-ex-prev { color: var(--foreground); font-weight: 650; }
+.workout-ex-card .workout-ex-actions { gap: var(--sp-2); }
+.workout-ex-card .workout-ex-count { min-height: 28px; padding: 0 var(--sp-3);
+  border-radius: 999px; background: var(--muted); font-size: 13px; }
+.workout-ex-replace { flex: none; min-height: 40px; padding: 0 var(--sp-1);
+  border: 0; background: transparent; color: var(--muted-foreground);
+  font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.workout-ex-replace:hover { color: var(--foreground); }
+.workout-ex-delete:hover { color: var(--up); }
+.workout-muscle { margin-bottom: var(--sp-4); }
+.workout-muscle-bar { display: flex; gap: 2px; height: 4px; border-radius: 999px; overflow: hidden; }
+.workout-muscle-bar span { min-width: 3px; border-radius: 999px; }
+.workout-muscle-legend { display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--sp-1) var(--sp-3); margin-top: var(--sp-2);
+  color: var(--muted-foreground); font-size: 12.5px; font-weight: 600; }
+.workout-muscle-item { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; }
+.workout-muscle-item strong { color: var(--foreground); font-variant-numeric: tabular-nums; }
+.workout-muscle-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.workout-muscle-more { margin-left: auto; min-width: 36px; min-height: 28px;
+  padding: 0 var(--sp-2); border: 1px solid var(--border); border-radius: 7px;
+  background: var(--card); color: var(--muted-foreground);
+  font: inherit; font-size: 12px; font-weight: 750; cursor: pointer; }
+.workout-set-head, .workout-ex-card .workout-set { display: grid; align-items: center;
+  grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr) 44px 44px; gap: var(--sp-2); }
+.workout-set-head { padding: 0 0 var(--sp-2); color: var(--muted-foreground);
+  font-size: 12px; font-weight: 650; }
+.workout-set-head span:nth-child(n+4) { text-align: center; }
+.workout-ex-card .workout-sets { gap: var(--sp-2); }
+.workout-ex-card .workout-set { padding: 0; border: 0; }
+.workout-ex-card .workout-set-no { display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 40px; border-radius: 8px; background: var(--muted);
+  font-size: 13px; font-variant-numeric: tabular-nums; }
+.workout-ex-card .workout-set.done .workout-set-no { background: var(--ok-bg); color: var(--ok); }
+.workout-ex-card .workout-field input { height: 44px; text-align: center;
+  background: var(--muted); border-color: transparent; font-weight: 750; }
+.workout-ex-card .workout-field input:focus { background: var(--card); }
+.workout-ex-card .workout-check { justify-content: center; width: 44px; height: 44px;
+  min-height: 44px; padding: 0; border-radius: 10px; background: var(--card);
+  color: var(--muted-foreground); }
+.workout-ex-card .workout-check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.workout-ex-card .workout-check:focus-within { outline: 2px solid var(--foreground); outline-offset: 1px; }
+.workout-ex-card .workout-failure-check.active { background: color-mix(in srgb, var(--up) 12%, transparent); border-color: var(--up); color: var(--up); }
+.workout-ex-card .workout-done-check.active { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+.workout-ex-foot { display: grid; grid-template-columns: 1fr 1fr; margin-top: var(--sp-4);
+  border-top: 1px solid var(--border); }
+.workout-ex-foot button { min-height: 44px; padding: var(--sp-3) 0 0; border: 0;
+  background: transparent; color: var(--muted-foreground);
+  font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.workout-ex-foot button + button { border-left: 1px solid var(--border); color: var(--foreground); }
+.workout-ex-foot button:disabled { opacity: .4; cursor: default; }
+/* 맨몸 종목은 무게 입력칸 없이 횟수만 기록한다 */
+.workout-ex-card .workout-set-head.workout-set-head-bodyweight, .workout-ex-card .workout-set.workout-set-bodyweight {
+  grid-template-columns: 36px minmax(0, 1fr) 44px 44px; }
+.workout-ex-card .workout-set-head-bodyweight span:nth-child(n+3) { text-align: center; }
+@media (max-width: 768px) {
+  .workout-ex-card .workout-set-head.workout-set-head-bodyweight, .workout-ex-card .workout-set.workout-set-bodyweight {
+    grid-template-columns: 32px minmax(0, 1fr) 40px 40px; }
+}
+@media (max-width: 1240px) { .workout-exercises.cols-4 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 900px) {
+  .workout-exercises, .workout-exercises.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workout-routine-controls { margin-left: 0; }
+}
+@media (max-width: 768px) { .workout-cols-toggle { display: none; } }
+@media (max-width: 640px) {
+  .workout-exercises, .workout-exercises.cols-4 { grid-template-columns: minmax(0, 1fr); }
+}
+.workout-readonly-note { margin: 0 0 var(--sp-3); }
+.workout-ex-card .workout-field input:disabled { opacity: .55; cursor: default; }
+.workout-ex-card .workout-check:has(input:disabled) { opacity: .55; cursor: default; }
+.workout-ex-replace:disabled { opacity: .4; cursor: default; }
+.workout-save-state { min-height: 20px; margin: var(--sp-3) 0 0; color: var(--muted-foreground); font-size: 12.5px; }
+.workout-rest { padding: var(--sp-4) 0; text-align: center; }
+.workout-rest-title { margin: 0; font-size: 17px; font-weight: 800; }
+.workout-ex-head { display: flex; align-items: flex-start; gap: var(--sp-3); margin-bottom: var(--sp-4); }
+.workout-ex-main { flex: 1; min-width: 0; }
+.workout-ex-actions { display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; margin-left: auto; }
+.workout-ex-count { display: inline-flex; align-items: center; min-height: 40px;
+  font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.workout-sets { display: flex; flex-direction: column; }
+.workout-set {
+  display: grid; align-items: end; gap: var(--sp-2);
+  grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  padding: var(--sp-3) 0; border-top: 1px solid var(--border);
+}
+.workout-set:first-child { border-top: 0; padding-top: 0; }
+.workout-set:last-child { padding-bottom: 0; }
+.workout-set-no { align-self: center; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.workout-set.done .workout-set-no { color: var(--ok); }
+.workout-field { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
+.workout-field > span { font-size: 11.5px; font-weight: 650; color: var(--muted-foreground); }
+.workout-field input {
+  width: 100%; min-width: 0; height: 42px; padding: 0 var(--sp-3);
+  background: var(--card); color: var(--foreground);
+  border: 1px solid var(--input); border-radius: 8px;
+  font: inherit; font-size: 16px; font-variant-numeric: tabular-nums;
+}
+.workout-field input:focus { outline: 0; border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
+.workout-check {
+  display: inline-flex; align-items: center; gap: var(--sp-1);
+  min-height: 42px; padding: 0 var(--sp-3);
+  border: 1px solid var(--input); border-radius: 999px;
+  font-size: 13px; font-weight: 650; white-space: nowrap; cursor: pointer;
+}
+.workout-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+.workout-check.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.workout-check.active input { accent-color: var(--primary-foreground); }
+@media (max-width: 768px) {
+  .workout-week { gap: var(--sp-1); }
+  .workout-day { min-height: 90px; padding: var(--sp-2) 2px; }
+  .workout-day-label { font-size: 10.5px; }
+  .workout-day-part { font-size: 10.5px; }
+  .skel-workout-day { min-height: 90px; }
+  .workout-summary .skel-stat-card { min-height: 153px; }
+  .workout-set-head, .workout-ex-card .workout-set {
+    grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) 40px 40px; gap: var(--sp-1);
+  }
+  .workout-ex-card .workout-check { width: 40px; height: 44px; min-height: 44px; }
+}
+
+/* 운동: 루틴 설정 한 줄(PC)·피로도·기본 운동 DB */
+.workout-settings { margin-top: var(--sp-4); }
+.workout-settings-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.workout-settings-title { margin: 0; }
+.workout-settings-line .workout-setting-label { padding-top: 0; min-width: 0; }
+.workout-fatigue-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-3); }
+.workout-fatigue-cell { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0;
+  padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
+.workout-fatigue-part { font-size: 13px; font-weight: 750; }
+.workout-fatigue-pct { font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.workout-fatigue-pct.low, .workout-fatigue-pct.mid, .workout-fatigue-pct.high { color: var(--up); }
+.workout-fatigue-ago { font-size: 12px; color: var(--muted-foreground); }
+.workout-fatigue-basis { margin-top: var(--sp-4); }
+.workout-catalog-results { position: relative; display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; min-width: 0; }
+.workout-catalog-item > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.workout-catalog-results:empty { margin-bottom: 0; }
+.workout-catalog-item { display: flex; flex: none; flex-direction: column; align-items: flex-start; gap: 2px;
+  min-height: 44px; padding: var(--sp-2) var(--sp-3); text-align: left; font: inherit;
+  background: var(--card); color: var(--foreground); border: 1px solid var(--border);
+  border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
+/* 전신 앞면·뒷면 피로도 */
+.workout-body-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
+.workout-body-panel { min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
+.workout-body-svg { display: block; width: min(100%, 300px); height: auto; margin: 0 auto; }
+.workout-body-figure { position: relative; }
+.workout-body-svg path[data-body-part] { cursor: pointer; transition: fill .12s ease, fill-opacity .12s ease; }
+/* 피로도는 진홍 단일색·피로도 우선 (회복 중이면 오늘 부위 연두 대신 진홍, workout.js fillOf) */
+/* 호버한 근육은 피로도 색과 다른 진한 파랑으로 칠한다 (같은 부위 구획 전부) */
+.workout-body-svg path[data-body-part].is-hovered { fill: var(--down); fill-opacity: 1;
+  stroke: var(--card); stroke-width: 2.5; }
+/* 부위명은 아래 글자가 아니라 마우스 위치 옆 작은 카드로 띄운다 */
+.workout-body-tooltip { position: absolute; z-index: 5; pointer-events: none;
+  display: flex; flex-direction: column; gap: 2px; max-width: calc(100% - var(--sp-2));
+  padding: var(--sp-2) var(--sp-3); background: var(--card); color: var(--foreground);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .16); }
+.workout-body-tooltip[hidden] { display: none; }
+.workout-body-tip-name { font-size: 13px; font-weight: 800; line-height: 1.3; overflow-wrap: anywhere; }
+.workout-body-tip-sub { font-size: 11.5px; font-weight: 600; color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.workout-body-base { fill: var(--accent); }
+.workout-body-labels { display: flex; flex-direction: column; margin-top: var(--sp-3); }
+.workout-body-labels[hidden] { display: none; }
+.workout-body-group { margin-top: var(--sp-3); font-size: 12px; font-weight: 800;
+  color: var(--muted-foreground); }
+.workout-body-group:first-child { margin-top: 0; }
+.workout-fatigue-toggle { flex: none; }
+.workout-body-label { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center;
+  column-gap: var(--sp-2); padding: var(--sp-1) 0; border-top: 1px solid var(--border); }
+.workout-body-label:first-child { border-top: 0; }
+.workout-body-dot { width: 10px; height: 10px; border-radius: 999px; background: #d6d3d1; }
+.workout-body-dot.low, .workout-body-dot.mid, .workout-body-dot.high { background: var(--up); }
+.workout-body-part { font-size: 13px; font-weight: 750; min-width: 0; }
+.workout-body-label .workout-fatigue-pct { font-size: 15px; }
+.workout-body-label .workout-fatigue-ago { grid-column: 2 / -1; }
+.workout-fatigue-pct.none { color: var(--muted-foreground); }
+@media (max-width: 768px) {
+  .workout-fatigue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workout-settings-line { flex-direction: column; align-items: flex-start; }
+  .workout-shift { align-self: flex-end; }
+  .workout-body-grid { gap: var(--sp-2); }
+  .workout-body-panel { padding: var(--sp-2); }
+  .workout-body-part { font-size: 12px; }
+  .workout-body-label .workout-fatigue-pct { font-size: 13px; }
+  .workout-body-label .workout-fatigue-ago { font-size: 11px; }
+}
+.workout-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); min-width: 0; }
+.workout-catalog-groups { margin-top: var(--sp-3); min-width: 0; }
+.workout-catalog-groups .filter-chips { margin-bottom: var(--sp-3); }
+@media (max-width: 768px) { .workout-catalog-groups .filter-chip { min-height: 40px; } }
+.workout-db-count { margin-top: var(--sp-3); }
+.workout-db-list { margin-top: var(--sp-2); }
+.workout-db-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 2fr) auto; align-items: center; gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--border); }
+.workout-db-row:first-child { border-top: 0; }
+.workout-db-name { font-size: 13.5px; font-weight: 750; min-width: 0; overflow-wrap: anywhere; }
+.workout-db-muscles { font-size: 12.5px; color: var(--muted-foreground); min-width: 0; overflow-wrap: anywhere; }
+.workout-history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-top: var(--sp-4); min-width: 0; }
+.workout-history-note { min-width: 0; overflow-wrap: anywhere; }
+.workout-history-actions { display: inline-flex; flex: none; gap: var(--sp-2); }
+.workout-history-actions .btn, .workout-history-toggle { min-height: 40px; white-space: nowrap; }
+.workout-history-toggle { flex: none; align-self: flex-start; }
+.workout-history-body { margin-top: var(--sp-3); }
+.workout-history-body[hidden] { display: none; }
+.workout-history-ex { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--border); }
+.workout-history-ex:first-child { border-top: 0; }
+.workout-history-name { font-size: 13.5px; font-weight: 750; min-width: 0; overflow-wrap: anywhere; }
+.workout-history-sets { font-size: 12.5px; color: var(--muted-foreground); min-width: 0; overflow-wrap: anywhere; }
+.workout-history-item { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) 0; border-top: 1px solid var(--border); min-width: 0; }
+.workout-history-item:first-child { border-top: 0; padding-top: var(--sp-1); }
+.workout-history-item:last-child { padding-bottom: 0; }
+.workout-history-item-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
+.workout-history-item-name { font-size: 14px; font-weight: 750; color: var(--foreground); min-width: 0; overflow-wrap: anywhere; }
+.workout-history-vol { flex: none; font-size: 12.5px; font-weight: 700; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.workout-history-set-list { display: flex; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+.workout-history-set-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--muted); color: var(--muted-foreground);
+  font-size: 12.5px; font-variant-numeric: tabular-nums; max-width: 100%; }
+.workout-history-set-chip.done { background: var(--card); border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); color: var(--foreground); }
+.workout-history-set-no { font-weight: 750; color: var(--muted-foreground); }
+.workout-history-set-val { font-weight: 650; }
+.workout-history-badge { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 5px;
+  font-size: 11px; font-weight: 750; line-height: 1.3; background: var(--muted); color: var(--muted-foreground); }
+.workout-history-badge.done { background: color-mix(in srgb, var(--foreground) 10%, transparent); color: var(--foreground); }
+.workout-history-badge.failure { background: color-mix(in srgb, var(--up) 12%, transparent); color: var(--up); }
+.workout-history-filter { margin-bottom: var(--sp-3); }
+.workout-history-day-actions { display: inline-flex; align-items: center; gap: var(--sp-2); flex: none; margin-left: auto; }
+.workout-history-day-actions .btn { min-height: 36px; white-space: nowrap; }
+.workout-share-modal { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.workout-share-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.workout-share-badge { display: inline-flex; align-items: center; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: var(--muted-foreground); }
+.workout-share-stage { display: flex; align-items: flex-start; justify-content: center; padding: var(--sp-3); border-radius: var(--radius); border: 1px solid var(--border); max-height: 480px; overflow-y: auto; }
+.workout-share-stage.theme-light {
+  background-color: #2f2f2f;
+  background-image:
+    linear-gradient(45deg, #424242 25%, transparent 25%),
+    linear-gradient(-45deg, #424242 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #424242 75%),
+    linear-gradient(-45deg, transparent 75%, #424242 75%);
+  background-size: 24px 24px;
+  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+}
+.workout-share-stage.theme-dark {
+  background-color: #e9e9e9;
+  background-image:
+    linear-gradient(45deg, #d6d6d6 25%, transparent 25%),
+    linear-gradient(-45deg, #d6d6d6 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d6d6d6 75%),
+    linear-gradient(-45deg, transparent 75%, #d6d6d6 75%);
+  background-size: 24px 24px;
+  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+}
+.workout-share-preview { display: block; width: 100%; max-width: 360px; height: auto; }
+.workout-share-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.workout-share-actions .btn { width: 100%; min-height: 42px; justify-content: center; }
+.workout-share-status { margin: 0; text-align: center; }
+.workout-routine-list { display: flex; flex-direction: column; gap: var(--sp-3); }
+.workout-routine-row { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.workout-routine-row.active { border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); }
+.workout-routine-row .btn { width: 100%; min-width: 0; min-height: 40px; padding: 0 var(--sp-2); justify-content: center; font-size: 13px; white-space: nowrap; }
+.workout-routine-actions { display: flex; flex-direction: column; gap: var(--sp-2); }
+.workout-routine-actions-main, .workout-routine-actions-sub { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.workout-routine-actions-main:not(.has-use) { grid-template-columns: minmax(0, 1fr); }
+.workout-routine-days { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); margin-top: var(--sp-4); }
+.workout-routine-day { min-width: 0; }
+.workout-routine-day-title { margin: 0 0 var(--sp-1); font-size: 13.5px; font-weight: 800; }
+@media (max-width: 640px) {
+  .workout-db-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .workout-db-muscles { grid-column: 1 / -1; }
+  .workout-history-toolbar { flex-direction: column; align-items: stretch; }
+  .workout-history-actions { align-self: flex-end; }
+  .workout-history-ex { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
+  .workout-history-item-head { flex-wrap: wrap; }
+  .workout-history-set-chip { font-size: 12px; padding: 5px 8px; }
+  .workout-routine-days { grid-template-columns: minmax(0, 1fr); }
+  .workout-head-actions { justify-content: flex-start; }
+}
+.workout-db-row .workout-custom-badge { justify-self: start; }
+
+/* 운동: 루틴 목록·수정 폼 2열(1:3, 좁은 화면은 1열) */
+.workout-routine-layout { grid-template-columns: minmax(250px, 1fr) minmax(0, 3fr); align-items: start; }
+.workout-routine-list-card, .workout-routine-edit { min-width: 0; }
+.workout-routine-edit { container-type: inline-size; }
+.workout-routine-list-card .workout-ex-head { flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.workout-routine-list-card .workout-routine-add-actions { display: flex; width: 100%; margin-left: 0; }
+.workout-routine-list-card .workout-routine-add-actions .btn { width: 100%; min-height: 40px; justify-content: center; }
+.workout-routine-edit .workout-exercises { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (max-width: 620px) {
+  .workout-routine-edit .workout-exercises { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1100px) {
+  .workout-routine-layout { grid-template-columns: minmax(0, 1fr); }
+}
+.workout-routine-add-actions { display: inline-flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; }
+.workout-routine-row.editing { background: var(--muted); border-color: var(--foreground); }
+.workout-routine-edit .workout-settings { margin-top: var(--sp-4); }
+.workout-routine-day-bar { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-4); flex-wrap: wrap; }
+.workout-routine-day-bar .workout-routine-day-seg { flex: 1 1 260px; margin-top: 0; min-width: 0; overflow-x: auto; }
+.workout-routine-day-actions { display: inline-flex; align-items: center; gap: var(--sp-2); flex: none; margin-left: auto; }
+.workout-routine-day-actions .btn { min-height: 36px; white-space: nowrap; font-size: 13px; }
+.workout-routine-day-seg { margin-top: var(--sp-4); overflow-x: auto; }
+.workout-set-head-routine, .workout-ex-card .workout-set-routine {
+  grid-template-columns: 36px minmax(0, 1fr) 24px; }
+.workout-set-head-routine-weighted, .workout-ex-card .workout-set-routine-weighted {
+  grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr) 24px; }
+.workout-target-unit { color: var(--muted-foreground); font-size: 13px; font-weight: 650; }
+.workout-rest .workout-routine-add-actions { margin: var(--sp-4) auto 0; justify-content: center; }
+@media (max-width: 640px) {
+  .workout-routine-add-actions { margin-left: 0; }
+  .workout-routine-day-actions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; }
+  .workout-routine-day-actions .btn { width: 100%; justify-content: center; }
+  .workout-set-head-routine, .workout-ex-card .workout-set-routine {
+    grid-template-columns: 32px minmax(0, 1fr) 20px; }
+  .workout-set-head-routine-weighted, .workout-ex-card .workout-set-routine-weighted {
+    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1fr) 18px; }
+}
+.workout-routine-day-seg .seg { display: flex; width: 100%; box-sizing: border-box; }
+.workout-routine-day-seg .seg button { flex: 1 1 0; min-width: 0; white-space: nowrap; padding-left: 4px; padding-right: 4px; }
+/* 설정 탭 왼쪽 사이드바(신체 지표 + 루틴 목록) · 신체 지표 스파크라인 카드 */
+.workout-routine-sidebar { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.workout-metrics-card { min-width: 0; }
+.workout-metrics-card .workout-ex-head { margin-bottom: var(--sp-3); }
+.workout-metric-list { display: flex; flex-direction: column; gap: var(--sp-3); }
+.workout-metric-item { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3);
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); min-width: 0; }
+.workout-metric-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
+.workout-metric-label { font-size: 13px; font-weight: 750; color: var(--foreground); white-space: nowrap; }
+.workout-metric-input-wrap { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; }
+.workout-metric-input-wrap input { width: 92px; max-width: 100%; min-width: 0; min-height: 40px; padding: 0 var(--sp-2);
+  border: 1px solid var(--input); border-radius: 8px; background: var(--muted); color: var(--foreground);
+  font: inherit; font-size: 15px; font-weight: 750; text-align: right; font-variant-numeric: tabular-nums; }
+.workout-metric-input-wrap input:focus { outline: 0; background: var(--card); border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
+.workout-metric-unit { font-size: 12.5px; font-weight: 650; color: var(--muted-foreground); }
+.workout-metric-trend { display: flex; flex-direction: column; min-width: 0; }
+.workout-metric-sub { font-size: 11.5px; line-height: 1.4; min-height: 1.4em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums; margin-top: 0; }
+.workout-metrics-card .workout-bw-status { margin: var(--sp-2) 0 0; min-height: 18px; }
+.workout-metrics-card .workout-bw-status:empty { display: none; margin: 0; }
+@media (max-width: 768px) {
+  .workout-metric-input-wrap input { font-size: 16px; width: 104px; }
+}
+/* 루틴 보기/수정 화면: 주간 부위별 볼륨 · 반복주기 카드 그리드 */
+.workout-routine-stats { margin-top: var(--sp-4); min-width: 0; }
+.workout-routine-stats .workout-ex-head { margin-bottom: var(--sp-3); align-items: flex-start; gap: var(--sp-2); }
+.workout-routine-stats .seg { flex: none; white-space: nowrap; }
+.workout-routine-stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
+.workout-routine-stat-card { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0;
+  padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.workout-routine-stat-card.muted-stat { opacity: .6; }
+.workout-routine-stat-top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-1); min-width: 0; }
+.workout-routine-stat-name { font-size: 13px; font-weight: 750; color: var(--foreground); white-space: nowrap; }
+.workout-routine-stat-pct { font-size: 16px; font-weight: 850; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.workout-routine-stat-card .budget-track { height: 5px; }
+.workout-routine-stat-meta { display: flex; flex-direction: column; gap: 2px;
+  font-size: 11.5px; font-weight: 600; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+@container (max-width: 680px) {
+  .workout-routine-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .workout-routine-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workout-routine-stats .workout-ex-head { flex-wrap: wrap; }
+}
+
+
+/* ---------- 노트 사용자 컬럼 + 관리 문서 탭 ---------- */
+.note-list-head, .note-item { grid-template-columns: var(--note-grid, 76px minmax(0, 1fr) 96px 96px 96px 84px); }
+.note-list-head--project, .note-item--project {
+  grid-template-columns: var(--note-grid, 76px minmax(0, 1fr) 132px 96px 96px 96px 84px);
+}
+.note-list-card.has-custom-cols { overflow-x: auto; }
+.note-list-card.has-custom-cols .note-list-head,
+.note-list-card.has-custom-cols .note-item { min-width: var(--note-minw, 0); }
+.note-col-custom { min-width: 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+.note-col-head-wrap { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.note-col-head-wrap > .note-col-filter,
+.note-col-head-wrap > .note-sort-btn { flex: 1 1 auto; min-width: 0; }
+.note-col-del-btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted-foreground); font-size: 14px; line-height: 1;
+  cursor: pointer; opacity: 0.6; transition: opacity .12s, background .12s, color .12s;
+}
+.note-col-del-btn:hover, .note-col-del-btn:focus-visible {
+  opacity: 1; background: color-mix(in srgb, var(--up) 12%, transparent); color: var(--up);
+}
+.note-badge-cell {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0;
+}
+.note-badge-cell--detail { padding: 6px 0; min-height: 36px; }
+.note-col-badge {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%;
+  padding: 2px 6px 2px 8px; font-size: 12px; line-height: 1.3;
+}
+.note-col-badge-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-badge-del {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; padding: 0; border: 0; border-radius: 999px;
+  background: transparent; color: currentColor; font-size: 13px; line-height: 1;
+  cursor: pointer; opacity: 0.65;
+}
+.note-badge-del:hover, .note-badge-del:focus-visible {
+  opacity: 1; background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.note-badge-add {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; height: 22px; padding: 0 6px; border: 1px dashed var(--border);
+  border-radius: 999px; background: transparent; color: var(--muted-foreground);
+  font-size: 13px; font-weight: 600; line-height: 1; cursor: pointer;
+}
+.note-badge-add:hover, .note-badge-add:focus-visible {
+  border-color: var(--foreground); color: var(--foreground); background: var(--accent);
+}
+.note-badge-add--detail { height: 26px; padding: 0 10px; font-size: 12px; }
+.note-badge-suggest { display: flex; flex-wrap: wrap; gap: 6px; }
+.note-badge-pick { border: 0; cursor: pointer; font: inherit; font-size: 12.5px; padding: 4px 10px; }
+.note-badge-pick:hover { filter: brightness(0.94); }
+#app-dialog { z-index: 70; }
+.note-custom-input {
+  width: 100%; min-width: 0; height: 36px; padding: 0 8px;
+  border: 1px solid transparent; border-radius: 8px; background: transparent;
+  color: inherit; font: inherit; font-size: 14px;
+}
+.note-custom-input:hover { border-color: var(--border); }
+.note-custom-input:focus { border-color: var(--foreground); background: var(--card); outline: none; }
+.note-pct-pos { color: var(--ok); font-weight: 700; }
+.note-pct-neg { color: var(--up); font-weight: 700; }
+.note-perf-cell { white-space: nowrap; }
+.note-perf-val { color: var(--foreground); font-weight: 600; }
+.note-perf-cell .note-pct-pos, .note-perf-cell .note-pct-neg, .note-perf-cell .muted { font-size: 13px; }
+.note-col-add-btn { flex: 0 0 auto; height: 48px; min-height: 48px; border-radius: 10px; font-weight: 700; }
+.note-col-existing {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
+  padding: 6px 0; border-bottom: 1px solid var(--border); min-width: 0;
+}
+.admin-docs-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-4); min-width: 0;
+}
+.admin-docs-head .card-desc { margin-top: var(--sp-1); }
+.admin-docs-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; flex: none; }
+.admin-docs-reset-note { margin-top: var(--sp-1); font-size: 12.5px; color: var(--muted-foreground); }
+.note-item--admindoc .note-check--readonly { display: inline-flex; align-items: center; gap: 4px; }
+.note-item--admindoc .note-pin-btn { opacity: 0.45; }
+.note-item--admindoc:hover .note-pin-btn, .note-item--admindoc .note-pin-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .note-item--admindoc .note-pin-btn { opacity: 0.75; } }
+@media (max-width: 768px) {
+  /* 사용자 컬럼이 있으면 카드 안에서만 가로 스크롤, 페이지 넘침 금지 */
+  .note-list-card:not(.has-custom-cols) .note-list-head,
+  .note-list-card:not(.has-custom-cols) .note-item {
+    grid-template-columns: 48px minmax(0, 1fr) 68px; column-gap: 8px;
+  }
+  .note-list-card:not(.has-custom-cols) .note-list-head--project,
+  .note-list-card:not(.has-custom-cols) .note-item--project {
+    grid-template-columns: 44px minmax(0, 1fr) 72px 68px; column-gap: 5px;
+  }
+  .note-list-card:not(.has-custom-cols) .note-list-head--admindoc,
+  .note-list-card:not(.has-custom-cols) .note-item--admindoc {
+    grid-template-columns: 64px minmax(0, 1fr); column-gap: 8px;
+  }
+  .note-col-add-btn { grid-column: 2; grid-row: 2; width: 100%; min-height: 48px; }
+  .note-list-controls .note-add-btn { grid-column: 3; grid-row: 2; width: 100%; }
+  .note-table th.note-table-len, .note-table td.note-table-len { display: none; }
+  .note-custom-input { height: 40px; }
+  .note-col-del-btn { opacity: 0.85; width: 24px; height: 24px; }
+}

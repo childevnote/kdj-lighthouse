@@ -174,15 +174,19 @@ export async function recordHistory(db, entry) {
 export const HISTORY_RETENTION_DAYS = 90;
 export const historyCutoffIso = () =>
   new Date(Date.now() - HISTORY_RETENTION_DAYS * 86400000).toISOString();
+const HISTORY_PRUNE_CACHE_MAX = 256;
 const lastHistoryPruneByUser = new Map();
 export function markHistoryPruned(uid, at = Date.now()) {
+  if (lastHistoryPruneByUser.size >= HISTORY_PRUNE_CACHE_MAX && !lastHistoryPruneByUser.has(uid)) {
+    lastHistoryPruneByUser.delete(lastHistoryPruneByUser.keys().next().value);
+  }
   lastHistoryPruneByUser.set(uid, at);
 }
 export async function maybePruneHistory(db) {
   const uid = uidOf(db);
   const now = Date.now();
   if (now - (lastHistoryPruneByUser.get(uid) || 0) < 6 * 3600000) return;
-  lastHistoryPruneByUser.set(uid, now);
+  markHistoryPruned(uid, now);
   try {
     const cutoff = historyCutoffIso();
     await db.prepare(

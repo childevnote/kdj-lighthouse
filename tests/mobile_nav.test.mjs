@@ -67,7 +67,8 @@ check("교체 시 인디케이터 즉시 동기화 (60ms 공백 없음)",
 check("집합 교체 방향성 페이드 전환",
   mobileBlock.includes(".mobile-mainnav.nav-swap-fwd")
   && mobileBlock.includes(".mobile-mainnav.nav-swap-back")
-  && app.includes("mobileNavDepth"));
+  && app.includes('mobileNavMode !== "top" && prevMode === "top"')
+  && app.includes('fwd ? "nav-swap-fwd" : "nav-swap-back"'));
 
 // 카드 배치 초기화 버튼 제거 + 모바일 데이터 새로고침 버튼
 check("배치 초기화 버튼 없음, 모바일 새로고침 버튼 존재",

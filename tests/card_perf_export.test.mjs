@@ -44,9 +44,11 @@ check("홈 버튼 클릭이 카드 이동으로 전파되지 않음",
 check("지출 카드 실적 우상단 버튼+선택 월 다운로드",
   expenses.includes('statCard("카드 실적"') && expenses.includes("cardPerfExportButton()")
   && expenses.includes("downloadCardPerfMarkdown(rows, expenseMonth)"));
+const financeMath = read("public/js/domain/finance-math.js");
 check("합계와 내보내기가 같은 행 선별 사용",
-  home.includes("cardPerfTotal(cardPerfRows(all, curMonth))")
-  && expenses.includes("cardPerfTotal(cardPerfRows(rows, expenseMonth))"));
+  financeMath.includes("cardPerfTotal(cardPerfRows(")
+  && home.includes("computeMonthBudgetStats(")
+  && expenses.includes("computeMonthBudgetStats("));
 check("스켈레톤 버튼 자리 (홈·지출)", ui.includes("skel-export-btn")
   && ui.includes('skeletonStats(4, "grid-4", { actionIndex: 3 })'));
 check("버튼 모바일 터치 높이", css.includes(".card-perf-export-btn { height: 40px; min-height: 40px; }"));

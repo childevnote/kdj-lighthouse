@@ -76,6 +76,8 @@ import {
   handlePerfSample,
   handleConditionReset,
   handleWeeklyDoc,
+  handleClientError,
+  handleAdminPasskeys,
 } from "./domains/admin.js";
 
 // ---- API Dispatcher ----
@@ -95,6 +97,7 @@ async function onRequest(context) {
     actor = authorized(request, env) && !sess
       ? "스킬" : "사용자";
     let res = null;
+    const isSessionAuthed = () => sess !== null;
     if (root === "summary" && request.method === "GET" && segs.length === 1) {
       res = json(await getSummary(db));
     } else if (root === "fx" && request.method === "GET" && segs.length === 1) {
@@ -165,94 +168,52 @@ async function onRequest(context) {
     } else if (root === "client-error" && request.method === "POST" && segs.length === 1) {
       // 화면 JS 오류 원문 기록 (세션 전용 — API 토큰 화이트리스트에도 없음).
       // 화면에는 공통 안내만 보이고, 원문은 여기서 api_errors로 남긴다.
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
-      let body = {};
-      try {
-        body = await parseJsonBody(request, 16 * 1024);
-      } catch (e) {
-        if (e instanceof HttpError && e.status === 413) {
-          return json({ error: e.message }, 413);
-        }
-      }
-      const message = String(body?.message || "").trim().slice(0, 1000);
-      if (/^ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(message)) {
-        res = json({ ok: true, ignored: true });
-      } else {
-        if (message) {
-          const ctxLabel = [body?.context, body?.path].filter(Boolean).join(" ").slice(0, 160);
-          await recordApiErrorThrottled(db, {
-            root: "client-error", method: "POST", actor, status: null,
-            message: ctxLabel ? `[${ctxLabel}] ${message}` : message,
-            stack: String(body?.stack || "").slice(0, 4000),
-          });
-        }
-        res = json({ ok: true });
-      }
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
+      res = await handleClientError(request, db, actor);
     } else if (root === "ping" && request.method === "GET" && segs.length === 1) {
       res = json({ ok: true, server_time: new Date().toISOString() });
     } else if (root === "admin" && segs[1] === "history") {
       res = await handleAdminHistory(request, env, db, url, segs);
     } else if (root === "admin" && segs[1] === "backup" && request.method === "GET" && segs.length === 2) {
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = await handleBackup(db);
     } else if (root === "admin" && segs[1] === "backup" && segs[2] === "import"
         && request.method === "POST" && segs.length === 3) {
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = await handleBackupImport(request, db);
     } else if (root === "admin" && segs[1] === "logout-all" && request.method === "POST" && segs.length === 2) {
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = await handleLogoutAll(env, db);
     } else if (root === "admin" && segs[1] === "stats" && request.method === "GET" && segs.length === 2) {
       // 관리 통계는 로그인 세션 전용 (API 토큰 단독 접근 차단)
-      if (!sess) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = json(await adminStats(env, request, db));
     } else if (root === "admin" && segs[1] === "weekly-doc" && request.method === "POST" && segs.length === 2) {
       // 주간 관리 문서 생성/갱신은 로그인 세션 또는 md 스킬 API 토큰
-      if (!(await sessionValid(request, env)) && !authorized(request, env))
+      if (!isSessionAuthed() && !authorized(request, env))
         return json({ error: "unauthorized" }, 401);
       res = await handleWeeklyDoc(request, env, db, actor);
     } else if (root === "admin" && segs[1] === "condition-reset" && request.method === "POST" && segs.length === 2) {
       // 컨디션 기준 시각 초기화는 로그인 세션 전용 (과거 에러 로그는 보존)
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = await handleConditionReset(db, actor);
     } else if (root === "admin" && segs[1] === "perf-samples" && request.method === "POST" && segs.length === 2) {
       // 성능 실측 적재는 로그인 세션 전용 (API 토큰 단독 접근 차단)
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = await handlePerfSample(request, db);
     } else if (root === "admin" && segs[1] === "storage" && request.method === "GET" && segs.length === 2) {
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = json(await handleAdminStorage(db, env));
-    } else if (root === "admin" && segs[1] === "passkeys" && segs.length === 2 && request.method === "GET") {
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
-      const rows = (await db.prepare(
-        "SELECT id, credential_id, transports, counter, created_at FROM passkeys WHERE user_id = ? ORDER BY id"
-      ).bind(uidOf(db)).all()).results;
-      res = json({ passkeys: rows.map((r) => ({
-        id: r.id, tail: String(r.credential_id || "").slice(-6),
-        transports: r.transports, counter: r.counter, created_at: r.created_at,
-      })) });
-    } else if (root === "admin" && segs[1] === "passkeys" && segs.length === 3 && request.method === "DELETE") {
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
-      const pkId = parsePositiveInt(segs[2]);
-      if (!pkId) return json({ error: "bad id" }, 400);
-      const cnt = await db.prepare("SELECT COUNT(*) AS c FROM passkeys WHERE user_id = ?")
-        .bind(uidOf(db)).first();
-      if ((cnt?.c || 0) <= 1) return json({ error: "마지막 패스키는 삭제할 수 없습니다." }, 400);
-      const del = await db.prepare("DELETE FROM passkeys WHERE user_id = ? AND id = ?")
-        .bind(uidOf(db), pkId).run();
-      if (!del.meta?.changes) return json({ error: "not found" }, 404);
-      await recordHistory(db, {
-        actor: "사용자", entity: "passkeys", entityId: pkId,
-        menu: "인증", title: "패스키 삭제", action: "삭제",
-      }).catch(() => {});
-      res = json({ ok: true });
+    } else if (root === "admin" && segs[1] === "passkeys") {
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
+      res = await handleAdminPasskeys(request, db, segs);
     } else if (root === "admin" && segs[1] === "shortcut-token" && segs.length === 2) {
       res = await handleAdminShortcutToken(request, env, db);
     } else if (root === "admin" && segs[1] === "files" && segs[2] === "migrate-r2" && request.method === "POST" && segs.length === 3) {
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = await handleAdminMigrateR2(request, db, env);
     } else if (root === "admin" && segs[1] === "files" && request.method === "DELETE" && segs.length === 3) {
-      if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       const fileId = parsePositiveInt(segs[2]);
       if (!fileId) return json({ error: "bad id" }, 400);
       res = await handleAdminFileDelete(db, fileId, env);
@@ -387,8 +348,9 @@ export default {
       : env;
     const res = await handleFetch(request, trackedEnv, ctx);
     // 비인증 차단(401)은 카운팅 기록을 만들지 않는다 (한도 소진 DoS 방지)
+    // 운영 Workers(ctx.waitUntil 존재)는 isolate 메모리 버퍼링 후 배치 플러시로 D1 쓰기 절감
     const counting = res.status === 401 ? Promise.resolve()
-      : recordTelemetry(env, request, res.status, usage);
+      : recordTelemetry(env, request, res.status, usage, { buffer: !!ctx?.waitUntil });
     if (ctx?.waitUntil) ctx.waitUntil(counting);
     else counting.catch(() => {});
     return res;

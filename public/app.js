@@ -1,54 +1,57 @@
-// KDJ Lighthouse 프론트엔드 엔트리 (ES Modules, 빌드 도구 없음)
+// KDJ Lighthouse 프론트엔드 엔트리 (ES Modules)
 import {
   $, $$, esc, TITLES, ROUTES, PATH_TO_VIEW, NOTE_VIEW_KIND, setRouter,
   apiWrite, loadSettings, checkLeaveGuard, reportClientError,
 } from "./js/core.js";
 import { hideTip, viewShellHtml, initCustomSelects, closeTopModal } from "./js/ui.js";
+import { noteState, reportState, initGlobalNotesSearch } from "./js/route-state.js";
 import { renderHome } from "./js/views/home.js";
 import { renderCalendar, initCalendarEvents } from "./js/views/calendar.js";
-import { renderTx, renderReports, reportState } from "./js/views/records.js";
-import {
-  noteState, initGlobalNotesSearch,
-  renderQt, renderSermon, renderResume, renderProject, renderWorklog,
-  renderBriefing, renderMail,
-} from "./js/views/notes.js";
 import { initMotion, animateViewEnter, syncIndicatorNow } from "./js/motion.js";
 
 const viewModCache = new Map();
-const lazyView = (path, exportName) => async (...args) => {
-  let p = viewModCache.get(path);
+const lazyView = (key, loader, exportName) => async (...args) => {
+  let p = viewModCache.get(key);
   if (!p) {
-    p = import(path).catch((err) => { viewModCache.delete(path); throw err; });
-    viewModCache.set(path, p);
+    p = loader().catch((err) => { viewModCache.delete(key); throw err; });
+    viewModCache.set(key, p);
   }
   const mod = await p;
   return mod[exportName](...args);
 };
-const renderWorkout = lazyView("./js/views/workout.js", "renderWorkout");
+const loadStocks = () => import("./js/views/stocks.js");
+const loadAssets = () => import("./js/views/assets.js");
+const loadExpenses = () => import("./js/views/expenses.js");
+const loadRecords = () => import("./js/views/records.js");
+const loadNotes = () => import("./js/views/notes.js");
+const loadAdmin = () => import("./js/views/admin.js");
+const loadWorkout = () => import("./js/views/workout.js");
+
+const renderWorkout = lazyView("workout", loadWorkout, "renderWorkout");
+const lazyNote = (name) => lazyView("notes", loadNotes, name);
 
 const renderers = {
   home: renderHome,
-  stocks: lazyView("./js/views/stocks.js", "renderStocks"),
-  assets: lazyView("./js/views/assets.js", "renderAssets"),
+  stocks: lazyView("stocks", loadStocks, "renderStocks"),
+  assets: lazyView("assets", loadAssets, "renderAssets"),
   calendar: renderCalendar,
-  expenses: lazyView("./js/views/expenses.js", "renderExpenses"),
-  tx: renderTx,
-  reports: renderReports,
-  qt: renderQt,
-  sermon: renderSermon,
-  resume: renderResume,
-  project: renderProject,
-  worklog: renderWorklog,
-  briefing: renderBriefing,
-  mail: renderMail,
-  admin: lazyView("./js/views/admin.js", "renderAdmin"),
+  expenses: lazyView("expenses", loadExpenses, "renderExpenses"),
+  tx: lazyView("records", loadRecords, "renderTx"),
+  reports: lazyView("records", loadRecords, "renderReports"),
+  qt: lazyNote("renderQt"),
+  sermon: lazyNote("renderSermon"),
+  resume: lazyNote("renderResume"),
+  project: lazyNote("renderProject"),
+  worklog: lazyNote("renderWorklog"),
+  briefing: lazyNote("renderBriefing"),
+  mail: lazyNote("renderMail"),
+  admin: lazyView("admin", loadAdmin, "renderAdmin"),
   workout: renderWorkout,
 };
 
 let currentView = "home";
 let showSeq = 0;
 let pendingScrollRestore = null;
-const rendered = new Set();
 // 히스토리 항목마다 순번(idx)을 붙여 뒤로/앞으로 방향을 판정한다.
 // 모든 push는 이 navigate() 하나로만 한다 (직접 pushState 금지 —
 // 순번 없는 항목이 섞이면 방향 판정과 취소 복원이 꼬인다).
@@ -114,10 +117,7 @@ const MOBILE_GROUPS = [
   ] },
   { id: "settings", label: "관리", icon: "admin", items: ["admin"] },
 ];
-const mobileGroupViews = (g) =>
-  g.items.flatMap((it) => (typeof it === "string" ? [it] : it.views));
-const mobileSubgroupOf = (g, sub) =>
-  g.items.find((it) => typeof it !== "string" && it.views.includes(sub)) || null;
+const mobileGroupViews = (g) => g.items;
 // 주식 하위 화면은 자산 > 주식으로 판정
 const MENU_ALIAS = { sermon: "qt", project: "resume" };
 const mobileSubView = (view) =>
@@ -126,12 +126,10 @@ const mobileGroupOf = (view) =>
   MOBILE_GROUPS.find((g) => mobileGroupViews(g).includes(mobileSubView(view))) || MOBILE_GROUPS[0];
 // 그룹별 마지막 방문 메뉴 (그룹 탭을 누르면 그 메뉴로 복귀)
 const mobileLastView = new Map();
-// 하단 바 표시 상태: "top"=상위 5그룹, 그룹 id=그 그룹 하위 탭,
-// "그룹id:묶음id"=묶음 안 탭 (하위 모드는 맨 앞 뒤로가기 포함)
+// 하단 바 표시 상태: "top"=상위 5그룹, 그룹 id=그 그룹 하위 탭
 // 하위 탭 상태의 뒤로가기(하단 바 버튼·기기 뒤로가기)는 상위 탭 전환이
 // 아니라 무조건 홈으로 간다 (2026-12-21 사용자 지시)
 let mobileNavMode = "top";
-let mobileNavPin = null; // { view, mode }
 let mobileNavRenderedKey = null;
 
 function navButtonOf(view) {
@@ -144,10 +142,7 @@ function navLabelOf(view) {
 
 const MOBILE_BACK_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`;
 
-const mobileNavDepth = (mode) =>
-  mode === "top" ? 0 : mode.includes(":") ? 2 : 1;
-
-// 하단 바 한 줄을 현재 모드(상위/하위/묶음)로 다시 그린다. 모드가 같으면 활성 표시만 갱신
+// 하단 바 한 줄을 현재 모드(상위/하위)로 다시 그린다. 모드가 같으면 활성 표시만 갱신
 function renderMobileNav(group, sub) {
   const main = $("#mobile-mainnav");
   if (!main) return;
@@ -160,7 +155,7 @@ function renderMobileNav(group, sub) {
     main.classList.toggle("sub-mode", mobileNavMode !== "top");
     // 집합 교체는 pill 슬라이딩 대신 바 전체가 살짝 밀리며 페이드인
     if (prevMode != null) {
-      const fwd = mobileNavDepth(mobileNavMode) > mobileNavDepth(prevMode);
+      const fwd = mobileNavMode !== "top" && prevMode === "top";
       main.classList.remove("nav-swap-fwd", "nav-swap-back");
       void main.offsetWidth; // 리플로우로 애니메이션 재시작
       main.classList.add(fwd ? "nav-swap-fwd" : "nav-swap-back");
@@ -173,48 +168,27 @@ function renderMobileNav(group, sub) {
       main.querySelectorAll("button[data-group]").forEach((b) =>
         b.addEventListener("click", () => {
           const g = MOBILE_GROUPS.find((x) => x.id === b.dataset.group);
-          mobileNavPin = null;
           goToView(mobileLastView.get(g.id) || mobileGroupViews(g)[0]);
         }));
     } else {
-      const [gid, sgid] = mobileNavMode.split(":");
-      const g = MOBILE_GROUPS.find((x) => x.id === gid);
-      const sg = sgid ? g.items.find((it) => typeof it !== "string" && it.id === sgid) : null;
-      const tabs = sg
-        ? sg.views.map((v) =>
-            `<button class="mobile-subtab" data-view="${v}">${esc(navLabelOf(v))}</button>`)
-        : g.items.map((it) => typeof it === "string"
-            ? `<button class="mobile-subtab" data-view="${it}">${esc(navLabelOf(it))}</button>`
-            : `<button class="mobile-subtab" data-subgroup="${it.id}">${esc(it.label)}</button>`);
+      const g = MOBILE_GROUPS.find((x) => x.id === mobileNavMode);
+      const tabs = (g?.items || []).map((it) =>
+        `<button class="mobile-subtab" data-view="${it}">${esc(navLabelOf(it))}</button>`);
       main.innerHTML =
         `<button class="mobile-back" aria-label="홈으로">${MOBILE_BACK_SVG}<span>뒤로</span></button>` +
         tabs.join("");
       main.querySelector(".mobile-back").addEventListener("click", () => {
         // 상위 탭으로 전환만 하지 않고 무조건 홈 화면으로 이동
-        mobileNavPin = null;
         goToView("home");
       });
       main.querySelectorAll("button[data-view]").forEach((b) =>
-        b.addEventListener("click", () => {
-          mobileNavPin = null;
-          goToView(b.dataset.view);
-        }));
-      main.querySelectorAll("button[data-subgroup]").forEach((b) =>
-        b.addEventListener("click", () => {
-          const item = g.items.find((it) => typeof it !== "string" && it.id === b.dataset.subgroup);
-          mobileNavPin = null;
-          goToView(mobileLastView.get(gid + ":" + item.id) || item.views[0]);
-        }));
+        b.addEventListener("click", () => goToView(b.dataset.view)));
     }
   }
   main.querySelectorAll("button").forEach((b) => {
-    let on = false;
-    if (mobileNavMode === "top") on = b.dataset.group === group.id;
-    else if (b.dataset.view) on = b.dataset.view === sub;
-    else if (b.dataset.subgroup) {
-      const sg = group.items.find((it) => typeof it !== "string" && it.id === b.dataset.subgroup);
-      on = !!sg && sg.views.includes(sub);
-    }
+    const on = mobileNavMode === "top"
+      ? b.dataset.group === group.id
+      : b.dataset.view === sub;
     b.classList.toggle("active", on);
     if (on && mobileNavMode !== "top") {
       b.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -229,22 +203,11 @@ function renderMobileNav(group, sub) {
 }
 
 // 현재 화면 기준으로 하단 바 모드·활성 표시를 맞춘다.
-// 소속 그룹에 하위가 있으면 가장 깊은 단계(묶음 안이면 묶음 탭)를 보여준다
-// (새로고침해도 같은 상태). 단, 뒤로가기로 위 단계에 머무는 중이고
-// 화면이 그대로면 그 단계를 유지한다.
 function syncMobileNav(view) {
   const group = mobileGroupOf(view);
   const sub = mobileSubView(view);
   mobileLastView.set(group.id, sub);
-  const sg = mobileSubgroupOf(group, sub);
-  if (sg) mobileLastView.set(group.id + ":" + sg.id, sub);
-  if (mobileNavPin && mobileNavPin.view === sub) {
-    mobileNavMode = mobileNavPin.mode;
-  } else {
-    mobileNavPin = null;
-    mobileNavMode = sg ? group.id + ":" + sg.id
-      : mobileGroupViews(group).length > 1 ? group.id : "top";
-  }
+  mobileNavMode = mobileGroupViews(group).length > 1 ? group.id : "top";
   renderMobileNav(group, sub);
 }
 
@@ -312,15 +275,16 @@ async function show(view, opts = {}) {
   const detail = (noteKind && ["read", "edit"].includes(noteState(noteKind).mode))
     || (view === "reports" && reportState.mode === "read");
   el.setAttribute("aria-busy", "true");
-  el.innerHTML = viewShellHtml(view, { detail });
-  bindShellTabs(el, view);
+  const keepTx = view === "tx" && el.dataset.init && $("#tx-from", el);
+  if (!keepTx) {
+    el.innerHTML = viewShellHtml(view, { detail });
+    bindShellTabs(el, view);
+  }
   try {
     await renderers[view]();
-    if (seq === showSeq) rendered.add(view);
   } catch (e) {
     // 이미 다른 화면으로 이동했으면 옛 렌더의 실패로 현재 화면을 덮지 않는다
     if (seq !== showSeq) return;
-    rendered.delete(view);
     delete el.dataset.init;
     reportClientError(e, `view:${view}`);
     el.innerHTML = `${viewShellHtml(view, { detail, body: false })}
@@ -413,12 +377,21 @@ initCustomSelects();
 initCalendarEvents();
 initGlobalNotesSearch();
 
-$$("[data-home]").forEach((el) => el.addEventListener("click", () => show("home")));
-$("#crumb-mid")?.addEventListener("click", () => {
+const onActivateKey = (fn) => (e) => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); }
+};
+$$("[data-home]").forEach((el) => {
+  const goHome = () => show("home");
+  el.addEventListener("click", goHome);
+  el.addEventListener("keydown", onActivateKey(goHome));
+});
+const goStocksFromCrumb = () => {
   show("stocks", { prepare: () => {
     reportState.mode = "list"; reportState.selectedId = null; reportState.enteredViaPush = false;
   } });
-});
+};
+$("#crumb-mid")?.addEventListener("click", goStocksFromCrumb);
+$("#crumb-mid")?.addEventListener("keydown", onActivateKey(goStocksFromCrumb));
 // 메뉴/탭 이동 공통 (UI_RULES 탭·상세 규칙): 탭을 전환하면 대상 탭은
 // 이전에 보던 상세가 아니라 항상 목록부터 보여준다. 그룹 탭의 마지막
 // 방문 메뉴 복귀도 마찬가지다. 상태 초기화는 show의 가드 통과 후

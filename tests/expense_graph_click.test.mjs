@@ -25,7 +25,7 @@ check("날짜 선택 폼 클릭 시 데이트피커가 열림 (label 활성화 �
   && expenses.includes('id="exp-date"')
   && expenses.includes('$(".exp-date-filter .csel-btn", el)?.click()'));
 check("스크롤이 겹쳐도 패널이 즉시 닫히지 않음",
-  ui.includes("cselOpen.place?.()")
+  /cselOpen\??\.place\?\.\(\)/.test(ui)
   && !/addEventListener\("scroll"[\s\S]{0,200}closeCsel/.test(ui));
 check("행 클릭해서 수정 문구 없음",
   !expenses.includes("행 클릭해서 수정") && !expenses.includes("exp-count"));

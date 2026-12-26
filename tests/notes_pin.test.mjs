@@ -113,6 +113,7 @@ for (const kind of ["sermon", "resume", "project", "briefing", "mail", "worklog"
 const sqlite2 = createTestDb();
 sqlite2.exec(`
   DROP INDEX idx_notes_user_kind_pinned;
+  DROP INDEX IF EXISTS idx_notes_user_kind_unpinned_date;
   ALTER TABLE notes DROP COLUMN pinned_at;
   INSERT INTO notes (user_id, kind, title, date, meta, body)
     VALUES (1, 'worklog', '일일 업무 일지', '2026-12-04', '{"종류":"[\\"업무\\"]"}', '일지');

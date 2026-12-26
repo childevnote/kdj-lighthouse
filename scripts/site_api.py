@@ -98,16 +98,19 @@ def patch_expense(expense_id, **kw):
     return patch(f"/api/expenses/{expense_id}", kw)
 
 
-def notes(kind, q=None):
+def notes(kind, q=None, include_pinned=False):
     params = {"kind": kind}
     if q:
         params["q"] = q
-    return get("/api/notes", **params)["notes"]
+    res = get("/api/notes", **params)
+    if include_pinned:
+        return (res.get("pinned_notes") or []) + (res.get("notes") or [])
+    return res["notes"]
 
 
 def upsert_note(kind, title, date=None, body="", meta=None):
-    """kind+제목(있으면 날짜까지) 일치 노트가 있으면 수정, 없으면 생성."""
-    for n in notes(kind, q=title):
+    """kind+제목(있으면 날짜까지) 일치 노트가 있으면 수정, 없으면 생성 (고정 노트 포함)."""
+    for n in notes(kind, q=title, include_pinned=True):
         if n["title"] == title and (date is None or n.get("date") == date):
             put(f"/api/notes/{n['id']}",
                 {"title": title, "date": date, "body": body, "meta": meta})

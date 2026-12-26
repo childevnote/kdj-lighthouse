@@ -14,7 +14,7 @@ export const KST_OFFSET_MS = 9 * 3600 * 1000;
 // sourceMappingURL=/sm/*.map을 붙여 개발자도구가 connect-src 'self'에 막혀 CSP 오류를 낸다.
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self' 'sha256-khPGEmeA4wLN/h5sBluAhWwqwp+v1sJKKyRhISDvTu8=' 'sha256-7MLOMM59F4r1PF3md48PjfABHkdVRPmMArxiG1ed3aM='",
+  "script-src 'self' 'sha256-khPGEmeA4wLN/h5sBluAhWwqwp+v1sJKKyRhISDvTu8=' 'sha256-hW8KtFcamdKpNTyECOS0c+s9h35kU4d2O36vfmB6RZA='",
   "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
   "font-src 'self' data: https://cdn.jsdelivr.net",
   "img-src 'self' data: blob: https:",
@@ -59,8 +59,8 @@ export const SAFE_INLINE_MIMES = new Set([
   "image/gif",
   "image/avif",
   "image/bmp",
-  // image/svg+xml은 스크립트 주입 방지로 inline 제외 (attachment+sandbox 서빙,
-  // <img> 표시는 disposition과 무관하게 동작)
+  // image/svg+xml은 스크립트 주입 방지로 inline 제외 (application/octet-stream +
+  // attachment + nosniff로 다운로드 전용 서빙)
   "video/mp4",
   "video/webm",
   "video/quicktime",

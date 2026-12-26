@@ -138,7 +138,9 @@ KDJ Lighthouse의 데이터 정본과 쓰기 규칙. 화면 규칙은 `UI_RULES.
 | `src/worker/lib/db.js` | `uidOf`, `withUserDb`, `trackedDb`, `execBatch`, 멱등 키, 낙관적 잠금, `file_refs`, `ensureRegistry` |
 | `src/worker/lib/history.js` | 변경 기록(`recordHistory`, `rowChangeDesc`, `atomicWrite`) 및 시점 복원 역적용 |
 | `src/worker/lib/schema.js` | 도메인 공용 스키마 보장(`ensureWorkouts`, `ensureAssets`, `ensureShortcutTokens`, `ensureExpenseSource`, `ensureBenefitLedger`) |
-| `src/worker/lib/telemetry.js` | 요청 통계(`recordTelemetry`), API 에러 집계, 성능 실측 추이, `adminStats`, 컨디션 판정 |
+| `src/worker/lib/expense_match.js` | 지출 가맹점명 6글자 별칭 매칭·수동 수정 필드 잠금 순수 도메인 로직 |
+| `src/worker/lib/workout_validate.js` | 운동 루틴·체중/골격근량·일별 추가 종목·이동 이력 정규화 및 검증 |
+| `src/worker/lib/telemetry.js` | isolate 메모리 버퍼링 텔레메트리(`recordTelemetry`, `flushTelemetry`), API 에러 집계, 성능 실측 추이, `adminStats`, 컨디션 판정 |
 | `src/worker/lib/expense_parsers.js` | 승인 문자·사진 지출·토스 포인트·혜택 화면 순수 OCR/텍스트 파서 |
 | `src/worker/lib/static_assets.js` | 워커 내장 아이콘(`iconResponse`) 및 로그인 페이지 HTML(`LOGIN_PAGE`) |
 | `src/worker/domains/finance.js` | 보유 종목·거래내역·리포트·요약·환율·미국 지수(`fxAverages` 포함) |
@@ -150,8 +152,16 @@ KDJ Lighthouse의 데이터 정본과 쓰기 규칙. 화면 규칙은 `UI_RULES.
 | `src/worker/domains/workouts.js` | 운동 기록·루틴·종목 타깃 API |
 | `src/worker/domains/registry.js` | 메뉴·스킬 레지스트리 |
 | `src/worker/domains/search.js` | 전역 검색(노트·지출) |
-| `src/worker/domains/files.js` | 파일 업로드/서빙·DB 용량 관리·파일 삭제·R2 이관 |
+| `src/worker/domains/files.js` | 파일 업로드/서빙(Range 파싱 포함)·DB 용량 관리·파일 삭제·R2 이관 |
 | `src/worker/domains/weather.js` | 날씨 조회(WeatherKit·Open-Meteo·wttr) |
 | `src/worker/domains/news.js` | 뉴스 조회(DB 캐시·RSS/트렌드) |
-| `src/worker/domains/admin.js` | 변경 기록/복원, 백업 내보내기/가져오기, 전 기기 로그아웃, 성능 실측, 컨디션 초기화, 주간 점검 문서 |
+| `src/worker/domains/admin.js` | 변경 기록/복원, 백업 내보내기/가져오기, 전 기기 로그아웃, 패스키 관리, 클라이언트 오류 수집, 성능 실측, 컨디션 초기화, 주간 점검 문서 |
+
+## 통합 빌드·프론트엔드 구조 (`scripts/build.mjs`, `public/`)
+
+- `npm run build` (`scripts/build.mjs`)가 백엔드(`public/_worker.js`, minify)와 프론트엔드(`public/assets/app-<hash>.js` 코드 분할 청크 + `public/assets/style-<hash>.css` 압축 번들)를 동시에 빌드하고 `public/index.html`의 자산 경로를 content-hash로 자동 갱신한다.
+- CSS 정본은 `public/styles/` 모듈 8개(`tokens`, `layout`, `components`, `calendar-modal`, `editor`, `responsive`, `overlays-motion`, `views-extended`) + `public/styles/index.css`이며, 빌드 시 개발/테스트 호환용 `public/style.css`와 운영용 `public/assets/style-<hash>.css`를 함께 생성한다.
+- 프론트엔드 대형 뷰·편집기는 역할별 모듈로 분리해 관리한다(`public/js/route-state.js`, `public/js/domain/finance-math.js`, `public/js/admin/infra.js`, `public/js/editor/parse.js`, `public/js/workout/model.js`, `public/js/workout/analytics.js`, 구조 가드: `tests/frontend_structure.test.mjs`).
+- 해시 번들(`/assets/*`)은 `Cache-Control: public, max-age=31536000, immutable` 및 Service Worker(`kdj-static-v5`) cache-first로 서빙하고, `/data/*`는 1일 캐시, API와 HTML은 항상 최신(no-store/no-cache)으로 서빙한다.
+
 

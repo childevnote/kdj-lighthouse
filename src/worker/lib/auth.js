@@ -106,8 +106,12 @@ export function cookieVal(request, name) {
 
 // 세션 버전: settings.session_version과 대조해 사용자별 전 기기 로그아웃(무효화) 지원.
 // 구 토큰(v1.<exp>, v1.<exp>.<ver>)은 user_id=1로 취급, 멀티유저 토큰은 v1.<exp>.<ver>.<uid>.
+const SESSION_VER_CACHE_MAX = 256;
 const sessionVerCache = new Map(); // userId -> { ver, at }
 export function setSessionVersionCache(uid, ver, at = Date.now()) {
+  if (sessionVerCache.size >= SESSION_VER_CACHE_MAX && !sessionVerCache.has(uid)) {
+    sessionVerCache.delete(sessionVerCache.keys().next().value);
+  }
   sessionVerCache.set(uid, { ver, at });
 }
 export async function currentSessionVersion(env, userId = DEFAULT_USER_ID) {
@@ -123,7 +127,7 @@ export async function currentSessionVersion(env, userId = DEFAULT_USER_ID) {
     const n = row ? Number(JSON.parse(row.value)) : 1;
     if (Number.isSafeInteger(n) && n >= 1) ver = n;
   } catch { /* 조회 실패 시 캐시값 유지 */ return cached?.ver ?? 1; }
-  sessionVerCache.set(uid, { ver, at: Date.now() });
+  setSessionVersionCache(uid, ver, Date.now());
   return ver;
 }
 

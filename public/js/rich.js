@@ -132,20 +132,8 @@ export const EMBED_PROVIDERS = [
   "Reddit", "Observable",
 ];
 
-const libPromises = {};
-function loadScript(src, globalName) {
-  if (typeof window === "undefined") return Promise.reject(new Error("browser only"));
-  if (window[globalName]) return Promise.resolve(window[globalName]);
-  libPromises[src] ||= new Promise((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = src;
-    s.onload = () => window[globalName] ? resolve(window[globalName]) : reject(new Error(src));
-    s.onerror = () => reject(new Error(src));
-    document.head.appendChild(s);
-  });
-  libPromises[src].catch(() => { delete libPromises[src]; }); // 실패 캐시 제거(재시도 가능)
-  return libPromises[src];
-}
+import { loadExternalScript } from "./domain/finance-math.js";
+const loadScript = (src, globalName) => loadExternalScript(src, globalName, src);
 function loadCss(href) {
   if (document.querySelector(`link[href="${href}"]`)) return;
   const l = document.createElement("link");

@@ -137,8 +137,13 @@ async function fetchOrFriendly(path, init) {
 async function throwFriendly(r) {
   const d = await r.json().catch(() => null);
   // 5xx·기술 메시지는 서버가 api_errors에 기록하므로 화면에는 공통 안내만
-  if (r.status >= 500) throw new Error("요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.");
-  throw new Error(friendlyErrorMessage(d?.error || ""));
+  const err = new Error(r.status >= 500
+    ? "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요."
+    : friendlyErrorMessage(d?.error || ""));
+  err.status = r.status;
+  if (d?.code) err.code = d.code;
+  if (d?.version != null) err.version = d.version;
+  throw err;
 }
 export async function api(path) {
   const r = await fetchOrFriendly(path);
@@ -262,16 +267,39 @@ export function loadExpenses() {
 }
 // 월별 지출 조회 (홈·지출 화면이 전체 목록 대신 해당 월만 받는다).
 // includeSummary면 {expenses, months, month} 객체, 아니면 행 배열을 돌려준다.
-// 같은 월·같은 형태는 캐시하고, invalidateExpenses가 전부 비운다.
+// summary 캐시가 있으면 rows 조회도 같은 배열을 공유해 중복 요청과 낙관적 불일치를 막는다.
 const expensesMonthCache = new Map();
 export function loadExpensesMonth(month, { includeSummary = false } = {}) {
-  const key = `${month}|${includeSummary ? "summary" : "rows"}`;
+  const m = String(month || "");
+  const summaryKey = `${m}|summary`;
+  const rowsKey = `${m}|rows`;
+  if (!includeSummary && expensesMonthCache.has(summaryKey)) {
+    return expensesMonthCache.get(summaryKey).then((d) => d.expenses);
+  }
+  const key = includeSummary ? summaryKey : rowsKey;
   if (!expensesMonthCache.has(key)) {
-    const qs = new URLSearchParams({ month: String(month || "") });
+    const qs = new URLSearchParams({ month: m });
     if (includeSummary) qs.set("include_summary", "1");
-    expensesMonthCache.set(key, api(`/api/expenses?${qs}`)
-      .then((d) => (includeSummary ? d : (d.expenses || [])))
-      .catch((e) => { expensesMonthCache.delete(key); throw e; }));
+    let rowsReq = null;
+    const req = api(`/api/expenses?${qs}`)
+      .then((d) => {
+        if (includeSummary) {
+          if (!Array.isArray(d.expenses)) d.expenses = [];
+          return d;
+        }
+        return d.expenses || [];
+      })
+      .catch((e) => {
+        if (expensesMonthCache.get(key) === req) expensesMonthCache.delete(key);
+        if (rowsReq && expensesMonthCache.get(rowsKey) === rowsReq) expensesMonthCache.delete(rowsKey);
+        throw e;
+      });
+    expensesMonthCache.set(key, req);
+    if (includeSummary) {
+      rowsReq = req.then((d) => d.expenses);
+      rowsReq.catch(() => {});
+      expensesMonthCache.set(rowsKey, rowsReq);
+    }
   }
   return expensesMonthCache.get(key);
 }
@@ -423,25 +451,6 @@ export function setPageUrl(page) {
   history.replaceState(history.state, "", url.pathname + url.search);
 }
 
-const PAGER_CSS = `
-.pager{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;margin:14px 0 4px}
-.pager button{min-width:34px;height:34px;padding:0 10px;border:1px solid var(--border,#e3e6ea);
-  background:var(--card,#fff);color:inherit;border-radius:8px;cursor:pointer;font:inherit;font-size:13px}
-.pager button:hover:not(:disabled){border-color:var(--muted,#9ca3af)}
-.pager button.active{background:#111827;color:#fff;border-color:#111827;font-weight:700}
-html.dark .pager button.active{background:#f9fafb;color:#111827;border-color:#f9fafb}
-.pager button:disabled{opacity:.35;cursor:default}
-.pager .pager-gap{color:var(--muted,#9ca3af);padding:0 2px}
-@media (max-width:640px){.pager button{min-width:32px;height:36px;padding:0 8px}}`;
-
-function ensurePagerCss() {
-  if (document.getElementById("pager-css")) return;
-  const st = document.createElement("style");
-  st.id = "pager-css";
-  st.textContent = PAGER_CSS;
-  document.head.appendChild(st);
-}
-
 // 페이지 번호 목록 (모바일 축약: 현재 ±1 + 처음/끝)
 export function pageNumbers(page, pages) {
   if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
@@ -461,18 +470,17 @@ export function pagerHtml(page, total, per = PAGE_SIZE) {
   if (!total) return "";
   const nums = pageNumbers(page, pages).map((n) =>
     n === "…" ? '<span class="pager-gap">…</span>'
-      : `<button data-page="${n}" class="${n === page ? "active" : ""}" ${n === page ? 'aria-current="page"' : ""}>${n}</button>`
+      : `<button type="button" data-page="${n}" class="${n === page ? "active" : ""}" ${n === page ? 'aria-current="page"' : ""}>${n}</button>`
   ).join("");
   return `<nav class="pager" aria-label="페이지">
-    <button data-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>이전</button>
+    <button type="button" data-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>이전</button>
     ${nums}
-    <button data-page="${page + 1}" ${page >= pages ? "disabled" : ""}>다음</button>
+    <button type="button" data-page="${page + 1}" ${page >= pages ? "disabled" : ""}>다음</button>
   </nav>`;
 }
 
 // container 안의 페이저 클릭 바인딩. onPage(page) 호출, 목록 상단 스크롤은 호출측에서.
 export function bindPager(container, onPage) {
-  ensurePagerCss();
   container?.querySelectorAll(".pager button[data-page]").forEach((b) =>
     b.addEventListener("click", () => {
       const p = Number(b.dataset.page);

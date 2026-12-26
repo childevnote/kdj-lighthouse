@@ -7,6 +7,7 @@ import { sessionPayload } from "./auth.js";
 // API 실패 원인 기록 (D1 api_errors, 30일 보관). Pages 로그를 API로 볼 수 없어
 // 500뿐 아니라 뉴스처럼 내부에서 잡아 502로 반환하는 실패도 여기에 남긴다.
 const apiErrorsReadyByDb = new WeakSet();
+let lastApiErrorPruneAt = 0;
 export async function recordApiError(db, { root, method = "GET", actor = "사용자", status = null, message, stack = "" }) {
   if (!db) return;
   try {
@@ -24,18 +25,26 @@ export async function recordApiError(db, { root, method = "GET", actor = "사용
     ).bind(root, method, actor, status,
       String(message).slice(0, 1000),
       String(stack || "").slice(0, 4000)).run();
-    await db.prepare(
-      "DELETE FROM api_errors WHERE created_at < datetime('now', '-30 days')").run();
+    const now = Date.now();
+    if (now - lastApiErrorPruneAt >= 3600_000) {
+      lastApiErrorPruneAt = now;
+      await db.prepare(
+        "DELETE FROM api_errors WHERE created_at < datetime('now', '-30 days')").run();
+    }
   } catch { /* 기록 실패가 응답을 막지 않음 */ }
 }
 
 // 같은 에러가 반복될 때 기록이 폭증하지 않게 isolate당 키별 10분에 1번만 남긴다.
 // (건수 자체는 req_stats 상태코드 집계가 따로 세므로, 여기서는 원인 종류를 남기는 게 목적)
+const API_ERROR_LOG_MAX = 500;
 const apiErrorLoggedAt = new Map();
 export async function recordApiErrorThrottled(db, entry) {
   const key = `${entry.root}|${entry.status}|${String(entry.message).slice(0, 120)}`;
   const now = Date.now();
   if (now - (apiErrorLoggedAt.get(key) || 0) < 10 * 60 * 1000) return;
+  if (apiErrorLoggedAt.size >= API_ERROR_LOG_MAX && !apiErrorLoggedAt.has(key)) {
+    apiErrorLoggedAt.delete(apiErrorLoggedAt.keys().next().value);
+  }
   apiErrorLoggedAt.set(key, now);
   await recordApiError(db, entry);
 }
@@ -105,12 +114,11 @@ const REQ_STATS_DDL = `CREATE TABLE IF NOT EXISTS req_stats (
   method TEXT NOT NULL, status_class TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, hour, path_group, method, status_class))`;
 
-let reqStatsReady = false;
+const reqStatsReadyByDb = new WeakSet();
 export async function ensureReqStats(env) {
-  if (reqStatsReady) return;
+  if (!env?.DB) return;
   try {
-    await env.DB.prepare(REQ_STATS_DDL).run();
-    reqStatsReady = true;
+    await ensureOnce(reqStatsReadyByDb, env.DB, () => env.DB.prepare(REQ_STATS_DDL).run());
   } catch { /* 다음 요청에서 재시도 */ }
 }
 
@@ -120,12 +128,11 @@ const D1_USAGE_DDL = `CREATE TABLE IF NOT EXISTS d1_usage (
   rows_written INTEGER NOT NULL DEFAULT 0,
   queries INTEGER NOT NULL DEFAULT 0)`;
 
-let d1UsageReady = false;
+const d1UsageReadyByDb = new WeakSet();
 export async function ensureD1Usage(env) {
-  if (d1UsageReady) return;
+  if (!env?.DB) return;
   try {
-    await env.DB.prepare(D1_USAGE_DDL).run();
-    d1UsageReady = true;
+    await ensureOnce(d1UsageReadyByDb, env.DB, () => env.DB.prepare(D1_USAGE_DDL).run());
   } catch { /* 다음 요청에서 재시도 */ }
 }
 
@@ -260,14 +267,15 @@ export function pathGroup(pathname) {
   return "other";
 }
 
-// 정적 자산·파비콘은 통계 대상에서 제외한다 (요청당 D1 쓰기 절감).
+// 정적 자산·파비콘·카탈로그 JSON은 통계 대상에서 제외한다 (요청당 D1 쓰기 절감).
 // 봇성 404(알 수 없는 경로)도 제외하되, 알려진 경로의 404는 남긴다.
-const STATIC_ASSET_RE = /\.(?:js|css|png|ico|svg|jpe?g|webp|gif|woff2?|webmanifest|map)$/i;
+const STATIC_ASSET_RE = /\.(?:js|css|png|ico|svg|jpe?g|webp|gif|woff2?|webmanifest|map|json)$/i;
 const TELEMETRY_NOISE_PATHS = new Set(["/api/ping", "/api/client-error", "/api/admin/perf-samples"]);
 export function skipTelemetry(pathname, status) {
   if (STATIC_ASSET_RE.test(pathname)) return true;
   if (pathname.startsWith("/fonts/") || pathname.startsWith("/vendor/") ||
-      pathname.startsWith("/js/")) return true;
+      pathname.startsWith("/js/") || pathname.startsWith("/assets/") ||
+      pathname.startsWith("/data/")) return true;
   // 정상 응답(2xx/3xx)의 핑·클라이언트 오류 수집·성능 샘플 적재는 D1 쓰기 절감을 위해 제외
   if (status < 400 && TELEMETRY_NOISE_PATHS.has(pathname)) return true;
   if (status === 404) {
@@ -277,12 +285,73 @@ export function skipTelemetry(pathname, status) {
   return false;
 }
 
-// 요청 통계 + D1 사용량을 batch 한 번으로 기록한다.
-// 호출자는 ctx.waitUntil로 응답 경로에서 분리하고, 실패는 여기서 격리한다.
+// 요청 통계 + D1 사용량을 isolate 메모리에 버퍼링한 뒤 일정 건수/시간마다 batch로 플러시한다.
 // env.ANALYTICS(Workers Analytics Engine)가 바인딩되면 D1 쓰기 없이 엣지로 전송한다.
 const REQ_STATS_RETENTION_DAYS = 365;
+const TELEMETRY_FLUSH_COUNT = 10;
+const TELEMETRY_FLUSH_MS = 30 * 1000;
 let lastReqStatsPruneAt = 0;
-export async function recordTelemetry(env, request, status, usage) {
+const telemetryBuf = {
+  reqs: new Map(),   // `${day}|${hour}|${group}|${method}|${statusClass}` -> { day, hour, group, method, statusClass, count }
+  d1: new Map(),     // utcDay -> { rows_read, rows_written, queries }
+  events: 0,
+  lastFlushAt: Date.now(),
+};
+
+export async function flushTelemetry(env) {
+  const rawDb = env?.DB?.__historyKey || env?.DB;
+  if (!rawDb || (!telemetryBuf.reqs.size && !telemetryBuf.d1.size)) return;
+  const reqEntries = [...telemetryBuf.reqs.values()];
+  const d1Entries = [...telemetryBuf.d1.entries()];
+  telemetryBuf.reqs.clear();
+  telemetryBuf.d1.clear();
+  telemetryBuf.events = 0;
+  telemetryBuf.lastFlushAt = Date.now();
+  const k = kstNow();
+  const writeBatch = async () => {
+    const stmts = [];
+    for (const r of reqEntries) {
+      stmts.push(rawDb.prepare(
+        `INSERT INTO req_stats (day, hour, path_group, method, status_class, count)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(day, hour, path_group, method, status_class)
+         DO UPDATE SET count = count + excluded.count`
+      ).bind(r.day, r.hour, r.group, r.method, r.statusClass, r.count));
+    }
+    const selfWrites = reqEntries.length + d1Entries.length;
+    for (let i = 0; i < d1Entries.length; i++) {
+      const [utcDay, u] = d1Entries[i];
+      const extra = i === d1Entries.length - 1 ? selfWrites : 0;
+      stmts.push(rawDb.prepare(
+        `INSERT INTO d1_usage (day, rows_read, rows_written, queries)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(day) DO UPDATE SET
+           rows_read = rows_read + excluded.rows_read,
+           rows_written = rows_written + excluded.rows_written,
+           queries = queries + excluded.queries`
+      ).bind(utcDay, u.rows_read + extra, u.rows_written + extra, u.queries + extra));
+    }
+    const nowMs = Date.now();
+    if (nowMs - lastReqStatsPruneAt >= 6 * 3600000) {
+      lastReqStatsPruneAt = nowMs;
+      const cutoffDay = new Date(k.getTime() - REQ_STATS_RETENTION_DAYS * 86400000).toISOString().slice(0, 10);
+      stmts.push(rawDb.prepare("DELETE FROM req_stats WHERE day < ?").bind(cutoffDay));
+    }
+    if (!stmts.length) return;
+    if (typeof rawDb.batch === "function") await rawDb.batch(stmts);
+    else for (const st of stmts) await st.run();
+  };
+  try {
+    await writeBatch();
+  } catch (e) {
+    if (!/no such table/i.test(String(e?.message || e))) throw e;
+    const rawEnv = { ...env, DB: rawDb };
+    await Promise.all([ensureReqStats(rawEnv), ensureD1Usage(rawEnv)]);
+    await writeBatch();
+  }
+}
+
+export async function recordTelemetry(env, request, status, usage, { buffer = false } = {}) {
   try {
     const pathname = new URL(request.url).pathname;
     if (skipTelemetry(pathname, status)) return;
@@ -300,47 +369,30 @@ export async function recordTelemetry(env, request, status, usage) {
       });
       return;
     }
-    const writeBatch = async () => {
-      const stmts = [
-        env.DB.prepare(
-          `INSERT INTO req_stats (day, hour, path_group, method, status_class, count)
-           VALUES (?, ?, ?, ?, ?, 1)
-           ON CONFLICT(day, hour, path_group, method, status_class)
-           DO UPDATE SET count = count + 1`
-        ).bind(day, hour, group, method, statusClass),
-      ];
-      if (usage?.queries) {
-        // 이 batch 자체의 쓰기 2건(req_stats·d1_usage)을 사용량에 포함
-        stmts.push(env.DB.prepare(
-          `INSERT INTO d1_usage (day, rows_read, rows_written, queries)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(day) DO UPDATE SET
-             rows_read = rows_read + excluded.rows_read,
-             rows_written = rows_written + excluded.rows_written,
-             queries = queries + excluded.queries`
-        ).bind(new Date().toISOString().slice(0, 10),
-          usage.rows_read + 2, usage.rows_written + 2, usage.queries + 2));
-      }
-      const nowMs = Date.now();
-      if (nowMs - lastReqStatsPruneAt >= 6 * 3600000) {
-        lastReqStatsPruneAt = nowMs;
-        const cutoffDay = new Date(k.getTime() - REQ_STATS_RETENTION_DAYS * 86400000).toISOString().slice(0, 10);
-        stmts.push(env.DB.prepare("DELETE FROM req_stats WHERE day < ?").bind(cutoffDay));
-      }
-      if (typeof env.DB.batch === "function") await env.DB.batch(stmts);
-      else for (const st of stmts) await st.run();
-    };
-    try {
-      await writeBatch();
-    } catch (e) {
-      if (!/no such table/i.test(String(e?.message || e))) throw e;
-      await Promise.all([ensureReqStats(env), ensureD1Usage(env)]);
-      await writeBatch();
+    const rKey = `${day}|${hour}|${group}|${method}|${statusClass}`;
+    const cur = telemetryBuf.reqs.get(rKey);
+    if (cur) cur.count += 1;
+    else telemetryBuf.reqs.set(rKey, { day, hour, group, method, statusClass, count: 1 });
+    if (usage?.queries) {
+      const utcDay = new Date().toISOString().slice(0, 10);
+      const u = telemetryBuf.d1.get(utcDay) || { rows_read: 0, rows_written: 0, queries: 0 };
+      u.rows_read += usage.rows_read || 0;
+      u.rows_written += usage.rows_written || 0;
+      u.queries += usage.queries || 0;
+      telemetryBuf.d1.set(utcDay, u);
+    }
+    telemetryBuf.events += 1;
+    const shouldFlush = !buffer
+      || status >= 500
+      || telemetryBuf.events >= TELEMETRY_FLUSH_COUNT
+      || Date.now() - telemetryBuf.lastFlushAt >= TELEMETRY_FLUSH_MS;
+    if (shouldFlush) {
+      await flushTelemetry(env);
     }
   } catch { /* 카운팅 실패는 응답에 영향 주지 않음 */ }
 }
 
-const ADMIN_TABLES = [
+export const ADMIN_TABLES = [
   "users", "settings", "holdings", "transactions", "reports",
   "events", "expenses", "notes", "files", "file_refs", "passkeys", "auth_attempts", "req_stats", "d1_usage", "history", "registry",
   "assets", "asset_snapshots",
@@ -611,6 +663,7 @@ export function evaluateAdminCondition(stats, { dbMedian7d = null, statsMedian7d
 
 
 export async function adminStats(env, request, userDb = null) {
+  await flushTelemetry(env).catch(() => {});
   const db = userDb || env.DB;
   const t0 = Date.now();
   let dbOk = true;

@@ -87,7 +87,8 @@ check("이미지 상한 초과 413", r.status === 413, String(r.status));
 
 // 클라이언트 정적 검증: 변환 라이브러리 지연 로딩, 원본 유지, 붙여넣기/드롭
 const media = readFileSync(new URL("../public/js/media-upload.js", import.meta.url), "utf8");
-const editor = readFileSync(new URL("../public/js/editor.js", import.meta.url), "utf8");
+const editor = readFileSync(new URL("../public/js/editor.js", import.meta.url), "utf8")
+  + "\n" + readFileSync(new URL("../public/js/editor/parse.js", import.meta.url), "utf8");
 const md = readFileSync(new URL("../public/js/markdown.js", import.meta.url), "utf8");
 check("heic2any 지연 로딩(자체 호스팅)", media.includes("/vendor/heic2any.min.js"));
 check("UTIF 지연 로딩(자체 호스팅)", media.includes("/vendor/UTIF.js"));

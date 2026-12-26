@@ -77,9 +77,10 @@ const readText = (relPath) => {
   const home = read("public/js/views/home.js");
   ok(home.includes("safeNewsLink"), "뉴스 링크 스킴 검증");
 
-  const worker = read("public/_worker.js");
-  ok(worker.includes("PROTECTED_SETTING_KEYS"), "settings 내부 키 차단");
-  ok(worker.includes("failed_tables"), "백업 실패 명시");
+  const settingsWorker = read("src/worker/domains/settings.js");
+  const adminWorker = read("src/worker/domains/admin.js");
+  ok(settingsWorker.includes("PROTECTED_SETTING_KEYS"), "settings 내부 키 차단");
+  ok(adminWorker.includes("failed_tables"), "백업 실패 명시");
 
   const cron = read("scripts/news-cron/worker.js");
   ok(cron.includes("keyOk") && !cron.includes('headers.get("x-cron-key") === env.CRON_KEY'),
@@ -134,7 +135,9 @@ const readText = (relPath) => {
     exp.includes("readonly disabled"));
   check("메모 입력칸 최대 100자",
     exp.includes('<span>메모 (최대 100자)</span><input id="ex-memo" type="text" maxlength="100"'));
-  check("홈 총실지출도 같은 expenseNet 사용", home.includes("totalNet += expenseNet(e)"));
+  const financeMath = readText("../public/js/domain/finance-math.js");
+  check("홈 총실지출도 같은 expenseNet 사용",
+    financeMath.includes("totalNet += expenseNet(e)") && home.includes("computeMonthBudgetStats("));
 }
 
 // ---------- scroll_lock ----------
@@ -267,9 +270,9 @@ const readText = (relPath) => {
   check("페이저 총 건수 중복 없음", !pager.includes("총 628건"));
   check("페이저 이전/다음", pager.includes("이전") && pager.includes("다음"));
 
-  // 페이저 중앙 정렬 CSS
-  const core = readText("../public/js/core.js");
-  check("페이저 중앙 정렬", /\.pager\{[^}]*justify-content:center/.test(core));
+  // 페이저 중앙 정렬 CSS (core.js에서 public/styles/components.css → public/style.css로 이관)
+  const css = readText("../public/style.css");
+  check("페이저 중앙 정렬", /\.pager\s*\{[^}]*justify-content:\s*center/.test(css));
 
   // 각 화면 표 좌상단 개수 적용
   for (const [file, min] of [
@@ -281,7 +284,8 @@ const readText = (relPath) => {
     check(`${file} 총 개수 ${min}곳 이상`, uses >= min, `${uses}곳`);
   }
   const notes = readText("../public/js/views/notes.js");
-  check("전역 검색 총 개수", notes.includes("검색 결과 총"));
+  const routeState = readText("../public/js/route-state.js");
+  check("전역 검색 총 개수", routeState.includes("검색 결과 총"));
 }
 
 // ---------- project_badge_filter_chips ----------
@@ -505,7 +509,7 @@ const readText = (relPath) => {
   const index = read("public/index.html");
   const admin = read("public/js/views/admin.js");
   const home = read("public/js/views/home.js");
-  const worker = read("public/_worker.js");
+  const worker = read("src/worker/domains/weather.js");
   const ui = read("public/js/ui.js");
 
   check("테마 기본 system + OS 변경 실시간 반영",
@@ -562,7 +566,7 @@ const readText = (relPath) => {
     !(routes.exclude || []).some((p) => /favicon|apple-touch|icon-|logo/.test(p)));
   check("최적화 보고서 아이콘 정적 서빙 폐기 표시", audit.includes("폐기됨 (2026-12-22 현행화)"));
   check("최적화 보고서 P7 해결 표시", audit.includes("해결됨 (2026-12-22)"));
-  const workoutSrc = read("public/js/views/workout.js");
+  const workoutSrc = read("public/js/views/workout.js") + "\n" + read("public/js/workout/analytics.js");
   const assetsSrc = read("public/js/views/assets.js");
   const adminSrc = read("public/js/views/admin.js");
   check("기간 표기 하루·한달·6개월·1년 통일",
@@ -762,7 +766,7 @@ const readText = (relPath) => {
   const read = (p) => readText(p);
   const notes = read("../public/js/views/notes.js");
   const css = read("../public/style.css");
-  const worker = read("../public/_worker.js");
+  const worker = read("../src/worker/domains/notes.js");
   const ui = read("../public/js/ui.js");
 
   // 컬럼 헤더 + 정렬
@@ -971,7 +975,7 @@ const readText = (relPath) => {
   // 배포 후 옛 JS 잔류 방지: SW 교체 시 새로고침
   check('SW 업데이트 시 새로고침',
     app.includes('navigator.serviceWorker.addEventListener("controllerchange"') &&
-    sw.includes('kdj-static-v4'));
+    /kdj-static-v\d+/.test(sw));
 
   check("표 툴바는 편집 중인 표에서만 (coarse CSS)",
     css.includes('.block-editor.blk-touch .blk.blk-active:has(.blk-editing) .blk-table-tools'));

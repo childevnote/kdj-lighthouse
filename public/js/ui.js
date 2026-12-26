@@ -46,6 +46,8 @@ export function hideTip() {
 export function bindTips(root) {
   mountBarCharts(root);
   $$("[data-tip]", root).forEach((el) => {
+    if (el.dataset.tipBound) return;
+    el.dataset.tipBound = "1";
     el.addEventListener("mousemove", (e) => showTip(el.dataset.tip, e.clientX, e.clientY));
     el.addEventListener("mouseleave", hideTip);
   });
@@ -57,6 +59,15 @@ export function bindTips(root) {
 // ResizeObserver로 너비가 바뀔 때(카드 리사이즈·창 크기 변경) 다시 그린다.
 let chartSeq = 0;
 const pendingCharts = new Map(); // id -> { render(wrap, w) }
+const MAX_PENDING_CHARTS = 64;
+
+function queueChart(id, render) {
+  if (pendingCharts.size >= MAX_PENDING_CHARTS) {
+    const oldest = pendingCharts.keys().next().value;
+    if (oldest !== undefined) pendingCharts.delete(oldest);
+  }
+  pendingCharts.set(id, { render });
+}
 
 function observeChart(wrap, render) {
   let lastW = 0;
@@ -132,9 +143,8 @@ export function lineChart(points, { fmt = (v) => num(v), color = "var(--primary)
     const hl = $(".hover-line", wrap);
     const hd = $(".hover-dot", wrap);
     // 호버로 표시되는 지점과 클릭으로 선택되는 지점이 어긋나지 않게 같은 계산을 쓴다.
-    const indexAt = (e) => {
-      const rect = svg.getBoundingClientRect();
-      const ratio = (e.clientX - rect.left) / rect.width;
+    const indexAt = (e, rect = svg.getBoundingClientRect()) => {
+      const ratio = (e.clientX - rect.left) / (rect.width || 1);
       return Math.max(0, Math.min(pts.length - 1, Math.round(ratio * (pts.length - 1))));
     };
     if (onPointClick) {
@@ -147,7 +157,7 @@ export function lineChart(points, { fmt = (v) => num(v), color = "var(--primary)
     }
     svg.addEventListener("mousemove", (e) => {
       const rect = svg.getBoundingClientRect();
-      const i = indexAt(e);
+      const i = indexAt(e, rect);
       const p = pts[i];
       hl.setAttribute("x1", X(i));
       hl.setAttribute("x2", X(i));
@@ -163,7 +173,7 @@ export function lineChart(points, { fmt = (v) => num(v), color = "var(--primary)
       hideTip();
     });
   };
-  pendingCharts.set(id, { render });
+  queueChart(id, render);
   return `<div class="chart-wrap" data-chart="${id}" style="height:${h}px"></div>`;
 }
 
@@ -172,7 +182,13 @@ export function mountLineCharts(root) {
 }
 
 // ---------- 도넛 차트 ----------
-export function donutChart(items, { centerLabel = "", centerValue = "", clickKey = "" } = {}) {
+export function donutChart(items, {
+  centerLabel = "",
+  centerValue = "",
+  clickKey = "",
+  fmt = won,
+  shortFmt = (v) => wonShort(v) + "원",
+} = {}) {
   const data = items.filter((d) => d.value > 0).sort((a, b) => b.value - a.value);
   const total = data.reduce((s, d) => s + d.value, 0);
   if (!total) return '<p class="empty">데이터가 없습니다</p>';
@@ -183,7 +199,7 @@ export function donutChart(items, { centerLabel = "", centerValue = "", clickKey
   let acc = 0;
   const segs = data.map((d, i) => {
     const frac = d.value / total;
-    const tip = tipAttr([d.label, `${(frac * 100).toFixed(1)}% · ${won(d.value)}`]);
+    const tip = tipAttr([d.label, `${(frac * 100).toFixed(1)}% · ${fmt(d.value)}`]);
     const seg = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none"
       stroke="${d.color || colorOf(i)}" stroke-width="${sw}"
       stroke-dasharray="${Math.max(frac * C - 2, 0).toFixed(1)} ${C.toFixed(1)}"
@@ -194,11 +210,11 @@ export function donutChart(items, { centerLabel = "", centerValue = "", clickKey
     return seg;
   }).join("");
   const legend = data.map((d, i) => {
-    const tip = tipAttr([d.label, `${((d.value / total) * 100).toFixed(1)}% · ${won(d.value)}`]);
+    const tip = tipAttr([d.label, `${((d.value / total) * 100).toFixed(1)}% · ${fmt(d.value)}`]);
     return `<div class="legend-row" data-tip="${tip}"${clickAttr(d)}${clickKey ? ' role="button" tabindex="0"' : ""}>
       <span class="dot" style="background:${d.color || colorOf(i)}"></span>
       <span class="name">${esc(d.label)}</span>
-      <span class="amt">${wonShort(d.value)}원</span>
+      <span class="amt">${esc(shortFmt(d.value))}</span>
       <span class="pct">${((d.value / total) * 100).toFixed(1)}%</span>
     </div>`;
   }).join("");
@@ -283,7 +299,7 @@ export function barChart(items, {
       });
     });
   };
-  pendingCharts.set(id, { render });
+  queueChart(id, render);
   return `<div class="chart-wrap" data-chart="${id}" style="height:${h}px"></div>`;
 }
 
@@ -340,7 +356,7 @@ export function stackedBarChart(periods, series, { height = 240, fmt = (v) => nu
       el.addEventListener("click", (e) => showTip(el.dataset.tip, e.clientX, e.clientY));
     });
   };
-  pendingCharts.set(id, { render });
+  queueChart(id, render);
   return `<div class="chart-wrap" data-chart="${id}" style="height:${h}px"></div>`;
 }
 
@@ -770,7 +786,12 @@ export function skeletonHtml(view, opts = {}) {
         return `${adminHead}${skeletonCard(`${skelHead("160px")}${skelFilters(skelSearch())}${skelRowsCardInner(8)}`)}`;
       }
       if (adminTab === "docs") {
-        return `${adminHead}${skeletonCard(`${skelHead("160px")}${skelFilters(skelSearch())}${skelRowsCardInner(8)}`)}`;
+        return `${adminHead}
+          <div class="admin-docs-head" aria-hidden="true">
+            <div style="flex:1;min-width:0">${skelLine("180px", 18)}${skelLine("92%", 13, "margin-top:8px")}</div>
+            <div class="admin-docs-actions">${skelBtn(116)}${skelBtn(92)}</div>
+          </div>
+          ${skeletonCard(`${skelFilters(skelSearch())}${skelRowsCardInner(8)}`)}`;
       }
       if (adminTab === "skill") {
         return `${adminHead}${skelRowsCard(6)}
@@ -1002,11 +1023,44 @@ export function initScrollLock() {
 const modalHeadHtml = (inner) =>
   `<div class="modal-head"><div class="modal-grab"></div><div class="modal-head-row">${inner}</div></div>`;
 
+const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const modalPrevFocus = new Map();
+function saveModalFocus(id) {
+  const active = document.activeElement;
+  if (active && active !== document.body && typeof active.focus === "function") {
+    modalPrevFocus.set(id, active);
+  }
+}
+function restoreModalFocus(id) {
+  const prev = modalPrevFocus.get(id);
+  modalPrevFocus.delete(id);
+  if (prev?.isConnected && typeof prev.focus === "function") {
+    try { prev.focus(); } catch {}
+  }
+}
+
 let modalKeydownBound = false;
 function bindModalKeydown() {
   if (modalKeydownBound) return;
   modalKeydownBound = true;
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      const dlg = $("#app-dialog");
+      const activeBackdrop = (dlg && !dlg.classList.contains("hidden"))
+        ? dlg
+        : [...document.querySelectorAll(".modal-backdrop:not(.hidden)")].pop();
+      if (!activeBackdrop) return;
+      const focusables = [...activeBackdrop.querySelectorAll(FOCUSABLE_SEL)]
+        .filter((el) => !el.closest(".hidden") && el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0], last = focusables[focusables.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !activeBackdrop.contains(document.activeElement))) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !activeBackdrop.contains(document.activeElement))) {
+        e.preventDefault(); first.focus();
+      }
+      return;
+    }
     if (e.key === "Escape") {
       const dlg = $("#app-dialog");
       if (dlg && !dlg.classList.contains("hidden")) { $("#dlg-cancel")?.click(); return; }
@@ -1035,16 +1089,16 @@ function ensureGenericModal() {
   wrap.id = "generic-modal";
   wrap.className = "modal-backdrop hidden";
   wrap.innerHTML = `
-    <div class="modal modal-wide" role="dialog" aria-modal="true">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="gm-title">
       ${modalHeadHtml(`<h3 class="modal-title" id="gm-title"></h3>
-        <button class="btn info-modal-x" id="gm-x" aria-label="닫기">✕</button>`)}
+        <button type="button" class="btn info-modal-x" id="gm-x" aria-label="닫기">✕</button>`)}
       <div id="gm-body"></div>
       <p class="modal-msg" id="gm-msg"></p>
       <div class="modal-actions">
-        <button class="btn btn-danger" id="gm-delete">삭제</button>
+        <button type="button" class="btn btn-danger" id="gm-delete">삭제</button>
         <span style="flex:1"></span>
-        <button class="btn" id="gm-cancel">취소</button>
-        <button class="btn btn-primary" id="gm-save">저장</button>
+        <button type="button" class="btn" id="gm-cancel">취소</button>
+        <button type="button" class="btn btn-primary" id="gm-save">저장</button>
       </div>
     </div>`;
   document.body.appendChild(wrap);
@@ -1056,10 +1110,12 @@ function ensureGenericModal() {
 
 export function closeGenericModal() {
   $("#generic-modal")?.classList.add("hidden");
+  restoreModalFocus("generic-modal");
 }
 
 export function openGenericModal({ title, bodyHtml, onSave, onDelete, deleteLabel, saveLabel, onOpen }) {
   ensureGenericModal();
+  saveModalFocus("generic-modal");
   $("#gm-title").textContent = title;
   $("#gm-body").innerHTML = bodyHtml;
   $("#gm-msg").textContent = "";
@@ -1076,7 +1132,7 @@ export function openGenericModal({ title, bodyHtml, onSave, onDelete, deleteLabe
   };
   $("#generic-modal").classList.remove("hidden");
   onOpen?.();
-  $("#gm-body input, #gm-body textarea")?.focus();
+  ($("#gm-body input, #gm-body textarea") || $("#gm-x"))?.focus();
 }
 
 // ---------- 정보 팝업 (읽기 전용 목록 등) ----------
@@ -1087,12 +1143,12 @@ function ensureInfoModal() {
   wrap.id = "info-modal";
   wrap.className = "modal-backdrop hidden";
   wrap.innerHTML = `
-    <div class="modal modal-wide" role="dialog" aria-modal="true">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="im-title">
       ${modalHeadHtml(`<div>
           <h3 class="modal-title" id="im-title"></h3>
           <p class="info-modal-sub" id="im-sub"></p>
         </div>
-        <button class="btn info-modal-x" id="im-x" aria-label="닫기">✕</button>`)}
+        <button type="button" class="btn info-modal-x" id="im-x" aria-label="닫기">✕</button>`)}
       <div id="im-body"></div>
     </div>`;
   document.body.appendChild(wrap);
@@ -1113,16 +1169,32 @@ export function closeTopModal() {
   return true;
 }
 
+let infoModalOnClose = null;
 export function closeInfoModal() {
-  $("#info-modal")?.classList.add("hidden");
+  const modal = $("#info-modal");
+  if (modal && !modal.classList.contains("hidden")) {
+    modal.classList.add("hidden");
+  }
+  const cb = infoModalOnClose;
+  infoModalOnClose = null;
+  if (typeof cb === "function") cb();
+  restoreModalFocus("info-modal");
 }
 
-export function openInfoModal({ title, sub = "", bodyHtml }) {
+export function openInfoModal({ title, sub = "", bodyHtml, onClose = null }) {
   ensureInfoModal();
+  saveModalFocus("info-modal");
+  if (infoModalOnClose) {
+    const prev = infoModalOnClose;
+    infoModalOnClose = null;
+    prev();
+  }
+  infoModalOnClose = typeof onClose === "function" ? onClose : null;
   $("#im-title").textContent = title;
   $("#im-sub").textContent = sub;
   $("#im-body").innerHTML = bodyHtml;
   $("#info-modal").classList.remove("hidden");
+  $("#im-x")?.focus();
 }
 
 // ---------- 공통 다이얼로그 (브라우저 alert/confirm/prompt 대체) ----------
@@ -1136,18 +1208,23 @@ function ensureDialog() {
   wrap.innerHTML = `
     <div class="modal dialog-modal" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title">
       ${modalHeadHtml(`<h3 class="modal-title" id="dlg-title"></h3>
-        <button class="btn info-modal-x" id="dlg-x" aria-label="닫기">✕</button>`)}
+        <button type="button" class="btn info-modal-x" id="dlg-x" aria-label="닫기">✕</button>`)}
       <p class="dialog-msg" id="dlg-msg"></p>
       <label class="field hidden" id="dlg-field"><span id="dlg-label"></span>
         <input id="dlg-input" type="text"></label>
       <div class="modal-actions">
         <span style="flex:1"></span>
-        <button class="btn" id="dlg-cancel">취소</button>
-        <button class="btn btn-primary" id="dlg-ok">확인</button>
+        <button type="button" class="btn" id="dlg-cancel">취소</button>
+        <button type="button" class="btn btn-primary" id="dlg-ok">확인</button>
       </div>
     </div>`;
   document.body.appendChild(wrap);
-  const done = (v) => { wrap.classList.add("hidden"); dialogResolve?.(v); dialogResolve = null; };
+  const done = (v) => {
+    wrap.classList.add("hidden");
+    dialogResolve?.(v);
+    dialogResolve = null;
+    restoreModalFocus("app-dialog");
+  };
   $("#dlg-x").addEventListener("click", () => done(null));
   $("#dlg-cancel").addEventListener("click", () => done(null));
   wrap.addEventListener("click", (e) => { if (e.target === wrap) done(null); });
@@ -1159,6 +1236,7 @@ function ensureDialog() {
 }
 function openDialog({ title, msg = "", input = null, okLabel = "확인", danger = false, cancel = true }) {
   ensureDialog();
+  saveModalFocus("app-dialog");
   if (dialogResolve) { const prev = dialogResolve; dialogResolve = null; prev(null); }
   $("#dlg-title").textContent = title;
   const msgEl = $("#dlg-msg");
@@ -1250,7 +1328,7 @@ function closeCsel() {
 // 팝오버 배치 + 공간 일관성: 패널이 트리거 버튼 위치에서 자라나도록
 // transform-origin을 트리거 중심에 맞춘다 (위에 뜨면 아래쪽에서)
 function placePanel(panel, btn, minWidth) {
-  document.body.appendChild(panel);
+  if (panel.parentNode !== document.body) document.body.appendChild(panel);
   const r = btn.getBoundingClientRect();
   panel.style.minWidth = minWidth + "px";
   const left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8));
@@ -1599,8 +1677,8 @@ export function initCustomSelects() {
     for (const m of muts) {
       for (const node of m.addedNodes) {
         if (node.nodeType !== 1) continue;
-        if (node.classList?.contains("csel-wrap") || node.classList?.contains("cpick-wrap")
-            || node.classList?.contains("slide-ind")) continue;
+        if (node.classList?.contains("csel") || node.classList?.contains("cpick")
+            || node.classList?.contains("csel-panel") || node.classList?.contains("slide-ind")) continue;
         pending.add(node);
       }
     }
@@ -1615,8 +1693,14 @@ export function initCustomSelects() {
   addEventListener("resize", closeCsel);
   // 스크롤로 닫으면 포커스·프로그램 스크롤(막대 클릭 이동 등)이 겹칠 때
   // 패널이 열리자마자 사라져 클릭해도 아무것도 안 나오는 것처럼 보인다.
-  // 닫는 대신 트리거 버튼 위치로 패널을 따라 붙인다.
+  // 닫는 대신 트리거 버튼 위치로 패널을 따라 붙인다 (rAF로 프레임당 1회 제한).
+  let scrollPlaceRaf = 0;
   addEventListener("scroll", (e) => {
-    if (cselOpen && !cselOpen.panel.contains(e.target)) cselOpen.place?.();
+    if (!cselOpen || cselOpen.panel.contains(e.target) || scrollPlaceRaf) return;
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    scrollPlaceRaf = raf(() => {
+      scrollPlaceRaf = 0;
+      cselOpen?.place?.();
+    });
   }, true);
 }

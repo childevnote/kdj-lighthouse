@@ -5,6 +5,7 @@ import { kstToday } from "./validate.js";
 import {
   uidOf,
   ensureOnce,
+  ensureOnceForUser,
   isDuplicateColErr,
   execBatch,
   fetchRowById,
@@ -43,27 +44,28 @@ const EXERCISE_ALIASES_DDL = `CREATE TABLE IF NOT EXISTS exercise_target_aliases
   exercise TEXT NOT NULL
 )`;
 const workoutReadyByDb = new WeakSet();
-export function ensureWorkouts(db) {
-  return ensureOnce(workoutReadyByDb, db, async () => {
-      const baseDdls = [
-        { sql: WORKOUT_DDL, binds: [] },
-        { sql: EXERCISE_TARGETS_DDL, binds: [] },
-        { sql: EXERCISE_ALIASES_DDL, binds: [] },
-        { sql: "CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date)", binds: [] },
-      ];
-      const exIdIdxSql = `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
-         ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`;
-      // 최신 DB는 DDL·인덱스 5개를 1회 batch 왕복으로 끝내고, exercise_id 열이 없는 구 DB만 ALTER 후 인덱스를 만든다.
+const workoutMigratedByDbUser = new WeakMap();
+export async function ensureWorkouts(db) {
+  await ensureOnce(workoutReadyByDb, db, async () => {
+    const baseDdls = [
+      { sql: WORKOUT_DDL, binds: [] },
+      { sql: EXERCISE_TARGETS_DDL, binds: [] },
+      { sql: EXERCISE_ALIASES_DDL, binds: [] },
+    ];
+    const exIdIdxSql = `CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
+       ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL`;
+    // 최신 DB는 DDL·인덱스를 1회 batch 왕복으로 끝내고, exercise_id 열이 없는 구 DB만 ALTER 후 인덱스를 만든다.
+    try {
+      await execBatch(db, [...baseDdls, { sql: exIdIdxSql, binds: [] }]);
+    } catch {
+      await execBatch(db, baseDdls);
       try {
-        await execBatch(db, [...baseDdls, { sql: exIdIdxSql, binds: [] }]);
-      } catch {
-        await execBatch(db, baseDdls);
-        try {
-          await db.prepare("ALTER TABLE workout_logs ADD COLUMN exercise_id TEXT").run();
-        } catch { /* 이미 있음 */ }
-        await db.prepare(exIdIdxSql).run();
-      }
-      const uid = uidOf(db);
+        await db.prepare("ALTER TABLE workout_logs ADD COLUMN exercise_id TEXT").run();
+      } catch { /* 이미 있음 */ }
+      await db.prepare(exIdIdxSql).run();
+    }
+  });
+  await ensureOnceForUser(workoutMigratedByDbUser, db, async (uid) => {
       const migrated = await db.prepare(
         "SELECT value FROM settings WHERE user_id = ? AND key = 'workout_logs_migrated'"
       ).bind(uid).first().catch(() => null);
@@ -72,9 +74,13 @@ export function ensureWorkouts(db) {
         await db.prepare(
           "DELETE FROM workout_logs WHERE user_id = ? AND (reps IS NULL OR reps <= 0)"
         ).bind(uid).run();
-        const targetCount = (await db.prepare(
-          "SELECT COUNT(*) AS c FROM exercise_muscle_targets").first())?.c || 0;
-        if (targetCount > 0) {
+        const [targetCountRow, unmappedRow] = await Promise.all([
+          db.prepare("SELECT COUNT(*) AS c FROM exercise_muscle_targets").first(),
+          db.prepare("SELECT COUNT(*) AS c FROM workout_logs WHERE user_id = ? AND exercise_id IS NULL").bind(uid).first(),
+        ]);
+        const targetCount = targetCountRow?.c || 0;
+        const unmappedCount = unmappedRow?.c || 0;
+        if (targetCount > 0 && unmappedCount > 0) {
           await execBatch(db, [
             {
               sql: `UPDATE workout_logs SET exercise_id = 'db:' || (
@@ -102,10 +108,13 @@ export function ensureWorkouts(db) {
             },
           ]);
         }
-        await db.prepare(
-          `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_logs_migrated', '1')
-           ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`
-        ).bind(uid).run().catch(() => {});
+        // 타깃 DB가 비어 있고 미매핑 행이 남아 있으면 플래그를 영구 잠그지 않는다.
+        if (targetCount > 0 || unmappedCount === 0) {
+          await db.prepare(
+            `INSERT INTO settings (user_id, key, value) VALUES (?, 'workout_logs_migrated', '1')
+             ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`
+          ).bind(uid).run().catch(() => {});
+        }
       }
   });
 }
@@ -113,7 +122,7 @@ export function ensureWorkouts(db) {
 
 const ASSETS_DDL = `CREATE TABLE IF NOT EXISTS assets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id),
   name TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT '기타',
   balance REAL NOT NULL DEFAULT 0,
@@ -123,11 +132,12 @@ const ASSETS_DDL = `CREATE TABLE IF NOT EXISTS assets (
   memo TEXT,
   sort INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  version INTEGER NOT NULL DEFAULT 1
 )`;
 const ASSET_SNAPSHOTS_DDL = `CREATE TABLE IF NOT EXISTS asset_snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id),
   date TEXT NOT NULL,
   total_krw REAL NOT NULL,
   cash_krw REAL NOT NULL,
@@ -138,47 +148,33 @@ const ASSET_SNAPSHOTS_DDL = `CREATE TABLE IF NOT EXISTS asset_snapshots (
 )`;
 
 
-// 계좌 시드: 개인 데이터 하드코딩 금지 — 빈 목록이 기본, 실제 계좌는 DB(assets)가 정본
-const ASSET_SEEDS = [];
-
-
 const assetsReadyByDb = new WeakSet();
-export function ensureAssets(db) {
-  return ensureOnce(assetsReadyByDb, db, async () => {
-      await db.prepare(ASSETS_DDL).run();
-      await db.prepare(ASSET_SNAPSHOTS_DDL).run();
-      await db.prepare("CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id)").run();
-      const seeded = await db.prepare(
-        "SELECT value FROM settings WHERE user_id = ? AND key = 'assets_seeded'")
-        .bind(uidOf(db)).first();
-      if (!seeded) {
-        const today = kstToday();
-        for (const a of ASSET_SEEDS) {
-          await db.prepare(
-            `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(uidOf(db), a.name, a.kind, a.balance, a.monthly, today, a.maturity, a.memo, a.sort).run();
-        }
-        await db.prepare(
-          "INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, 'assets_seeded', '1')")
-          .bind(uidOf(db)).run();
-      }
-      // 레지스트리에 자산 항목 등록 (없을 때만, 옛 이름 자산관리도 승계)
-      await ensureRegistry(db);
-      const reg = await db.prepare(
-        "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('자산', '자산관리')").bind(uidOf(db)).first();
-      if (reg && (reg.menu !== "자산" || /^자산관리/.test(String(reg.name || "")))) {
-        await db.prepare("UPDATE registry SET menu = '자산', name = '자산' WHERE user_id = ? AND id = ?")
-          .bind(uidOf(db), reg.id).run();
-      }
-      if (!reg) {
-        const now = new Date().toISOString();
-        await db.prepare(
-          `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, schedule, status, created_at, updated_at, applied_at)
-           VALUES (?, '자산', '자산', 'assets·asset_snapshots + holdings 총평가 연동 + settings 가정값',
-                   '수동 수정 + 주식 자동 연동', NULL, NULL, 'applied', ?, ?, ?)`
-        ).bind(uidOf(db), now, now, now).run();
-      }
+const assetsRegByDbUser = new WeakMap();
+export async function ensureAssets(db) {
+  await ensureOnce(assetsReadyByDb, db, async () => {
+    await execBatch(db, [
+      { sql: ASSETS_DDL, binds: [] },
+      { sql: ASSET_SNAPSHOTS_DDL, binds: [] },
+      { sql: "CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id)", binds: [] },
+    ]);
+  });
+  await ensureOnceForUser(assetsRegByDbUser, db, async (uid) => {
+    // 레지스트리에 자산 항목 등록 (없을 때만, 옛 이름 자산관리도 승계)
+    await ensureRegistry(db);
+    const reg = await db.prepare(
+      "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('자산', '자산관리')").bind(uid).first();
+    if (reg && (reg.menu !== "자산" || /^자산관리/.test(String(reg.name || "")))) {
+      await db.prepare("UPDATE registry SET menu = '자산', name = '자산' WHERE user_id = ? AND id = ?")
+        .bind(uid, reg.id).run();
+    }
+    if (!reg) {
+      const now = new Date().toISOString();
+      await db.prepare(
+        `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, schedule, status, created_at, updated_at, applied_at)
+         VALUES (?, '자산', '자산', 'assets·asset_snapshots + holdings 총평가 연동 + settings 가정값',
+                 '수동 수정 + 주식 자동 연동', NULL, NULL, 'applied', ?, ?, ?)`
+      ).bind(uid, now, now, now).run();
+    }
   });
 }
 
@@ -200,64 +196,25 @@ export function ensureShortcutTokens(db) {
 }
 
 
-// 지출 기록 출처: 자동입력(문자 전달)/수동입력/사진입력/이관입력.
-// 사용자가 수정할 수 없고 표시만 한다 (PATCH/PUT 화이트리스트에 없음).
-// 수동 수정 전 원래 이름(A)은 별칭으로 보관한다. 혜택 사진은 A 이름으로
-// 오므로 혜택 매칭에서 현재 이름(B)과 별칭을 함께 본다.
-export const parseNameAliases = (row) => {
-  try {
-    const v = JSON.parse(row?.name_aliases || "[]");
-    return Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()) : [];
-  } catch { return []; }
-};
-export const withNameAlias = (row, oldName, newName) => {
-  const list = parseNameAliases(row);
-  const old = String(oldName || "").trim();
-  if (old && old !== String(newName || "").trim() && !list.includes(old)) list.push(old);
-  return JSON.stringify(list.filter((x) => x !== String(newName || "").trim()));
-};
-// 승인 문자 이름은 최대 6글자까지만 온다. 사진 속 전체 이름과 비교할 때는
-// 앞 6글자가 맞으면 같은 가맹점으로 본다. 공백은 세지 않으며(문자 절단
-// 지점에 공백이 끼면 공백 뺀 글자가 5자만 남을 수 있어, 5자 이상인 쪽이
-// 다른 쪽의 접두사여도 같은 것으로 본다). 구분자 뒤 부가 표기는 뺀다.
-export const expenseNameKey = (s) =>
-  String(s || "").split(/[|ㅣ]/)[0].replace(/\s+/g, "").trim();
-export const expenseNamesMatch6 = (a, b) => {
-  const na = expenseNameKey(a), nb = expenseNameKey(b);
-  if (!na || !nb) return false;
-  if (na === nb) return true;
-  const head = (s) => [...s].slice(0, 6).join("");
-  if (head(na) === head(nb)) return true;
-  const [short, long] = [...na].length < [...nb].length ? [na, nb] : [nb, na];
-  return [...short].length >= 5 && long.startsWith(short);
-};
-// 현재 이름과 수동 수정 전 별칭 중 하나라도 사진 이름과 앞 6글자가 맞으면
-// 같은 건이다 (별칭이 승인 문자 절단본이어도 사진 전체 이름과 맞는다).
-export const expenseRowNameMatches6 = (row, name) =>
-  [row?.name, ...parseNameAliases(row)].some((nm) => expenseNamesMatch6(nm, name));
-// 수동 수정 필드 잠금: 사용자가 직접 바꾼 필드는 사진/혜택 호출이
-// 건드리지 않는다 (이름·결제일시·금액·실지출·할인·적립·유형·종류·지출수익·메모).
-export const EXPENSE_LOCKABLE_FIELDS = ["name", "paid_at", "amount", "actual",
-  "card_discount", "prime", "category", "method", "io", "memo"];
-export const parseLockedFields = (row) => {
-  try {
-    const v = JSON.parse(row?.locked_fields || "[]");
-    return Array.isArray(v) ? v.filter((x) => EXPENSE_LOCKABLE_FIELDS.includes(x)) : [];
-  } catch { return []; }
-};
-export const isFieldLocked = (row, field) =>
-  parseLockedFields(row).includes(field) || (field === "name" && !!row?.name_locked);
-export const withLockedFields = (row, fields) => JSON.stringify(
-  [...new Set([...parseLockedFields(row),
-    ...(row?.name_locked ? ["name"] : []), ...fields])]
-    .filter((x) => EXPENSE_LOCKABLE_FIELDS.includes(x)));
-export const expenseFieldEq = (field, a, b) => {
-  const numeric = ["amount", "actual", "card_discount", "prime"].includes(field);
-  const norm = (v) => (v === null || v === undefined || v === "")
-    ? (numeric ? 0 : null)
-    : numeric ? Number(v) : String(v).trim();
-  return norm(a) === norm(b);
-};
+// 지출 가맹점명 별칭 매칭 + 수동 수정 필드 잠금 (도메인 로직은 ./expense_match.js로 분리)
+import {
+  EXPENSE_LOCKABLE_FIELDS,
+  withNameAlias,
+  withLockedFields,
+  expenseFieldEq,
+} from "./expense_match.js";
+export {
+  parseNameAliases,
+  withNameAlias,
+  expenseNameKey,
+  expenseNamesMatch6,
+  expenseRowNameMatches6,
+  EXPENSE_LOCKABLE_FIELDS,
+  parseLockedFields,
+  isFieldLocked,
+  withLockedFields,
+  expenseFieldEq,
+} from "./expense_match.js";
 const expenseSourceReadyByDb = new WeakSet();
 const EXPENSE_EXTRA_COLS = [
   ["source", "TEXT"],

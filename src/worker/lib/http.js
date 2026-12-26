@@ -23,10 +23,12 @@ export function json(data, status = 200, extraHeaders = null) {
 }
 
 // 정적 파일 캐시 정책 (데이터 API·인증 응답은 no-store 유지)
-// JS/CSS는 파일명 해시가 없어 배포 후 옛 파일이 남지 않도록 max-age=0 +
-// must-revalidate로 두고, Pages ASSETS의 ETag 재검증(304)으로 본문 재전송만 막는다.
-// HTML은 no-cache(매번 재검증), 아이콘·이미지는 하루, 폰트는 immutable(별도 응답).
+// 해시 빌드 산출물(/assets/*)은 immutable(1년), 벤더는 7일, 데이터 JSON은 1일 캐시한다.
+// 비-해시 JS/CSS는 max-age=0 + must-revalidate로 ETag 재검증(304), HTML은 no-cache.
 export function staticCacheControl(pathname) {
+  if (pathname.startsWith("/assets/")) return "private, max-age=31536000, immutable";
+  if (pathname.startsWith("/vendor/")) return "private, max-age=604800";
+  if (pathname.startsWith("/data/")) return "private, max-age=86400, must-revalidate";
   if (/\.(?:js|css)$/i.test(pathname)) return "private, max-age=0, must-revalidate";
   if (["/favicon.ico", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/logo.png"].includes(pathname))
     return "public, max-age=86400";

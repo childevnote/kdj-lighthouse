@@ -134,10 +134,13 @@ function simInput(data, stockReturn) {
   };
 }
 
+let assetsRenderSeq = 0;
 export async function renderAssets() {
+  const seq = ++assetsRenderSeq;
   const el = $("#view-assets");
   el.innerHTML = viewShellHtml("assets");
   const data = await api("/api/assets");
+  if (seq !== assetsRenderSeq || !el.isConnected) return;
   const s = data.settings;
   let stockReturn = s.asset_sim_stock_return ?? 0.07;
   let showAllMonths = false;

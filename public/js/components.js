@@ -160,6 +160,23 @@ export const listControlsSkeletonHtml = () =>
     <div class="skel skel-input list-sort-select" style="width:auto"></div>
   </div>`;
 
+// 목록 컨트롤 행 이벤트 바인딩 (listControlsHtml과 짝)
+export function bindListControls(root, { filterAttr, sortSelectAttr, onFilter, onSort } = {}) {
+  if (!root) return;
+  if (filterAttr && onFilter) {
+    root.querySelectorAll(`[${filterAttr}]`).forEach((sel) =>
+      sel.addEventListener("change", () => onFilter(sel.getAttribute(filterAttr), sel.value)));
+  }
+  if (sortSelectAttr && onSort) {
+    root.querySelector(`[${sortSelectAttr}]`)?.addEventListener("change", (e) => {
+      const val = e.target.value;
+      if (!val) { onSort({ key: null, dir: "asc" }); return; }
+      const [key, dir] = val.split(":");
+      onSort({ key, dir: dir === "desc" ? "desc" : "asc" });
+    });
+  }
+}
+
 // 카드 실적 MD 내보내기 버튼 (홈·지출 카드 우상단 공용)
 export const cardPerfExportButton = () =>
   `<button type="button" class="btn card-perf-export-btn" data-card-perf-export aria-label="카드 실적 내역을 MD 파일로 내보내기">MD 내보내기</button>`;

@@ -6,6 +6,7 @@ import {
 } from "../core.js";
 import { card, lineChart, mountLineCharts, skeletonRows, weatherIcon, moonPhaseName, openInfoModal } from "../ui.js";
 import { statBlock, segTabs, pageHead, cardPerfExportButton } from "../components.js";
+import { computeMonthBudgetStats, tierLabel } from "../domain/finance-math.js";
 import { createCalendar, dayListHtml, upcomingHtml } from "./calendar.js";
 
 // ---------- 날씨 (설정 장소 현재 + 주간, 1:3) ----------
@@ -186,18 +187,24 @@ function mountNews(el) {
   const body = $("#home-news-body", el);
   if (!body) return;
   let current = "stocks";
-  const fetchTab = async (tab) => {
-    if (newsTabCache.has(tab)) return newsTabCache.get(tab);
-    try {
-      const d = await api(`/api/news?tab=${tab}`);
-      newsTabCache.set(tab, d.items || []);
-    } catch {
-      // 서버가 첫 조회에서 실패하면 한 번만 재시도 (캐시가 차면 이후는 즉시)
-      await new Promise((r) => setTimeout(r, 2000));
-      const d = await api(`/api/news?tab=${tab}`);
-      newsTabCache.set(tab, d.items || []);
-    }
-    return newsTabCache.get(tab);
+  const inFlight = new Map();
+  const fetchTab = (tab) => {
+    if (newsTabCache.has(tab)) return Promise.resolve(newsTabCache.get(tab));
+    if (inFlight.has(tab)) return inFlight.get(tab);
+    const p = (async () => {
+      try {
+        const d = await api(`/api/news?tab=${tab}`);
+        newsTabCache.set(tab, d.items || []);
+      } catch {
+        // 서버가 첫 조회에서 실패하면 한 번만 재시도 (캐시가 차면 이후는 즉시)
+        await new Promise((r) => setTimeout(r, 2000));
+        const d = await api(`/api/news?tab=${tab}`);
+        newsTabCache.set(tab, d.items || []);
+      }
+      return newsTabCache.get(tab);
+    })().finally(() => { inFlight.delete(tab); });
+    inFlight.set(tab, p);
+    return p;
   };
   const load = async (tab) => {
     current = tab;
@@ -239,9 +246,6 @@ function mountNews(el) {
 }
 
 // ---------- 남은 돈 · 카드 실적 (지출 화면과 같은 산식) ----------
-const PERF_TIERS = [400000, 700000, 1000000];
-const tierLabel = (v) => `${Math.round(v / 10000)}만`;
-
 async function mountBudget(el) {
   const body = $("#home-budget-body", el);
   if (!body) return;
@@ -251,25 +255,9 @@ async function mountBudget(el) {
     if (!body.isConnected) return;
     const budgetSetting = Number(settings.month_budget);
     const monthBudget = Number.isFinite(budgetSetting) && budgetSetting > 0 ? budgetSetting : null;
-    let totalNet = 0;
-    for (const e of all) {
-      if (String(e.paid_at || "").slice(0, 7) !== curMonth) continue;
-      totalNet += expenseNet(e);
-    }
-    const perf = cardPerfTotal(cardPerfRows(all, curMonth));
-    const remain = monthBudget == null ? null : monthBudget - totalNet;
-    const now = new Date();
-    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    const dayLeft = daysInMonth - now.getDate() + 1; // 오늘 포함 (지출 화면과 동일)
-    const dailyLimit = remain != null && dayLeft > 0 ? remain / dayLeft : null;
-    const usedRatio = monthBudget ? Math.min(Math.max(totalNet / monthBudget, 0), 1) : 0;
-    const nextTier = PERF_TIERS.find((t) => perf < t) ?? null;
-    const curTier = [...PERF_TIERS].reverse().find((t) => perf >= t) ?? null;
-    // 다음 구간까지 진행률 (현재 구간 시작점부터) — 남은 돈 바와 대칭 구조
-    const tierFrom = curTier ?? 0;
-    const perfRatio = nextTier
-      ? Math.min(Math.max((perf - tierFrom) / (nextTier - tierFrom), 0), 1)
-      : 1;
+    const {
+      totalNet, perf, remain, dayLeft, dailyLimit, usedRatio, nextTier, curTier, perfRatio,
+    } = computeMonthBudgetStats(all, curMonth, monthBudget);
     body.innerHTML = `
       ${statBlock({
         label: `남은 돈 · 월 예산 ${monthBudget == null ? "미설정" : won(monthBudget)}`,

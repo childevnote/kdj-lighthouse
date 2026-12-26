@@ -360,8 +360,9 @@ globalThis.fetch = realFetch;
     && !home.includes("it.source !== it.tag"));
   check("홈: 남은 돈 카드 산식 재사용", home.includes("loadExpensesMonth(") &&
     home.includes("settings.month_budget") && home.includes("하루 한도"));
-  check("홈: 실적 구간 40/70/100만", home.includes("[400000, 700000, 1000000]") &&
-    home.includes("다음 구간"));
+  const financeMath = readFileSync(new URL("../public/js/domain/finance-math.js", import.meta.url), "utf8");
+  check("홈: 실적 구간 40/70/100만", financeMath.includes("[400000, 700000, 1000000]") &&
+    home.includes("computeMonthBudgetStats(") && home.includes("다음 구간"));
   check("홈: 예산 카드 클릭 → 지출", home.includes('showView("expenses")'));
   check("CSS: 칩 글자 12.5px/700", /\.cal-chip \{[^}]*font-size: 12\.5px; font-weight: 700/.test(css));
   check("CSS: 칩 글자색 진하게", css.includes("color: #a8000f") && css.includes("color: #003fa3"));

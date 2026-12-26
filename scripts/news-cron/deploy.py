@@ -10,7 +10,7 @@ from dynamic_credentials import add_surrogate_to_request, read_json_response
 
 ACCOUNT = os.environ.get("CF_ACCOUNT_ID") or sys.exit("CF_ACCOUNT_ID 환경변수 필요")
 NAME = "kdj-news-cron"
-D1_ID = os.environ.get("KDJ_D1_ID") or sys.exit("KDJ_D1_ID 환경변수 필요")
+D1_ID = os.environ.get("KDJ_D1_ID") or os.environ.get("CF_D1_DATABASE_ID") or sys.exit("KDJ_D1_ID 또는 CF_D1_DATABASE_ID 환경변수 필요")
 KEY_PATH = os.path.expanduser("~/.config/kdj/news_cron_key")
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/workers/scripts/{NAME}"
 

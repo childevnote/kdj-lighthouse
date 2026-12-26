@@ -155,6 +155,8 @@ export async function handleNotes(request, db, url, segs, actor) {
     const before = await fetchRowById(db, "notes", id);
     if (!before) return json({ error: "not found" }, 404);
     if (before.kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
+    const conflict = versionConflict(before, b);
+    if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
     const cols = await noteColumnsFor(db, before.kind);
     const col = cols.find((c) => c.id === b?.column_id && !c.system);
     if (!col) return json({ error: "수정할 수 있는 컬럼이 아닙니다." }, 400);
@@ -192,10 +194,15 @@ export async function handleNotes(request, db, url, segs, actor) {
     if (value == null) delete custom[col.id]; else custom[col.id] = value;
     meta.custom_columns = custom;
     const after = { ...before, meta: JSON.stringify(meta), version: (before.version ?? 1) + 1 };
-    await atomicWrite(db, [{
-      sql: "UPDATE notes SET meta = ?, version = version + 1 WHERE user_id = ? AND id = ?",
-      binds: [after.meta, uidOf(db), id],
+    const binds = [after.meta, uidOf(db), id];
+    if (versionGuardSql(b)) binds.push(Number(b.expected_version));
+    const results = await atomicWrite(db, [{
+      sql: `UPDATE notes SET meta = ?, version = version + 1 WHERE user_id = ? AND id = ?${versionGuardSql(b)}`,
+      binds,
     }], [rowChangeDesc(actor, "notes", before, after, null, true)]);
+    if (versionGuardSql(b) && !(results[0]?.meta?.changes > 0)) {
+      return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+    }
     return json({ ok: true, id, column_id: col.id, value, version: after.version });
   }
   if (request.method === "GET" && segs.length === 1) {

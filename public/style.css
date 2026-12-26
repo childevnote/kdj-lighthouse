@@ -1,3 +1,4 @@
+/* AUTO-GENERATED from public/styles/index.css — edit files in public/styles/ */
 /* Pretendard Variable: jsDelivr 공식 CDN 동적 서브셋 (index.html link). 로딩 실패 시 시스템 폰트 폴백. */
 /* KDJ Lighthouse — 운영 대시보드 톤: 화이트 배경, 흰 카드+얇은 테두리, 작은 radius, Pretendard */
 :root {
@@ -26,6 +27,19 @@
   --pastel-purple: #eef0f2;
   --pastel-gray: #f3f4f6;
   --pastel-mint: #e7f6ec;
+  --infra-auto: #9a3412;
+  --target-line: #3730a3;
+  --warn-fill: #92400e;
+  /* 레이어(z-index) 스케일: sticky(20) < nav(30) < search(40) < modal(60) < popover(65) < dialog(70) < tooltip(80) < editor(90) < top(200) */
+  --z-sticky: 20;
+  --z-nav: 30;
+  --z-search: 40;
+  --z-modal: 60;
+  --z-popover: 65;
+  --z-dialog: 70;
+  --z-tooltip: 80;
+  --z-editor-menu: 90;
+  --z-overlay-top: 200;
 }
 html.dark {
   --background: #111111;
@@ -50,19 +64,28 @@ html.dark {
   --pastel-purple: #242424;
   --pastel-gray: #222222;
   --pastel-mint: #17301f;
+  --infra-auto: #fb923c;
+  --target-line: #818cf8;
+  --warn-fill: #d97706;
 }
+
 * { box-sizing: border-box; border-color: var(--border); }
 html { -webkit-text-size-adjust: 100%; }
-/* 스크롤바: 얇고 심플하게 (호버 시만 진하게) */
-* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
-*:hover { scrollbar-color: color-mix(in srgb, var(--muted-foreground) 45%, transparent) transparent; }
+/* 스크롤바: 스크롤 컨테이너 대상 얇고 심플하게 (전역 *:hover 제거) */
+:is(html, body, main, .sidebar, .nav, .table-wrap, .modal, .csel-panel, .cpick-panel, .slash-menu, .search-results, .note-table-wrap, .detail-list, .workout-catalog-list) {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:is(html, body, main, .sidebar, .nav, .table-wrap, .modal, .csel-panel, .cpick-panel, .slash-menu, .search-results, .note-table-wrap, .detail-list, .workout-catalog-list):hover {
+  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 45%, transparent) transparent;
+}
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
   background: transparent; border-radius: 999px;
   border: 2px solid transparent; background-clip: padding-box;
 }
-*:hover::-webkit-scrollbar-thumb {
+:is(html, body, main, .sidebar, .nav, .table-wrap, .modal, .csel-panel, .cpick-panel, .slash-menu, .search-results, .note-table-wrap, .detail-list, .workout-catalog-list):hover::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--muted-foreground) 45%, transparent);
   border: 2px solid transparent; background-clip: padding-box;
 }
@@ -81,7 +104,14 @@ body {
   line-height: 1.6;
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
-  -webkit-font-smoothing: antialiased;; overflow-x: clip; }
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+/* 키보드 접근성 포커스 링 */
+:is(button, a, [role="button"], [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
 .mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
 .hidden { display: none !important; }
 .muted { color: var(--muted-foreground); font-size: 13.5px; }
@@ -92,7 +122,7 @@ a { color: inherit; }
 /* ---------- 레이아웃 ---------- */
 .layout { display: flex; min-height: 100vh; }
 .sidebar {
-  width: var(--sidebar-w, 228px); flex-shrink: 0; position: relative;
+  width: var(--sidebar-w, 228px); flex-shrink: 0;
   border-right: 1px solid var(--border);
   background: var(--sidebar);
   display: flex; flex-direction: column;
@@ -190,7 +220,7 @@ html.dark .icon-moon { display: none; }
   display: flex; align-items: center; gap: 14px;
   padding: 14px 28px;
   border-bottom: 1px solid var(--border);
-  position: sticky; top: 0; z-index: 20;
+  position: sticky; top: 0; z-index: var(--z-sticky);
   background: color-mix(in srgb, var(--card) 92%, transparent);
   backdrop-filter: blur(10px);
 }
@@ -201,7 +231,7 @@ html.dark .icon-moon { display: none; }
 .breadcrumb .crumb-sep { color: var(--faint); }
 .stock-tabs { display: flex; justify-content: flex-end; margin-bottom: 16px; }
 .stock-tabs + .section-title { margin-top: 0; }
-.topbar h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
+.topbar h1, .topbar .page-title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
 #theme-toggle { margin-left: auto; flex: none; height: 38px; white-space: nowrap; }
 .search-wrap { position: relative; width: min(280px, 40vw); }
 .search-pill {
@@ -218,7 +248,7 @@ html.dark .icon-moon { display: none; }
 .search-results {
   position: absolute; top: calc(100% + 8px); right: 0; width: min(340px, 86vw);
   background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: 0 16px 40px rgb(0 0 0 / 0.12); padding: 6px; z-index: 40;
+  box-shadow: 0 16px 40px rgb(0 0 0 / 0.12); padding: 6px; z-index: var(--z-search);
   max-height: 60vh; overflow-y: auto;
 }
 .search-results button {
@@ -411,11 +441,11 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-zone-label { fill: var(--muted-foreground); font-size: 19px; font-weight: 700; }
 .infra-edge { fill: none; stroke-width: 2; opacity: .55; transition: opacity .16s ease; }
 .infra-edge-req { stroke: var(--down); }
-.infra-edge-auto { stroke: #9a3412; }
+.infra-edge-auto { stroke: var(--infra-auto); }
 .infra-edge-store { stroke: var(--ok); }
 .infra-edge-ext { stroke: var(--faint); }
 .infra-arrow-req { fill: var(--down); }
-.infra-arrow-auto { fill: #9a3412; }
+.infra-arrow-auto { fill: var(--infra-auto); }
 .infra-arrow-store { fill: var(--ok); }
 .infra-arrow-ext { fill: var(--faint); }
 .infra-edge.is-on { opacity: 1; stroke-width: 3.5; }
@@ -431,7 +461,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .infra-legend { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-top: var(--sp-3); font-size: 13px; color: var(--muted-foreground); }
 .infra-key { display: inline-block; width: 22px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 .infra-key-req { background: var(--down); }
-.infra-key-auto { background: #9a3412; }
+.infra-key-auto { background: var(--infra-auto); }
 .infra-key-store { background: var(--ok); }
 .infra-key-ext { background: var(--faint); }
 /* 모바일 구성도는 viewBox 720이 화면 너비로 축소돼(≈0.5배) 글자가 작아진다.
@@ -486,7 +516,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .bar-rect[data-bar-value] { pointer-events: none; }
 .chart-grid { stroke: var(--border); stroke-width: 1; }
 .tooltip {
-  position: fixed; z-index: 50; pointer-events: none;
+  position: fixed; z-index: var(--z-tooltip); pointer-events: none;
   background: var(--primary); color: var(--primary-foreground);
   border-radius: 8px; padding: 7px 11px;
   font-size: 12.5px; font-weight: 600; line-height: 1.5;
@@ -535,7 +565,7 @@ circle[data-donut-click]:hover { opacity: .78; }
 .weight-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .weight-track { position: relative; height: 8px; border-radius: 999px; background: var(--muted); }
 .weight-fill { position: absolute; left: 0; top: 0; height: 100%; border-radius: 999px; background: var(--primary); }
-.weight-target { position: absolute; top: -3px; width: 2px; height: 14px; background: #3730a3; border-radius: 1px; }
+.weight-target { position: absolute; top: -3px; width: 2px; height: 14px; background: var(--target-line); border-radius: 1px; }
 .weight-nums { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 .weight-nums .tgt { color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; }
 
@@ -630,6 +660,19 @@ tr.row-flash { background: var(--accent); box-shadow: inset 3px 0 0 var(--foregr
   font: inherit; font-size: 13.5px;
 }
 .search-input:focus { outline: 0; border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
+
+/* ---------- 페이지네이션 (core.js PAGER_CSS에서 이관) ---------- */
+.pager { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; margin: 14px 0 4px; }
+.pager button {
+  min-width: 34px; height: 34px; padding: 0 10px;
+  border: 1px solid var(--border); background: var(--card); color: inherit;
+  border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px;
+}
+.pager button:hover:not(:disabled) { border-color: var(--muted-foreground); }
+.pager button.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); font-weight: 700; }
+.pager button:disabled { opacity: .35; cursor: default; }
+.pager .pager-gap { color: var(--muted-foreground); padding: 0 2px; }
+@media (max-width: 640px) { .pager button { min-width: 40px; height: 40px; padding: 0 10px; } }
 
 /* ---------- 달력 (기존 틀 유지, 날짜 칸 안 일정 줄만 애플 캘린더 스타일) ---------- */
 .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
@@ -744,7 +787,7 @@ td.report-open { color: var(--muted-foreground); font-size: 18px; text-align: ce
 .event-item[data-event-id] { cursor: pointer; border-radius: 8px; }
 .event-item[data-event-id]:hover { background: var(--accent); }
 .modal-backdrop {
-  position: fixed; inset: 0; z-index: 50;
+  position: fixed; inset: 0; z-index: var(--z-modal);
   background: rgb(0 0 0 / 0.4);
   backdrop-filter: blur(3px) saturate(1.2);
   display: flex; align-items: center; justify-content: center; padding: 16px;
@@ -978,6 +1021,7 @@ html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
   padding: 0 0 6px; margin-bottom: 6px; font-family: inherit;
 }
 .note-title-input:focus { outline: 0; }
+.note-title-input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
 .note-title-input::placeholder { color: var(--muted-foreground); opacity: .5; }
 .note-meta-row { max-width: 240px; margin-bottom: 10px; }
 .note-title-readonly { overflow-wrap: anywhere; }
@@ -1137,8 +1181,9 @@ html.dark .tag-flame { background: #5e3820; color: #f0b98f; }
 }
 .md-body video { max-width: 100%; border-radius: 8px; }
 .blk-toggle-title { outline: 0; }
+.blk-toggle-title:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
 .slash-menu {
-  position: absolute; z-index: 90; width: 260px; max-height: 320px; overflow-y: auto;
+  position: absolute; z-index: var(--z-editor-menu); width: 260px; max-height: 320px; overflow-y: auto;
   background: var(--card); border: 1px solid var(--border); border-radius: 12px;
   box-shadow: 0 16px 40px rgb(0 0 0 / 0.18); padding: 6px;
 }
@@ -1459,7 +1504,7 @@ h5.md-h, h6.md-h { font-size: 15px; }
   .md-editor { font-size: 16px; min-height: 200px; }
   .filters select, .filters input[type="date"], .search-input { font-size: 16px; height: 44px; }
   .cal-filters { min-height: 44px; }
-  .cal-filters .seg button { padding: 6px 10px; }
+  .cal-filters .seg button, .filters .seg button { padding: 6px 10px; min-height: 40px; }
   .btn { min-height: 44px; }
   .card-perf-export-btn { height: 40px; min-height: 40px; }
   .skel-export-btn { height: 40px; }
@@ -1680,7 +1725,7 @@ html.dark .skel::after {
 .quota-vals b { color: var(--foreground); font-weight: 750; }
 .quota-bar { height: 8px; border-radius: 99px; background: var(--muted); margin-top: 7px; overflow: hidden; }
 .quota-fill { height: 100%; width: 100%; border-radius: 99px; background: var(--ok); transform-origin: left center; transition: transform .4s ease; }
-.quota-fill.warn { background: #92400e; }
+.quota-fill.warn { background: var(--warn-fill); }
 .quota-fill.danger { background: var(--up); }
 .quota-sub { margin-top: 5px; font-size: 12.5px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .quota-fill { transition: none; } }
@@ -1854,7 +1899,7 @@ html.dark .storage-warn { background: #5e2f2b; color: #eda49d; }
 .field .csel-btn { min-height: 42px; font-size: 14.5px; font-weight: 450; }
 .filters .csel { flex-shrink: 0; }
 .csel-panel {
-  position: fixed; z-index: 90; max-width: min(320px, calc(100vw - 16px));
+  position: fixed; z-index: var(--z-popover); max-width: min(320px, calc(100vw - 16px));
   max-height: min(320px, 60dvh); overflow-y: auto; padding: 5px;
   background: var(--card); color: var(--foreground);
   border: 1px solid var(--border); border-radius: 10px;
@@ -1974,12 +2019,13 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .nav button:active, .mobile-mainnav button:active { transform: scale(.98); }
 .event-item[data-event-id], .note-item { transition: background .12s, transform .22s cubic-bezier(.34, 1.56, .64, 1); }
 .event-item[data-event-id]:active, .note-item:active { transform: scale(.995); }
-.cal-chip, .kb-card { transition: transform .18s ease, box-shadow .18s ease, opacity .18s ease; }
+.cal-chip { transition: transform .18s ease, box-shadow .18s ease, opacity .25s ease, color .25s ease; }
+.kb-card { transition: transform .18s ease, box-shadow .18s ease, opacity .18s ease; }
 @media (hover: hover) and (pointer: fine) {
   .kb-card:hover { transform: translateY(-1px); box-shadow: 0 4px 14px rgb(0 0 0 / 0.08); }
 }
 /* 완료 체크 전환이 뚝 끊기지 않게 */
-.event-title, .kb-title, .cal-chip, .event-item { transition: opacity .25s ease, color .25s ease; }
+.event-title, .kb-title, .event-item { transition: opacity .25s ease, color .25s ease; }
 
 /* 2. 탭 활성 표시 슬라이딩 인디케이터 (motion.js가 위치를 옮긴다) */
 .nav, .seg, .mobile-mainnav { position: relative; }
@@ -2042,10 +2088,9 @@ tr.row-mark td { background: var(--muted); font-weight: 600; }
 .search-pill { transition: border-color .15s ease, box-shadow .15s ease; }
 .weight-fill { width: 100%; transform-origin: left center; transition: transform .5s cubic-bezier(.25, .8, .35, 1); }
 
-/* 움직임 끄기: 전체 애니메이션·전환 차단 (JS 쪽은 motion.js가 따로 확인).
-   인프라 상태 점·새로고침 아이콘 같은 소형 실시간 상태 표시는 Windows 시각 효과 끄기·원격 데스크톱 등에서도 유지한다 */
+/* 움직임 끄기: 인프라 펄스 포함 전체 애니메이션·전환 차단 (UI_RULES prefers-reduced-motion 준수) */
 @media (prefers-reduced-motion: reduce) {
-  *:not(.infra-status-pulse):not(.infra-status-dot):not(.infra-refresh-icon), *::before, *::after {
+  *, *::before, *::after {
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;

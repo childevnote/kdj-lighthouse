@@ -49,11 +49,23 @@ const EVENTS_BY_ID = new Map();
 // 같은 일정의 모든 객체 사본(달력·오늘 카드·다가오는 일정·칸반·검색)을 추적해
 // 완료 토글 시 전부 같은 상태로 맞춘다
 const EVENT_COPIES = new Map();
+const MAX_CACHED_EVENTS = 2500;
 function registerEvent(e) {
   if (!e || e.id == null) return e;
+  if (!EVENTS_BY_ID.has(e.id) && EVENTS_BY_ID.size >= MAX_CACHED_EVENTS) {
+    const oldest = EVENTS_BY_ID.keys().next().value;
+    if (oldest !== undefined) {
+      EVENTS_BY_ID.delete(oldest);
+      EVENT_COPIES.delete(oldest);
+    }
+  }
   EVENTS_BY_ID.set(e.id, e);
   let set = EVENT_COPIES.get(e.id);
   if (!set) { set = new Set(); EVENT_COPIES.set(e.id, set); }
+  if (set.size > 16) {
+    const first = set.values().next().value;
+    if (first !== undefined) set.delete(first);
+  }
   set.add(e);
   return e;
 }
@@ -97,10 +109,10 @@ function ensureEventModal() {
   wrap.id = "event-modal";
   wrap.className = "modal-backdrop hidden";
   wrap.innerHTML = `
-    <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ev-modal-title">
       <div class="modal-head"><div class="modal-grab"></div><div class="modal-head-row">
         <h3 class="modal-title" id="ev-modal-title">일정 수정</h3>
-        <button class="btn info-modal-x" id="ev-x" aria-label="닫기">✕</button>
+        <button type="button" class="btn info-modal-x" id="ev-x" aria-label="닫기">✕</button>
       </div></div>
       <label class="field"><span>제목</span><input id="ev-title" type="text"></label>
       <label class="field"><span>유형</span><select id="ev-category"></select></label>
@@ -149,7 +161,9 @@ function ensureEventModal() {
   $("#ev-cancel").addEventListener("click", closeEventModal);
   wrap.addEventListener("click", (e) => { if (e.target === wrap) closeEventModal(); });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !wrap.classList.contains("hidden")) closeEventModal();
+    if (e.key !== "Escape" || wrap.classList.contains("hidden")) return;
+    if (!$("#app-dialog")?.classList.contains("hidden")) return;
+    closeEventModal();
   });
 }
 
@@ -220,15 +234,17 @@ function openEventEditor(ev, defaultDate) {
     // 낙관적 업데이트: 모달을 바로 닫고 화면 먼저 반영, 저장은 백그라운드
     closeEventModal();
     if (isNew) {
-      const temp = { id: -Date.now(), notion_url: null, ...body, done: body.done ? 1 : 0 };
+      const temp = { id: -Date.now(), notion_url: null, version: 1, ...body, done: body.done ? 1 : 0 };
       insertEventLocal(temp);
       paintAllEventViews();
       apiWrite("/api/events", "POST", body, { silent: true }).then((r) => {
         if (r?.id) {
           const tempId = temp.id;
           const copies = EVENT_COPIES.get(tempId);
-          EVENT_COPIES.delete(temp.id);
-          for (const c of copies || [temp]) c.id = r.id;
+          EVENT_COPIES.delete(tempId);
+          EVENTS_BY_ID.delete(tempId);
+          const nextVer = r.version ?? 1;
+          for (const c of copies || [temp]) { c.id = r.id; c.version = nextVer; }
           EVENT_COPIES.set(r.id, copies || new Set([temp]));
           EVENTS_BY_ID.set(r.id, temp);
           document.querySelectorAll(`[data-check-id="${tempId}"]`)
@@ -438,18 +454,27 @@ export function initCalendarEvents() {
 const calendarInstances = new Set();
 
 export function createCalendar(el, { onSelect } = {}) {
+  for (const inst of [...calendarInstances]) {
+    if (!inst.el?.isConnected) calendarInstances.delete(inst);
+  }
   const now = new Date();
   const state = { year: now.getFullYear(), month: now.getMonth(), selected: todayIso(), events: [] };
+  let calLoadSeq = 0;
 
   async function load() {
+    const seq = ++calLoadSeq;
     const first = new Date(state.year, state.month, 1);
     const start = new Date(first); start.setDate(1 - first.getDay());
     const end = new Date(start); end.setDate(start.getDate() + 41);
     try {
       const { events } = await api(`/api/events?from=${iso(start)}&to=${iso(end)}`);
+      if (seq !== calLoadSeq || !el.isConnected) return;
       events.forEach(registerEvent);
       state.events = events;
-    } catch { state.events = []; }
+    } catch {
+      if (seq !== calLoadSeq || !el.isConnected) return;
+      state.events = [];
+    }
     render();
   }
 
@@ -555,7 +580,8 @@ export function createCalendar(el, { onSelect } = {}) {
     $$(".cal-cell", el).forEach((c) => c.addEventListener("click", () => {
       if (isDragClickSuppressed()) return;
       state.selected = c.dataset.day;
-      render();
+      $$(".cal-cell.selected", el).forEach((x) => x.classList.remove("selected"));
+      c.classList.add("selected");
       onSelect?.(state.selected, eventsOn(state.selected));
     }));
     $$("[data-chip]", el).forEach((chip) => {
@@ -723,13 +749,19 @@ function paintKanban(el) {
           if ((ev.priority || null) === newPri && evFocus(ev) === newFoc) return;
           const prev = { priority: ev.priority, focus: ev.focus };
           ev.priority = newPri; ev.focus = newFoc;
+          mutateEventCopies(ev.id, { priority: newPri, focus: newFoc });
           paintKanban(el);
           try {
-            await apiWrite(`/api/events/${ev.id}`, "PATCH",
+            const r = await apiWrite(`/api/events/${ev.id}`, "PATCH",
                 { priority: newPri, focus: newFoc, ...(ev.version != null ? { expected_version: ev.version } : {}) },
                 { silent: true });
+            if (r?.version != null) {
+              ev.version = r.version;
+              mutateEventCopies(ev.id, { version: r.version });
+            }
           } catch (err) {
             ev.priority = prev.priority; ev.focus = prev.focus;
+            mutateEventCopies(ev.id, prev);
             paintKanban(el);
             showAlert("중요도 변경 저장 실패: " + friendlyErrorMessage(err));
           }
@@ -769,14 +801,18 @@ async function calendarStatsHtml() {
     </div>
     <div class="grid grid-2 stack">
       ${card(`${year}년 분류별 일정`, `총 ${yearEvents.length}건 · 완료율 ${doneRate(yearEvents)}%`,
-        donutChart(yearCats, { centerLabel: "올해 일정", centerValue: yearEvents.length + "건" }))}
+        donutChart(yearCats, { centerLabel: "올해 일정", centerValue: yearEvents.length + "건",
+          fmt: (v) => `${v}건`, shortFmt: (v) => `${v}건` }))}
       ${card("이번 달 분류별 일정", `${month} · 총 ${monthEvents.length}건 · 완료율 ${doneRate(monthEvents)}%`,
-        donutChart(monthCats, { centerLabel: "이번 달", centerValue: monthEvents.length + "건" }))}
+        donutChart(monthCats, { centerLabel: "이번 달", centerValue: monthEvents.length + "건",
+          fmt: (v) => `${v}건`, shortFmt: (v) => `${v}건` }))}
     </div>`;
 }
 
 // ---------- 일정 뷰 ----------
+let calRenderSeq = 0;
 export async function renderCalendar() {
+  const renderSeq = ++calRenderSeq;
   const el = $("#view-calendar");
   el.innerHTML = `
     ${pageHead("일정", "달력과 칸반으로 보는 일정", `
@@ -813,22 +849,38 @@ export async function renderCalendar() {
     `;
 
   const dayEl = $("#cal-day", el);
-  let calLoaded = false;
+  let upcomingLoaded = false;
+  let kanbanLoadSeq = 0;
   const cal = createCalendar($("#cal-main", el), {
     onSelect: (day, evs) => { dayEl.innerHTML = dayListHtml(day, evs); },
   });
   cal.render(); // 날짜 격자(고정 데이터)는 즉시, 일정 칩은 도착하는 대로 채운다
+  const loadUpcoming = async () => {
+    if (upcomingLoaded) return;
+    upcomingLoaded = true;
+    try {
+      const upcoming = await upcomingHtml();
+      if (renderSeq !== calRenderSeq) return;
+      const u = $("#cal-upcoming", el);
+      if (u?.isConnected) u.innerHTML = upcoming;
+    } catch {
+      upcomingLoaded = false;
+    }
+  };
   const ensureCalLoaded = async () => {
     await cal.load();
-    calLoaded = true;
+    if (renderSeq !== calRenderSeq) return;
     if (dayEl.isConnected) {
       dayEl.innerHTML = dayListHtml(cal.state.selected, cal.eventsOn(cal.state.selected));
     }
   };
   const loadKanban = async () => {
+    const seq = ++kanbanLoadSeq;
     const board = $("#kb-board", el);
     if (!kbEvents) board.innerHTML = skeletonRows(6);
-    kbEvents = (await api("/api/events?limit=2000")).events;
+    const res = await api("/api/events?limit=2000");
+    if (seq !== kanbanLoadSeq || renderSeq !== calRenderSeq) return;
+    kbEvents = res.events;
     kbEvents.forEach(registerEvent);
     if (board?.isConnected) paintKanban(board);
   };
@@ -845,7 +897,7 @@ export async function renderCalendar() {
       await loadKanban();
     } else {
       kbEvents = null;
-      await ensureCalLoaded();
+      await Promise.all([ensureCalLoaded(), loadUpcoming()]);
     }
   }));
 
@@ -857,19 +909,14 @@ export async function renderCalendar() {
 
   // 초기 데이터는 도착하는 대로 자리별로 채운다 (서로를 기다리지 않는다)
   const mainDone = calViewMode === "kanban" ? loadKanban() : ensureCalLoaded();
-  const upcomingDone = calViewMode === "kanban" ? Promise.resolve() :
-    upcomingHtml().then((upcoming) => {
-      const u = $("#cal-upcoming", el);
-      if (u?.isConnected) u.innerHTML = upcoming;
-    }).catch(() => {});
+  const upcomingDone = calViewMode === "kanban" ? Promise.resolve() : loadUpcoming();
   const statsDone = calendarStatsHtml().then((stats) => {
+    if (renderSeq !== calRenderSeq) return;
     const statsEl = $("#cal-stats", el);
     if (statsEl?.isConnected) statsEl.innerHTML = stats;
   }).catch(() => {});
   await Promise.all([mainDone, upcomingDone, statsDone]);
-  if (calViewMode === "kanban" && !calLoaded) {
-    upcomingHtml().then((h) => { const u = $("#cal-upcoming", el); if (u) u.innerHTML = h; }).catch(() => {});
-  }
+  if (renderSeq !== calRenderSeq || !el.isConnected) return;
   bindTips(el);
 
   let calSeq = 0;

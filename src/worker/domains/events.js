@@ -105,8 +105,8 @@ export async function handleEvents(request, db, url, segs, actor) {
         sets.push("end_date = ?");
         binds.push(b.end_date || null); vals.end_date = b.end_date || null;
       }
-      if ("title" in b && b.title) {
-        const trimmed = String(b.title).trim();
+      if ("title" in b) {
+        const trimmed = String(b.title ?? "").trim();
         if (!trimmed) return json({ error: "제목을 입력해주세요." }, 400);
         sets.push("title = ?");
         binds.push(trimmed); vals.title = trimmed;
@@ -114,24 +114,16 @@ export async function handleEvents(request, db, url, segs, actor) {
       if ("category" in b) { sets.push("category = ?"); binds.push(b.category || null); vals.category = b.category || null; }
       if ("notion_url" in b) { sets.push("notion_url = ?"); binds.push(b.notion_url || null); vals.notion_url = b.notion_url || null; }
       if (!sets.length) return json({ error: "수정할 항목이 없습니다." }, 400);
-      // 부분 수정에서도 시작/종료 날짜 역전 방지
+      const before = await fetchRowById(db, "events", id);
+      if (!before) return json({ error: "not found" }, 404);
+      // 부분 수정에서도 시작/종료 날짜 역전 방지 (이미 조회한 before 재사용)
       if ("date" in b || "end_date" in b) {
-        let startDate = "date" in b ? b.date : null;
-        let endDate = "end_date" in b ? (b.end_date || null) : undefined;
-        if (startDate === null || endDate === undefined) {
-          const cur = await db.prepare("SELECT date, end_date FROM events WHERE user_id = ? AND id = ?")
-            .bind(uidOf(db), id).first();
-          if (cur) {
-            if (startDate === null) startDate = cur.date;
-            if (endDate === undefined) endDate = cur.end_date;
-          }
-        }
+        const startDate = "date" in b ? b.date : before.date;
+        const endDate = "end_date" in b ? (b.end_date || null) : before.end_date;
         if (startDate && endDate && endDate.slice(0, 10) < startDate.slice(0, 10)) {
           return json({ error: "종료일이 시작일보다 빠릅니다." }, 400);
         }
       }
-      const before = await fetchRowById(db, "events", id);
-      if (!before) return json({ error: "not found" }, 404);
       const conflict = versionConflict(before, b);
       if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
       sets.push("version = version + 1");

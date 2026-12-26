@@ -252,7 +252,8 @@ check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.statu
 
 // 프런트 정적 확인: 문서 탭·컬럼 추가 UI·방식 선택
 const notesJs = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
-const adminJs = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8");
+const adminJs = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8")
+  + "\n" + readFileSync(new URL("../public/js/admin/infra.js", import.meta.url), "utf8");
 const uiJs = readFileSync(new URL("../public/js/ui.js", import.meta.url), "utf8");
 check("컬럼 추가 UI(방식 선택·추가 시점 고정 안내)",
   notesJs.includes("openAddColumnDialog") && notesJs.includes("추가할 때만 정할 수 있습니다")

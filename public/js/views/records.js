@@ -9,6 +9,7 @@ import { card, lineChart, stackedBarChart, mountLineCharts, skeletonRows, skelet
 import { renderMarkdown, bindToggleState } from "../markdown.js";
 import { hydrateRich, scrollToBlockAnchor } from "../rich.js";
 import { pageHead } from "../components.js";
+import { reportState } from "../route-state.js";
 
 // ---------- 거래내역 ----------
 export async function renderTx() {
@@ -132,7 +133,15 @@ export async function renderTx() {
       if ($("#tx-to", el).value) q.set("to", $("#tx-to", el).value);
       if ($("#tx-type", el).value) q.set("type", $("#tx-type", el).value);
       if ($("#tx-q", el).value.trim()) q.set("q", $("#tx-q", el).value.trim());
-      const { transactions, types, chart, total } = await api("/api/transactions?" + q);
+      let res;
+      try {
+        res = await api("/api/transactions?" + q);
+      } catch (e) {
+        if (seq !== txSeq || !$("#tx-table", el)) return;
+        $("#tx-table", el).innerHTML = `<div class="card"><p class="empty">거래내역을 불러오지 못했습니다: ${esc(friendlyErrorMessage(e))}</p></div>`;
+        return;
+      }
+      const { transactions, types, chart, total } = res;
       if (seq !== txSeq || !$("#tx-table", el)) return;
       chartRows = chart || [];
       paintChart();
@@ -182,7 +191,7 @@ export async function renderTx() {
 let reportQuery = "";
 let reportPage = null; // null이면 URL에서 읽음
 
-export const reportState = { selectedId: null, mode: "list", enteredViaPush: false };
+export { reportState };
 
 async function loadMergedReports(page, q = "") {
   const params = new URLSearchParams({ per_page: PAGE_SIZE, page, merged: "1" });
@@ -249,7 +258,7 @@ export async function renderReports() {
     bindPager(tableBox, (p) => {
       reportPage = clampPage(p, total);
       setPageUrl(reportPage);
-      renderReports().then(() =>
+      runReportSearch(reportQuery).then(() =>
         $("#report-table", el)?.scrollIntoView({ behavior: "smooth", block: "start" }));
     });
     $$("[data-report]", tableBox).forEach((row) =>

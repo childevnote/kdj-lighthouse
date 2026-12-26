@@ -54,6 +54,7 @@ import {
   perfHistory,
   evaluateAdminCondition,
   adminStats,
+  recordApiErrorThrottled,
 } from "../lib/telemetry.js";
 
 export async function handleAdminHistory(request, env, db, url, segs) {
@@ -242,7 +243,7 @@ export async function handleBackup(db) {
     ensureFilesSchema(db)]);
   const tables = {};
   const failedTables = [];
-  for (const t of BACKUP_TABLES) {
+  await Promise.all(BACKUP_TABLES.map(async (t) => {
     try {
       if (t === "users") {
         tables[t] = (await db.prepare("SELECT * FROM users WHERE id = ?").bind(uid).all()).results;
@@ -252,7 +253,7 @@ export async function handleBackup(db) {
         tables[t] = (await db.prepare(`SELECT * FROM ${t} WHERE user_id = ?`).bind(uid).all()).results;
       }
     } catch { tables[t] = []; failedTables.push(t); }
-  }
+  }));
   // 불완전 백업이 성공으로 보이면 안 된다 — 실패 테이블을 본문에 명시
   // 세션 버전은 백업에 넣지 않는다 (복원 시 옛 세션 부활 방지)
   if (Array.isArray(tables.settings)) {
@@ -267,7 +268,7 @@ export async function handleBackup(db) {
     ...(failedTables.length ? { failed_tables: failedTables } : {}),
     included_tables: BACKUP_TABLES,
     excluded_tables: BACKUP_EXCLUDED_TABLES,
-    counts: Object.fromEntries(Object.entries(tables).map(([t, rows]) => [t, rows.length])),
+    counts: Object.fromEntries(BACKUP_TABLES.map((t) => [t, (tables[t] || []).length])),
     tables,
   });
   const day = kstToday().replace(/-/g, "");
@@ -310,16 +311,18 @@ export async function handleBackupImport(request, db) {
     ensureWorkouts(db), ensureVersionColumns(db), ensureNotePins(db), ensureBenefitLedger(db),
     ensureExpenseSource(db), ensureIdempotency(db), ensureFilesSchema(db), ensureFileRefs(db)]);
   const uid = uidOf(db);
+  const targetTables = BACKUP_TABLES.filter((t) => t !== "users" && data.tables[t] !== undefined);
+  const pragmaCols = new Map(await Promise.all(targetTables.map(async (t) => [
+    t,
+    (await db.prepare(`PRAGMA table_info(${t})`).all()).results.map((c) => c.name),
+  ])));
   const plans = [];
-  for (const t of BACKUP_TABLES) {
-    if (t === "users") continue; // 사용자 행은 교체하지 않는다 (세션·FK 유지)
+  for (const t of targetTables) {
     const rows = data.tables[t];
-    if (rows === undefined) continue;
     if (!Array.isArray(rows)) {
       return json({ error: `백업 테이블 형식이 올바르지 않습니다: ${t}` }, 400);
     }
-    const cols = (await db.prepare(`PRAGMA table_info(${t})`).all()).results
-      .map((c) => c.name);
+    const cols = pragmaCols.get(t) || [];
     if (!cols.length) continue;
     const hasUserId = cols.includes("user_id");
     for (const row of rows) {
@@ -419,7 +422,7 @@ export async function handleLogoutAll(env, db) {
 
 
 export async function handlePerfSample(request, db) {
-  const body = await request.json().catch(() => ({}));
+  const body = await parseJsonBody(request, 16 * 1024).catch(() => ({}));
   const sample = {
     ttfb_ms: perfInt(body?.ttfb_ms, 60000),
     api_ms: perfInt(body?.api_ms, 60000),
@@ -501,7 +504,7 @@ export async function handleWeeklyDoc(request, env, db, actor) {
   if (!manual) {
     // 주간 문서는 date = monday(YYYY-MM-DD)로 저장되므로 idx_notes_user_kind(user_id, kind, date)를 직접 탄다.
     const existing = await db.prepare(
-      `SELECT * FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date = ?
+      `SELECT id FROM notes WHERE user_id = ? AND kind = 'admindoc' AND date = ?
        ORDER BY id DESC LIMIT 1`).bind(uidOf(db), monday).first();
     if (existing) return json({ ok: true, created: false, id: existing.id, week_key: monday });
   }
@@ -639,5 +642,57 @@ export async function handleWeeklyDoc(request, env, db, actor) {
     ...(prevDoc?.id ? { prev_doc_id: prevDoc.id, prev_doc_title: prevDocTitle } : {}),
     perf_values: perfValues, perf_prev_values: prevValues, perf_improvement: improvement,
   });
+}
+
+export async function handleClientError(request, db, actor) {
+  let body = {};
+  try {
+    body = await parseJsonBody(request, 16 * 1024);
+  } catch (e) {
+    if (e instanceof HttpError && e.status === 413) {
+      return json({ error: e.message }, 413);
+    }
+  }
+  const message = String(body?.message || "").trim().slice(0, 1000);
+  if (/^ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(message)) {
+    return json({ ok: true, ignored: true });
+  }
+  if (message) {
+    const ctxLabel = [body?.context, body?.path].filter(Boolean).join(" ").slice(0, 160);
+    await recordApiErrorThrottled(db, {
+      root: "client-error", method: "POST", actor, status: null,
+      message: ctxLabel ? `[${ctxLabel}] ${message}` : message,
+      stack: String(body?.stack || "").slice(0, 4000),
+    });
+  }
+  return json({ ok: true });
+}
+
+export async function handleAdminPasskeys(request, db, segs) {
+  if (segs.length === 2 && request.method === "GET") {
+    const rows = (await db.prepare(
+      "SELECT id, credential_id, transports, counter, created_at FROM passkeys WHERE user_id = ? ORDER BY id"
+    ).bind(uidOf(db)).all()).results;
+    return json({ passkeys: rows.map((r) => ({
+      id: r.id, tail: String(r.credential_id || "").slice(-6),
+      transports: r.transports, counter: r.counter, created_at: r.created_at,
+    })) });
+  }
+  if (segs.length === 3 && request.method === "DELETE") {
+    const pkId = parsePositiveInt(segs[2]);
+    if (!pkId) return json({ error: "bad id" }, 400);
+    const cnt = await db.prepare("SELECT COUNT(*) AS c FROM passkeys WHERE user_id = ?")
+      .bind(uidOf(db)).first();
+    if ((cnt?.c || 0) <= 1) return json({ error: "마지막 패스키는 삭제할 수 없습니다." }, 400);
+    const del = await db.prepare("DELETE FROM passkeys WHERE user_id = ? AND id = ?")
+      .bind(uidOf(db), pkId).run();
+    if (!del.meta?.changes) return json({ error: "not found" }, 404);
+    await recordHistory(db, {
+      actor: "사용자", entity: "passkeys", entityId: pkId,
+      menu: "인증", title: "패스키 삭제", action: "삭제",
+    }).catch(() => {});
+    return json({ ok: true });
+  }
+  return null;
 }
 

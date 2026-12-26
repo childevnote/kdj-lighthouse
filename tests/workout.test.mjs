@@ -141,9 +141,11 @@ check("자극 비율 DB 우선·폴백", (() => {
     && fDb.find((r) => r.part === "대흉근 중부").fatigue > 0
     && fDb.find((r) => r.part === "삼두근 장두").fatigue > 0;
 })());
-const catalog = JSON.parse(readFileSync(new URL("../public/data/default_exercises.json", import.meta.url), "utf8").replace(/^\uFEFF/,""));
-const rawCatalog = JSON.parse(readFileSync(new URL("../public/data/raw_scraped_exercises.json", import.meta.url), "utf8"));
-check("기본 운동 DB 파일", catalog.length === 639 && rawCatalog.length === 593 && catalog[0].names.ko);
+const rawCatalogText = readFileSync(new URL("../public/data/default_exercises.json", import.meta.url), "utf8");
+const catalog = JSON.parse(rawCatalogText);
+check("기본 운동 DB 파일 (통합·경량화)",
+  !rawCatalogText.startsWith("\uFEFF") && catalog.length === 657 && catalog[0].names.ko
+  && Buffer.byteLength(rawCatalogText) < 80 * 1024);
 const workoutSrc = readFileSync(new URL("../public/js/views/workout.js", import.meta.url), "utf8");
 check("자극 비율 막대·피로도 근거 명시", workoutSrc.includes("workout-muscle-bar")
   && workoutSrc.includes("IUSCA") && workoutSrc.includes("default_exercises.json"));

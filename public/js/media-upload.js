@@ -64,20 +64,9 @@ function blobToBase64(blob) {
   });
 }
 
-const libPromises = {};
-function loadLib(src, globalName) {
-  if (window[globalName]) return Promise.resolve(window[globalName]);
-  libPromises[src] ||= new Promise((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = src;
-    s.onload = () => (window[globalName]
-      ? resolve(window[globalName])
-      : reject(new Error("변환 라이브러리를 불러오지 못했습니다")));
-    s.onerror = () => reject(new Error("변환 라이브러리를 불러오지 못했습니다"));
-    document.head.appendChild(s);
-  });
-  return libPromises[src];
-}
+import { loadExternalScript } from "./domain/finance-math.js";
+const loadLib = (src, globalName) =>
+  loadExternalScript(src, globalName, "변환 라이브러리를 불러오지 못했습니다");
 
 function postFile(payload, onProgress) {
   const body = JSON.stringify(payload);

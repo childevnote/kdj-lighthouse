@@ -239,9 +239,9 @@ export function showWorkoutShareModal(basePayload) {
         </div>
         <p class="card-desc workout-share-status" data-workout-share-status aria-live="polite">사진 배경 밝기에 맞춰 흰색/검정 텍스트를 전환할 수 있습니다.</p>
       </div>`,
+    onClose: revokePreview,
   });
   const modal = $("#info-modal");
-  modal?.addEventListener("close", revokePreview, { once: true });
   const imgEl = modal?.querySelector("[data-workout-share-img]");
   const stageEl = modal?.querySelector("[data-workout-share-stage]");
   const statusEl = modal?.querySelector("[data-workout-share-status]");

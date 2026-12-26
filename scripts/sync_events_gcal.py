@@ -91,6 +91,7 @@ def main():
 
     rows.sort(key=lambda r: r[1])
     lines = ["-- 일정 동기화 (구글 캘린더, user_id=1, 전체 교체, 완료/데이트/중요도/집중 보존)",
+             "BEGIN TRANSACTION;",
              "CREATE TEMP TABLE done_backup AS SELECT notion_url FROM events WHERE user_id = 1 AND done = 1;",
              "CREATE TEMP TABLE pri_backup AS SELECT notion_url, priority, focus FROM events WHERE user_id = 1 AND notion_url IS NOT NULL AND (priority IS NOT NULL OR focus IS NOT NULL);",
              # 데이트는 구글 캘린더에선 약속 캘린더에 있어 복사 시 약속으로 들어옴 → 기존 데이트 분류 보존
@@ -110,6 +111,7 @@ def main():
     lines.append("DROP TABLE pri_backup;")
     lines.append("UPDATE events SET category = '데이트' WHERE user_id = 1 AND notion_url IN (SELECT notion_url FROM date_backup);")
     lines.append("DROP TABLE date_backup;")
+    lines.append("COMMIT;")
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"일정 총 {len(rows)}건 ({lo} ~ {hi}) → {out}")
     return 0

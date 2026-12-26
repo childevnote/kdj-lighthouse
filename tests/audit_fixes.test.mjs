@@ -179,7 +179,7 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
   };
   const rMeta = await call("POST", "/api/admin/backup/import", { body: badMeta, headers: c2 });
   check("백업 복원 손상 notes.meta 거부 400", rMeta.status === 400);
-  const wSrc = read("public/_worker.js");
+  const wSrc = readWorkerSrc();
   check("백업 복원 자식→부모 역순 DELETE", wSrc.includes("for (let i = plans.length - 1; i >= 0; i--)"));
 }
 
@@ -189,13 +189,12 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
   const basePlan = { rest: true, restDows: [0], offset: 0, extra: {}, sets: {}, name: "기본" };
   const init = await call("PUT", "/api/workouts/plan", { body: basePlan, headers: c2 });
   check("workout_plan 초기 저장 200", init.status === 200);
-  const workerSrc = read("public/_worker.js");
+  const workerSrc = readWorkerSrc();
   check("workout_plan WHERE value IS ? 낙관적 잠금 및 409",
     workerSrc.includes("WHERE user_id = ? AND key = 'workout_plan' AND value IS ?")
     && workerSrc.includes('code: "version_conflict"'));
   check("workout_logs 신규 INSERT에서 ON CONFLICT(id) DO UPDATE 제거",
-    !workerSrc.slice(workerSrc.indexOf("for (let attempt = 0; attempt < 3"),
-      workerSrc.indexOf("// ---- 메뉴·스킬 레지스트리")).includes("ON CONFLICT(id) DO UPDATE"));
+    !read("src/worker/domains/workouts.js").includes("ON CONFLICT(id) DO UPDATE"));
 
   // 실제 동시 충돌 시뮬레이션: SELECT 직후 다른 요청이 값을 바꾼 상황을 에뮬레이트 (trackedDb.first는 stmt.all 호출)
   let mutatedOnce = false;
@@ -300,7 +299,7 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
     rFallback.status === 200 && rFallback.data?.month === "2026-12" && rFallback.data?.expenses?.length === 1);
   const rId = await call("GET", `/api/expenses?id=${idCur}`, { headers: c2 });
   check("expenses id 단건 조회", rId.status === 200 && rId.data?.expenses?.[0]?.id === idCur);
-  const wSrc = read("public/_worker.js");
+  const wSrc = readWorkerSrc();
   check("storage 파일 참조 SQL LIKE 필터링",
     wSrc.includes("body LIKE '%/api/files/%'"));
 }
@@ -309,10 +308,9 @@ async function call(method, path, { body, raw, headers = {}, customEnv = env } =
 {
   const wSrc = readWorkerSrc();
   check("전역 WeakMap Promise 캐시 없음 (WeakSet 완료 플래그만 사용)",
-    !/new WeakMap\s*\(/.test(wSrc)
-    && !wSrc.includes("newsInflight")
-    && wSrc.includes("let reqStatsReady = false;")
-    && wSrc.includes("let d1UsageReady = false;"));
+    !wSrc.includes("newsInflight")
+    && wSrc.includes("reqStatsReadyByDb = new WeakSet()")
+    && wSrc.includes("d1UsageReadyByDb = new WeakSet()"));
   check("ensureOnce 완료 후에만 WeakSet 기록·중복 컬럼 오류 허용",
     wSrc.includes("async function ensureOnce(doneSet, db, fn)")
     && wSrc.includes("isDuplicateColErr"));

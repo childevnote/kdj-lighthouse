@@ -40,7 +40,7 @@ import {
   ensureShortcutTokens,
   ensureBenefitLedger,
 } from "../lib/schema.js";
-import { fetchTableCounts } from "../lib/telemetry.js";
+import { ADMIN_TABLES, fetchTableCounts, flushTelemetry } from "../lib/telemetry.js";
 
 // ---- Files (노션 이관 파일 서빙 · 편집기 미디어 업로드) ----
 // 업로드는 세션 전용 (files는 토큰 허용 목록에 없음). 원본 그대로 저장하되
@@ -105,6 +105,32 @@ export async function handleFileUpload(request, db, actor, env) {
   }
 }
 
+function parseByteRange(rangeHeader, totalSize) {
+  const m = String(rangeHeader || "").match(/^bytes=(\d*)-(\d*)$/);
+  if (!m || (!m[1] && !m[2])) return null;
+  const start = m[1] ? Number(m[1]) : Math.max(totalSize - Number(m[2]), 0);
+  const end = m[1] && m[2] ? Math.min(Number(m[2]), totalSize - 1) : totalSize - 1;
+  if (!totalSize || start > end || start >= totalSize) return { invalid: true, totalSize };
+  return { start, end, len: end - start + 1, totalSize };
+}
+
+function rangeResponse(body, headers, spec) {
+  if (spec.invalid) {
+    return new Response(null, {
+      status: 416,
+      headers: { ...headers, "content-range": `bytes */${spec.totalSize}` },
+    });
+  }
+  return new Response(body, {
+    status: 206,
+    headers: {
+      ...headers,
+      "content-range": `bytes ${spec.start}-${spec.end}/${spec.totalSize}`,
+      "content-length": String(spec.len),
+    },
+  });
+}
+
 export async function handleFiles(request, db, segs, actor, env) {
   if (request.method === "POST" && segs.length === 1) {
     return handleFileUpload(request, db, actor, env);
@@ -133,35 +159,22 @@ export async function handleFiles(request, db, segs, actor, env) {
     headers["content-security-policy"] = "sandbox";
   }
   const range = request.headers.get("range") || "";
-  const m = range.match(/^bytes=(\d*)-(\d*)$/);
   // R2 저장본 우선 서빙 (Range 포함)
   if (row.r2_key && env?.FILES_BUCKET) {
     const bucket = env.FILES_BUCKET;
-    if (m && (m[1] || m[2])) {
+    if (range) {
       let totalSize = Number(row.size);
       if (!Number.isFinite(totalSize) || totalSize <= 0) {
         const head = typeof bucket.head === "function" ? await bucket.head(row.r2_key) : null;
         totalSize = Number(head?.size || 0);
       }
-      let start = m[1] ? Number(m[1]) : Math.max(totalSize - Number(m[2]), 0);
-      let end = m[1] && m[2] ? Math.min(Number(m[2]), totalSize - 1) : totalSize - 1;
-      if (!totalSize || start > end || start >= totalSize) {
-        return new Response(null, {
-          status: 416,
-          headers: { ...headers, "content-range": `bytes */${totalSize}` },
-        });
+      const spec = parseByteRange(range, totalSize);
+      if (spec) {
+        if (spec.invalid) return rangeResponse(null, headers, spec);
+        const obj = await bucket.get(row.r2_key, { range: { offset: spec.start, length: spec.len } });
+        if (!obj) return json({ error: "not found" }, 404);
+        return rangeResponse(obj.body, headers, spec);
       }
-      const len = end - start + 1;
-      const obj = await bucket.get(row.r2_key, { range: { offset: start, length: len } });
-      if (!obj) return json({ error: "not found" }, 404);
-      return new Response(obj.body, {
-        status: 206,
-        headers: {
-          ...headers,
-          "content-range": `bytes ${start}-${end}/${totalSize}`,
-          "content-length": String(len),
-        },
-      });
     }
     const obj = await bucket.get(row.r2_key);
     if (obj) {
@@ -173,24 +186,9 @@ export async function handleFiles(request, db, segs, actor, env) {
   }
   const bytes = b64ToBytes(row.data || "");
   // 동영상 탐색(seek)용 Range 응답
-  if (m && (m[1] || m[2])) {
-    let start = m[1] ? Number(m[1]) : Math.max(bytes.length - Number(m[2]), 0);
-    let end = m[1] && m[2] ? Math.min(Number(m[2]), bytes.length - 1) : bytes.length - 1;
-    if (start > end || start >= bytes.length) {
-      return new Response(null, {
-        status: 416,
-        headers: { ...headers, "content-range": `bytes */${bytes.length}` },
-      });
-    }
-    const slice = bytes.subarray(start, end + 1);
-    return new Response(slice, {
-      status: 206,
-      headers: {
-        ...headers,
-        "content-range": `bytes ${start}-${end}/${bytes.length}`,
-        "content-length": String(slice.length),
-      },
-    });
+  const spec = parseByteRange(range, bytes.length);
+  if (spec) {
+    return rangeResponse(spec.invalid ? null : bytes.subarray(spec.start, spec.end + 1), headers, spec);
   }
   headers["content-length"] = String(bytes.length);
   return new Response(bytes, { headers });
@@ -246,6 +244,7 @@ async function backfillFileRefsIfNeeded(db) {
 }
 
 export async function handleAdminStorage(db, env) {
+  await flushTelemetry(env).catch(() => {});
   await Promise.all([ensureHistory(db), ensureRegistry(db), ensureAssets(db), ensureWorkouts(db),
     ensureShortcutTokens(db), ensureBenefitLedger(db), ensureIdempotency(db), ensureAuthAttempts(db),
     ensureFilesSchema(db), ensureFileRefs(db)]);
@@ -407,7 +406,7 @@ export async function handleAdminMigrateR2(request, db, env) {
   }
   await ensureFilesSchema(db);
   const body = await parseJsonBody(request).catch(() => ({}));
-  const limit = Math.min(Math.max(parsePositiveInt(body?.limit) || 20, 1), 50);
+  const limit = Math.min(Math.max(parsePositiveInt(String(body?.limit ?? "")) || 20, 1), 50);
   const rows = (await db.prepare(
     `SELECT id, mime, data FROM files
      WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL

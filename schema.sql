@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS transactions (
 );
 CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date);
 CREATE INDEX IF NOT EXISTS idx_tx_user_type ON transactions(user_id, type);
+CREATE INDEX IF NOT EXISTS idx_tx_user_type_date ON transactions(user_id, type, date DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,7 +80,6 @@ CREATE TABLE IF NOT EXISTS reports (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (user_id, date, kind)
 );
-CREATE INDEX IF NOT EXISTS idx_reports_user_date ON reports(user_id, date);
 
 -- 개인 단계 기본 사용자 (id=1). 이메일은 배포 후 실제 값으로 교체.
 INSERT OR IGNORE INTO users (id, email, display_name) VALUES (1, 'owner@example.com', 'kim');
@@ -241,7 +241,12 @@ CREATE INDEX IF NOT EXISTS idx_history_user_id ON history(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_history_user_created ON history(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_history_user_actor_created ON history(user_id, actor, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_history_user_actor_entity_created ON history(user_id, actor, entity, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_history_user_menu ON history(user_id, menu);
+CREATE INDEX IF NOT EXISTS idx_history_user_menu ON history(user_id, menu, id DESC);
+CREATE INDEX IF NOT EXISTS idx_history_user_entity_eid_id ON history(user_id, entity, entity_id, id);
+CREATE INDEX IF NOT EXISTS idx_notes_user_kind_unpinned_date ON notes(user_id, kind, date DESC, id DESC) WHERE pinned_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_settings_key_user ON settings(key, user_id);
+CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(lower(email));
+CREATE INDEX IF NOT EXISTS idx_files_user_unmigrated ON files(user_id, id) WHERE r2_key IS NULL AND data IS NOT NULL AND data <> '';
 
 CREATE TABLE IF NOT EXISTS registry (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -365,7 +370,6 @@ CREATE TABLE IF NOT EXISTS workout_logs (
   updated_at TEXT NOT NULL,
   UNIQUE(user_id, date, exercise, set_no)
 );
-CREATE INDEX IF NOT EXISTS idx_workout_logs_user_date ON workout_logs(user_id, date);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_logs_user_date_exid_set
   ON workout_logs(user_id, date, exercise_id, set_no) WHERE exercise_id IS NOT NULL;
 

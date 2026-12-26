@@ -9,30 +9,31 @@
 """
 import json
 import os
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import CF_ACCOUNT_ID, _get_cf_call  # noqa: E402
 from site_api import put  # noqa: E402
 
-ACCOUNT_ID = "9bd99494908933be06b6c04849f3ddc4"
-PROJECT = "kdj-lighthouse"
-CF_PY = os.path.expanduser("~/workspace/custom-connectors/custom.cloudflare/bin/cf.py")
+PROJECT = os.environ.get("CF_PAGES_PROJECT", "kdj-lighthouse")
 PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
 
 
 def builds_this_month(month):
+    if not CF_ACCOUNT_ID:
+        raise RuntimeError("CF_ACCOUNT_ID 환경변수가 필요합니다.")
+    cf_call = _get_cf_call()
     count = 0
     page = 1
     while True:
-        out = subprocess.check_output(
-            ["python3", CF_PY, "GET",
-             f"/accounts/{ACCOUNT_ID}/pages/projects/{PROJECT}/deployments"
-             f"?per_page=25&page={page}"],
-            text=True)
-        result = json.loads(out).get("result") or []
+        res = cf_call(
+            "GET",
+            f"/accounts/{CF_ACCOUNT_ID}/pages/projects/{PROJECT}/deployments"
+            f"?per_page=25&page={page}",
+        )
+        result = res.get("result") or []
         if not result:
             break
         count += sum(1 for d in result if d["created_on"].startswith(month))

@@ -1,5 +1,4 @@
 import { DEFAULT_USER_ID } from "../config.js";
-import { json } from "../lib/http.js";
 import { uidOf } from "../lib/db.js";
 import { recordApiErrorThrottled } from "../lib/telemetry.js";
 
@@ -14,7 +13,14 @@ import { recordApiErrorThrottled } from "../lib/telemetry.js";
 
 const NEWS_FRESH_MS = 30 * 60 * 1000;
 const NEWS_STALE_MS = 6 * 60 * 60 * 1000;
+const NEWS_CACHE_MAX = 32;
 const newsCache = new Map(); // tab -> { at, data } (isolate 메모리)
+function setNewsCache(key, entry) {
+  if (newsCache.size >= NEWS_CACHE_MAX && !newsCache.has(key)) {
+    newsCache.delete(newsCache.keys().next().value);
+  }
+  newsCache.set(key, entry);
+}
 const NEWS_LIMIT = 7;
 const NEWS_ITEMS_PER_SOURCE = 12;
 
@@ -395,7 +401,7 @@ async function refreshNews(tab, origin, db = null) {
   const scopeKey = newsScopeKey(tab, db);
   const data = await fetchNewsTab(tab, db);
   const entry = { at: Date.now(), data };
-  newsCache.set(scopeKey, entry);
+  setNewsCache(scopeKey, entry);
   await writeNewsEdgeCache(origin, scopeKey, entry);
   return entry;
 }
@@ -473,7 +479,7 @@ export async function getNews(tab, { ctx = null, origin = "https://kdj-lighthous
   if (fromDb) return fromDb;
   const scopeKey = newsScopeKey(tab, db);
   let entry = newsCache.get(scopeKey) || await readNewsEdgeCache(origin, scopeKey);
-  if (entry && !newsCache.has(scopeKey)) newsCache.set(scopeKey, entry);
+  if (entry && !newsCache.has(scopeKey)) setNewsCache(scopeKey, entry);
   const age = entry ? Date.now() - entry.at : Infinity;
   if (entry && age < NEWS_FRESH_MS) return entry.data;
   if (entry && age < NEWS_STALE_MS) {

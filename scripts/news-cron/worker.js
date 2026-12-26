@@ -138,7 +138,9 @@ export const NEWS_DDL = `CREATE TABLE IF NOT EXISTS news_items (
 
 // 기존 테이블(link 단독 UNIQUE 또는 user_id 없는 (tab, link) UNIQUE)을
 // (user_id, tab, link) UNIQUE 구조로 무중단 이관한다. 중단돼도 다음 실행에서 복구한다.
+const newsSchemaReadyByDb = new WeakSet();
 export async function ensureNewsSchema(db) {
+  if (db && newsSchemaReadyByDb.has(db)) return;
   const ensureIndexes = async () => {
     await db.prepare(
       "CREATE INDEX IF NOT EXISTS idx_news_items_collected ON news_items(collected_at)"
@@ -171,18 +173,21 @@ export async function ensureNewsSchema(db) {
   if (staged && !cur) {
     await db.prepare("ALTER TABLE news_items_new RENAME TO news_items").run();
     await ensureIndexes();
+    if (db) newsSchemaReadyByDb.add(db);
     return;
   }
   if (staged && cur) {
     await copyIntoNew(cur.sql);
     await ensureIndexes();
+    if (db) newsSchemaReadyByDb.add(db);
     return;
   }
-  if (!cur) { await db.prepare(NEWS_DDL).run(); await ensureIndexes(); return; }
+  if (!cur) { await db.prepare(NEWS_DDL).run(); await ensureIndexes(); if (db) newsSchemaReadyByDb.add(db); return; }
   if (/link TEXT NOT NULL UNIQUE/.test(cur.sql || "") || !/\buser_id\b/.test(cur.sql || "")) {
     await db.prepare(NEWS_DDL.replace("news_items", "news_items_new")).run();
     await copyIntoNew(cur.sql);
     await ensureIndexes();
+    if (db) newsSchemaReadyByDb.add(db);
     return;
   }
   for (const col of ["rank", "batch"]) {
@@ -190,13 +195,16 @@ export async function ensureNewsSchema(db) {
     catch { /* 이미 있음 */ }
   }
   await ensureIndexes();
+  if (db) newsSchemaReadyByDb.add(db);
 }
 
 function decodeXmlEntities(s) {
+  const safeCodePoint = (n) =>
+    (Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "");
   return String(s ?? "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => safeCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => safeCodePoint(Number(d)))
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
     .replace(/&nbsp;/g, " ")

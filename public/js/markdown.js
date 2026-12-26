@@ -4,7 +4,7 @@ import { embedSrc } from "./rich.js";
 
 const MD_BLOCK_TAGS = ["callout", "toggle", "columns", "column", "tabs", "tab", "quote", "sync-block", "template-button"];
 
-// 텍스트 색상/배경색: <span style="color:#e03e3e"> / background-color만 허용 (팔레트 hex)
+// 텍스트 색상/배경색: <span style="color:#d44c47"> / background-color만 허용 (팔레트 hex)
 export const TEXT_COLORS = [
   ["기본", ""], ["회색", "#787774"], ["갈색", "#9f6b53"], ["주황", "#d9730d"],
   ["노랑", "#cb912f"], ["초록", "#448361"], ["파랑", "#337ea9"], ["보라", "#9065b0"],
@@ -66,7 +66,10 @@ export function mdInline(s) {
     /\[([^\]]+)\]\((https?:[^)\s]+|\/api\/files\/\d+)\)/g,
     (m, label, url) => hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
   );
-  // 4) 강조·취소선·서식 태그·미허용 태그 제거·인라인 수식
+  // 3.5) 인라인 수식 $...$를 강조 치환보다 먼저 격리해 수식 안 *·_가 <em>/<strong>로 깨지지 않게 보호
+  t = t.replace(/\$([^$\n]+)\$/g,
+    (m, tex) => hold(`<span class="md-math-inline" data-tex="${tex.replace(/"/g, "&quot;")}">${tex}</span>`));
+  // 4) 강조·취소선·서식 태그·미허용 태그 제거
   t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   t = t.replace(/__([^_]+)__/g, "<strong>$1</strong>");
   t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
@@ -76,9 +79,6 @@ export function mdInline(s) {
   t = t.replace(/&lt;(?:i|em)&gt;(.*?)&lt;\/(?:i|em)&gt;/g, "<em>$1</em>");
   t = t.replace(/&lt;br\s*\/?&gt;/g, "<br>");
   t = t.replace(/&lt;\/?[a-zA-Z][^&]*?&gt;/g, "");
-  // 인라인 수식 $...$ (KaTeX 없이 이탤릭 수식체로; 숫자 단독/통화 표기 제외)
-  t = t.replace(/\$([^$\n]+)\$/g,
-    (m, tex) => `<span class="md-math-inline" data-tex="${tex.replace(/"/g, "&quot;")}">${tex}</span>`);
   // 5) 플레이스홀더 복원 (중첩 복원을 위해 역순 치환)
   const todoRe = new RegExp(`${mark}D(\\d+)${mark}`, "g");
   t = t.replace(todoRe, (m, i) => todoPlaceholders[Number(i)] || "");

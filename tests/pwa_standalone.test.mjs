@@ -26,8 +26,9 @@ check("index: viewport-fit=cover 유지, 확대 금지 속성 없음",
   html.includes("viewport-fit=cover") && !/maximum-scale|user-scalable/.test(html));
 check("manifest: standalone·scope·id·아이콘",
   manifest.display === "standalone" && manifest.scope === "/" && manifest.id === "/" &&
-  manifest.icons.some((i) => i.sizes === "512x512") &&
-  manifest.icons.every((i) => i.purpose === "any"));
+  manifest.icons.some((i) => i.sizes === "512x512" && i.purpose === "any") &&
+  manifest.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable") &&
+  manifest.icons.every((i) => ["any", "maskable"].includes(i.purpose)));
 
 const pwa = css.slice(css.lastIndexOf("iOS 홈 화면 웹앱"));
 check("CSS: 100dvh 높이", pwa.includes("min-height: 100dvh") && pwa.includes("height: 100dvh"));
