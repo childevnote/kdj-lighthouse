@@ -206,6 +206,29 @@ const omPlace = (temp, code) => ({
   check("데이터 없음 502", r.status === 502);
 }
 
+// 3-1) 타임아웃 AbortSignal 전달 + 타임아웃·깨진 JSON 폴백
+{
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const { call } = await freshWorker("timeout-json", {
+    WEATHERKIT_TEAM_ID: "TEAM123456", WEATHERKIT_SERVICE_ID: "com.example.weather",
+    WEATHERKIT_KEY_ID: "KEY1234567",
+    WEATHERKIT_PRIVATE_KEY: privateKey.export({ type: "pkcs8", format: "pem" }),
+  });
+  const signals = [];
+  mockFetch((url, opts) => {
+    const tag = url.includes("weatherkit") ? "weatherkit" : url.includes("open-meteo") ? "open-meteo" : "wttr";
+    signals.push([tag, opts?.signal instanceof AbortSignal]);
+    if (tag === "weatherkit") throw new DOMException("The operation timed out.", "TimeoutError");
+    if (tag === "open-meteo") return new Response("<html>503</html>", { status: 200 });
+    return new Response("{invalid", { status: 200, headers: { "content-type": "application/json" } });
+  });
+  const r = await call("GET", "/api/weather");
+  check("날씨 외부 호출 3종 모두 AbortSignal 타임아웃 전달",
+    ["weatherkit", "open-meteo", "wttr"].every((t) => signals.some(([tag, ok]) => tag === t && ok)),
+    JSON.stringify(signals));
+  check("날씨 타임아웃 + 깨진 응답 전부 실패 → 502", r.status === 502, JSON.stringify(r.data));
+}
+
 globalThis.fetch = realFetch;
 
 // 4) 홈/주식 상단 개편 (정적 검증)

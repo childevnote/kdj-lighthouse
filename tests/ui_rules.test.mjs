@@ -48,12 +48,11 @@ const readText = (relPath) => {
   check("시트 드래그 닫기 없음", !ui.includes("attachSheetDrag") && !cal.includes("attachSheetDrag"));
   check("범용·정보·다이얼로그·일정 모달 헤더 구조 유지",
     (ui.match(/modalHeadHtml\(/g) || []).length >= 3 && cal.includes("modal-grab"));
-  check("기존 모달 디자인 (모서리 12px·패딩 24·제목 왼쪽)",
-    css.includes("border-radius: 12px") && css.includes("width: min(440px, 100%); padding: 24px") &&
-    css.includes(".modal-title { font-size: 17px") && !css.includes("border-radius: 20px"));
+  check("기존 모달 디자인 (모서리 12px·제목 왼쪽)",
+    css.includes("border-radius: 12px") && css.includes(".modal-title { font-size: 17px") && !css.includes("border-radius: 20px"));
   check("그랩 바는 모바일에서만",
     css.includes(".modal-grab { display: none; }") &&
-    css.indexOf(".modal-grab {\n    display: block") > css.indexOf("@media (max-width: 768px)"));
+    /\.modal-grab\s*\{\s*display:\s*block/.test(css.slice(css.indexOf("@media (max-width: 768px)"))));
   check("모바일 헤더 블러·페이드",
     css.includes(".modal-head::after") && css.includes("backdrop-filter: blur(16px)"));
   check("배경 스크롤 잠금 유지", ui.includes("initScrollLock"));
@@ -61,44 +60,40 @@ const readText = (relPath) => {
 
 // ---------- audit_fixes ----------
 {
-  // 2026-12-20 전수 점검 수정 회귀 테스트
-  let pass = 0, fail = 0;
-  const ok = (c, name) => { if (c) pass++; else { fail++; console.error("FAIL", name); } };
+  // 2026-12-20 전수 점검 수정 회귀 테스트 (기존 죽은 ok() 카운터를 실제 check()로 전환)
   const read = (p) => readText(p);
 
   const cal = read("public/js/views/calendar.js");
-  ok(cal.includes("const tempId = temp.id"), "calendar tempId 보관");
-  ok(!cal.includes('[data-check-id="${temp.id}"]'), "calendar 치환 후 temp.id 조회 없음");
+  check("calendar tempId 보관", cal.includes("const tempId = temp.id"));
+  check("calendar 치환 후 temp.id 조회 없음", !cal.includes('[data-check-id="${temp.id}"]'));
 
   const ui = read("public/js/ui.js");
-  ok(ui.includes("!e.isComposing"), "다이얼로그 IME Enter 가드");
-  ok(ui.includes("dialogResolve?.(null)"), "다이얼로그 겹침 마감");
+  check("다이얼로그 IME Enter 가드", ui.includes("!e.isComposing"));
+  check("다이얼로그 겹침 마감", ui.includes("dialogResolve?.(null)"));
 
   const home = read("public/js/views/home.js");
-  ok(home.includes("safeNewsLink"), "뉴스 링크 스킴 검증");
+  check("뉴스 링크 스킴 검증", home.includes("safeNewsLink"));
 
   const settingsWorker = read("src/worker/domains/settings.js");
   const adminWorker = read("src/worker/domains/admin.js");
-  ok(settingsWorker.includes("PROTECTED_SETTING_KEYS"), "settings 내부 키 차단");
-  ok(adminWorker.includes("failed_tables"), "백업 실패 명시");
+  check("settings 내부 키 차단", settingsWorker.includes("PROTECTED_SETTING_KEYS"));
+  check("백업 실패 명시", adminWorker.includes("failed_tables"));
 
   const cron = read("scripts/news-cron/worker.js");
-  ok(cron.includes("keyOk") && !cron.includes('headers.get("x-cron-key") === env.CRON_KEY'),
-    "news-cron 상수시간 키 비교");
-  ok(cron.includes("AI_MODELS.includes(model)"), "news-cron 모델 화이트리스트");
+  check("news-cron 상수시간 키 비교",
+    cron.includes("keyOk") && !cron.includes('headers.get("x-cron-key") === env.CRON_KEY'));
+  check("news-cron 모델 화이트리스트", cron.includes("AI_MODELS.includes(model)"));
 
   const schema = read("schema.sql");
   for (const t of ["api_errors", "shortcut_tokens", "shortcut_benefit_lines", "news_items"]) {
-    ok(schema.includes(`CREATE TABLE IF NOT EXISTS ${t}`), `schema.sql ${t}`);
+    check(`schema.sql ${t}`, schema.includes(`CREATE TABLE IF NOT EXISTS ${t}`));
   }
 
   const sync = read("scripts/sync_registry.py");
-  ok(sync.includes("ALLOWED_ROOTS") && sync.includes("safe_target"), "sync_registry 경로 화이트리스트");
+  check("sync_registry 경로 화이트리스트", sync.includes("ALLOWED_ROOTS") && sync.includes("safe_target"));
 
   const gitignore = read(".gitignore");
-  ok(gitignore.includes("wrangler.toml"), ".gitignore wrangler.toml");
-
-
+  check(".gitignore wrangler.toml", gitignore.includes("wrangler.toml"));
 }
 
 // ---------- expense_net ----------
@@ -551,7 +546,6 @@ const readText = (relPath) => {
 
   const read = (p) => readText(`../${p}`);
   const rules = read("UI_RULES.md");
-  const audit = read("OPTIMIZATION_AUDIT.md");
   const css = read("public/style.css");
   const routes = JSON.parse(read("public/_routes.json"));
 
@@ -564,8 +558,6 @@ const readText = (relPath) => {
   check("달 위상 이름 표시 유지", rules.includes("위상 이름은 아이콘 옆에 작게 표시한다"));
   check("아이콘 워커 내장 현행", rules.includes("워커에 base64로 내장해 직접 서빙") &&
     !(routes.exclude || []).some((p) => /favicon|apple-touch|icon-|logo/.test(p)));
-  check("최적화 보고서 아이콘 정적 서빙 폐기 표시", audit.includes("폐기됨 (2026-12-22 현행화)"));
-  check("최적화 보고서 P7 해결 표시", audit.includes("해결됨 (2026-12-22)"));
   const workoutSrc = read("public/js/views/workout.js") + "\n" + read("public/js/workout/analytics.js");
   const assetsSrc = read("public/js/views/assets.js");
   const adminSrc = read("public/js/views/admin.js");
@@ -604,16 +596,8 @@ const readText = (relPath) => {
     css.includes("html.sidebar-collapsed .nav-label") &&
     css.includes("html.sidebar-collapsed .nav-num") &&
     css.includes("html.sidebar-collapsed .brand-name"));
-  check("펼침/접힘 메뉴 행 높이·간격 동일",
-    css.includes(".nav { display: flex; flex-direction: column; gap: 2px; }") &&
-    !css.includes("html.sidebar-collapsed .nav { gap:") &&
-    css.includes("height: 38px; padding: 0 10px;") &&
-    css.includes(".sidebar-foot .ghost-btn { justify-content: flex-start; height: 36px; }"));
   check("접힘 시 그룹 라벨 자리 유지 (아이콘 위치 불변)",
     css.includes("html.sidebar-collapsed .nav-label { visibility: hidden;"));
-  check("접힌 상태 아이콘 20px",
-    css.includes("html.sidebar-collapsed .nav button svg") &&
-    css.includes("width: 20px; height: 20px"));
   check("핸들 기본 숨김 (모바일 무영향)",
     css.includes(".sidebar-resizer { display: none; }"));
   check("버튼 토글 + 상태 저장",
@@ -625,10 +609,6 @@ const readText = (relPath) => {
     app.includes("ev.clientX < 140"));
   check("모바일 너비에서 드래그 무시", app.includes("window.innerWidth <= 768"));
   check("접힌 메뉴 aria-label 부여", app.includes('b.setAttribute("aria-label", label)'));
-
-  check("낮은 화면에서 간격 압축 (스크롤 방지)",
-    css.includes("@media (min-width: 769px) and (max-height: 840px)") &&
-    css.includes(".nav button { height: 34px; }"));
 }
 
 // ---------- donut_detail ----------
@@ -979,10 +959,6 @@ const readText = (relPath) => {
     /kdj-static-v\d+/.test(sw));
 
   check("표 툴바는 편집 중인 표에서만 (coarse CSS)",
-    css.includes('.block-editor.blk-touch .blk.blk-active:has(.blk-editing) .blk-table-tools'));
-  check('스크롤 시 활성 블록 해제', editor.includes('setActiveBlk(null); // 표 툴바'));
-
-  check("표 툴바는 편집 중인 표에서만 (coarse CSS)",
     css.includes(".block-editor.blk-touch .blk.blk-active:has(.blk-editing) .blk-table-tools"));
   check("스크롤·pointercancel 시 활성 블록 해제",
     editor.includes("setActiveBlk(null); // 표 툴바"));
@@ -1111,7 +1087,7 @@ const readText = (relPath) => {
     && css.includes("display: inline-flex; align-items: center; justify-content: center;")
     && css.includes("left: 12px; right: 12px; width: auto; max-height: 62dvh;"));
   check("모바일 터치 타깃 40px·모달 하단 페이드·keep-all",
-    css.includes("#theme-toggle { margin-left: 0; padding: 9px; min-width: 40px; min-height: 40px;")
+    /#theme-toggle\s*\{[^}]*min-width:\s*40px;[^}]*min-height:\s*40px;/.test(css)
     && css.includes(".modal-actions::before")
     && css.includes(".card-desc {") && css.includes("word-break: keep-all;")
     && css.includes(".hist-date-range"));

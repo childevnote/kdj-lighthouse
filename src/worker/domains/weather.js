@@ -1,3 +1,4 @@
+import { EXTERNAL_FETCH_TIMEOUT_MS } from "../config.js";
 import { json } from "../lib/http.js";
 import { uidOf } from "../lib/db.js";
 
@@ -142,7 +143,10 @@ async function fetchWeatherKit(env, places) {
   for (const p of places) {
     const url = `https://weatherkit.apple.com/api/v1/weather/ko/${p.lat}/${p.lon}` +
       "?dataSets=currentWeather,forecastDaily&timezone=Asia%2FSeoul";
-    const r = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+    const r = await fetch(url, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
+    });
     if (!r.ok) throw new Error(`weatherkit ${r.status}`);
     const d = await r.json();
     const cur = d?.currentWeather || {};
@@ -192,7 +196,7 @@ async function fetchWeatherOpenMeteo(places) {
     "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day" +
     "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset" +
     "&timezone=Asia%2FSeoul&forecast_days=7";
-  const r = await fetch(url);
+  const r = await fetch(url, { signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS) });
   if (!r.ok) throw new Error(`open-meteo ${r.status}`);
   const d = await r.json();
   const list = Array.isArray(d) ? d : [d];
@@ -235,7 +239,7 @@ async function fetchWeatherWttr(places) {
   const locations = [];
   for (const p of places) {
     const r = await fetch(`https://wttr.in/${encodeURIComponent(p.wttr)}?format=j1`,
-      { headers: { "user-agent": "curl/8" } });
+      { headers: { "user-agent": "curl/8" }, signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS) });
     if (!r.ok) throw new Error(`wttr ${r.status}`);
     const d = await r.json();
     const cur = d?.current_condition?.[0] || {};

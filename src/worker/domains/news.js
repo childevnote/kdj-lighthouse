@@ -1,4 +1,4 @@
-import { DEFAULT_USER_ID } from "../config.js";
+import { DEFAULT_USER_ID, EXTERNAL_FETCH_TIMEOUT_MS } from "../config.js";
 import { uidOf } from "../lib/db.js";
 import { recordApiErrorThrottled } from "../lib/telemetry.js";
 
@@ -243,7 +243,7 @@ async function readRssHead(r) {
 async function fetchRssSource(src) {
   const r = await fetch(src.url, {
     headers: { "user-agent": "Mozilla/5.0 (compatible; KDJ-Lighthouse/1.0)" },
-    signal: AbortSignal.timeout(6000),
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
   });
   if (!r.ok) throw new Error(`rss ${r.status}`);
   const text = await readRssHead(r);

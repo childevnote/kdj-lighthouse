@@ -6,6 +6,7 @@ export const DEFAULT_USER_ID = 1;
 export const SESSION_TTL_SEC = 30 * 24 * 3600;
 export const CHALLENGE_TTL_SEC = 5 * 60;
 export const KST_OFFSET_MS = 9 * 3600 * 1000;
+export const EXTERNAL_FETCH_TIMEOUT_MS = 6000;
 
 // CSP: 스크립트는 자기 출처 + 인라인 스크립트 2개(테마 초기화·로그인)의 해시만 허용.
 // 인라인 스크립트를 수정하면 해시도 다시 계산해야 한다 (tests/security_hardening.test.mjs가 검증).

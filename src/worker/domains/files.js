@@ -45,6 +45,88 @@ import { ADMIN_TABLES, fetchTableCounts, flushTelemetry } from "../lib/telemetry
 // ---- Files (노션 이관 파일 서빙 · 편집기 미디어 업로드) ----
 // 업로드는 세션 전용 (files는 토큰 허용 목록에 없음). 원본 그대로 저장하되
 // HEIC/TIFF는 클라이언트가 변환한 WebP 표시본만 받는다 (원본 미보관).
+const ascii = (bytes, start, end) =>
+  String.fromCharCode(...bytes.subarray(start, end));
+const startsWithBytes = (bytes, sig) =>
+  bytes.length >= sig.length && sig.every((v, i) => bytes[i] === v);
+
+// 클라이언트 MIME 위조 방어: 전체 파일 대신 앞 256자(192바이트)만 디코드해 시그니처를 확인한다.
+function matchesMagicBytes(mime, b64Data) {
+  const head = b64ToBytes(b64Data.slice(0, 256));
+  if (!head.length) return false;
+  switch (mime) {
+    case "image/png":
+      return startsWithBytes(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case "image/jpeg":
+      return startsWithBytes(head, [0xff, 0xd8, 0xff]);
+    case "image/gif":
+      return head.length >= 6 && (ascii(head, 0, 6) === "GIF87a" || ascii(head, 0, 6) === "GIF89a");
+    case "image/webp":
+      return head.length >= 12 && ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 12) === "WEBP";
+    case "image/bmp":
+      return startsWithBytes(head, [0x42, 0x4d]);
+    case "image/avif":
+      return head.length >= 12 && ascii(head, 4, 8) === "ftyp"
+        && /^(avif|avis|mif1|msf1)$/.test(ascii(head, 8, 12));
+    case "image/svg+xml": {
+      if (head.includes(0x00)) return false;
+      let text = new TextDecoder().decode(head).replace(/^\uFEFF/, "").trimStart();
+      while (text.startsWith("<?xml") || text.startsWith("<!--")) {
+        const end = text.startsWith("<?xml") ? text.indexOf("?>") : text.indexOf("-->");
+        if (end < 0) return false;
+        text = text.slice(end + (text.startsWith("<?xml") ? 2 : 3)).trimStart();
+      }
+      return /^<svg[\s>/]/i.test(text);
+    }
+    case "video/mp4":
+    case "video/quicktime":
+    case "video/3gpp":
+    case "audio/mp4":
+      return head.length >= 8 && /^(ftyp|moov|mdat|wide|free)$/.test(ascii(head, 4, 8));
+    case "video/webm":
+    case "video/x-matroska":
+    case "audio/webm":
+      return startsWithBytes(head, [0x1a, 0x45, 0xdf, 0xa3]);
+    case "video/x-msvideo":
+      return head.length >= 12 && ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 12) === "AVI ";
+    case "video/x-ms-wmv":
+      return startsWithBytes(head, [0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11]);
+    case "video/mpeg":
+      return startsWithBytes(head, [0x00, 0x00, 0x01, 0xba])
+        || startsWithBytes(head, [0x00, 0x00, 0x01, 0xb3])
+        || (head.length >= 189 && head[0] === 0x47 && head[188] === 0x47);
+    case "application/pdf":
+      return head.length >= 5 && ascii(head, 0, 5) === "%PDF-";
+    case "application/zip":
+      return startsWithBytes(head, [0x50, 0x4b, 0x03, 0x04])
+        || startsWithBytes(head, [0x50, 0x4b, 0x05, 0x06])
+        || startsWithBytes(head, [0x50, 0x4b, 0x07, 0x08]);
+    case "audio/mpeg":
+      return (head.length >= 3 && ascii(head, 0, 3) === "ID3")
+        || (head.length >= 2 && head[0] === 0xff && (head[1] & 0xe0) === 0xe0);
+    case "audio/ogg":
+      return head.length >= 4 && ascii(head, 0, 4) === "OggS";
+    case "audio/wav":
+    case "audio/x-wav":
+      return head.length >= 12 && ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 12) === "WAVE";
+    case "audio/flac":
+      return head.length >= 4 && ascii(head, 0, 4) === "fLaC";
+    case "audio/aac":
+      return (head.length >= 2 && head[0] === 0xff && (head[1] & 0xf0) === 0xf0)
+        || (head.length >= 8 && ascii(head, 4, 8) === "ftyp");
+    case "text/plain":
+    case "text/csv":
+    case "text/markdown":
+    case "application/json":
+      if (head.includes(0x00)) return false;
+      if (startsWithBytes(head, [0x7f, 0x45, 0x4c, 0x46])) return false; // ELF
+      if (startsWithBytes(head, [0xca, 0xfe, 0xba, 0xbe])) return false; // Mach-O fat
+      return true;
+    default:
+      return false;
+  }
+}
+
 export async function handleFileUpload(request, db, actor, env) {
   await ensureFilesSchema(db);
   const body = await parseJsonBody(request, 30 * 1024 * 1024);
@@ -68,6 +150,9 @@ export async function handleFileUpload(request, db, actor, env) {
     if (size > cap) {
       throw new HttpError(413,
         `${name}: ${(size / 1048576).toFixed(1)}MB라 상한 ${(cap / 1048576).toFixed(0)}MB를 넘습니다.`);
+    }
+    if (!matchesMagicBytes(mime, data)) {
+      throw new HttpError(400, `파일 내용이 선언된 형식(${mime})과 일치하지 않습니다.`);
     }
     return { name, mime, data, size };
   };

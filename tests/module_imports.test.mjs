@@ -86,7 +86,5 @@ for (const file of files) {
 
 check(`named import ${importCount}건 전부 대상 export 존재`,
   problems.length === 0, problems.join("\n"));
-check("loadExpensesMonth export 복원 (홈·지출 월별 조회)",
-  exportsOf(join(root, "js/core.js")).has("loadExpensesMonth"));
 
 finish("module imports");

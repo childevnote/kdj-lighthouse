@@ -6,6 +6,8 @@
     "build": "node scripts/build.mjs",
     "dev": "npm run build && wrangler pages dev public",
     "deploy": "npm run build && wrangler pages deploy public --project-name=kdj-lighthouse",
+    "test:unit": "node tests/run_all.mjs --unit",
+    "test:build": "npm run build && node tests/run_all.mjs --build",
     "test": "npm run build && node tests/run_all.mjs"
   },
   "devDependencies": {

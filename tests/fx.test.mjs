@@ -106,6 +106,25 @@ async function freshWorker(tag) {
   check("데이터 없음 502", r.status === 502);
 }
 
+// 4-1) 타임아웃 AbortSignal 전달 + 타임아웃·깨진 JSON 폴백
+{
+  const { sqlite, call } = await freshWorker("timeout-json");
+  sqlite.exec(`INSERT INTO reports (user_id, date, kind, fx_rate) VALUES (1, '2026-12-18', '총수익률', 1351.2)`);
+  const signals = [];
+  mockFetch((url, opts) => {
+    signals.push([url.includes("yahoo") ? "yahoo" : "frankfurter", opts?.signal instanceof AbortSignal]);
+    if (url.includes("yahoo")) {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    }
+    return new Response("{broken json", { status: 200, headers: { "content-type": "application/json" } });
+  });
+  const r = await call("GET", "/api/fx");
+  check("FX 외부 호출 모두 AbortSignal 타임아웃 전달",
+    signals.length === 2 && signals.every(([, ok]) => ok), JSON.stringify(signals));
+  check("FX Yahoo 타임아웃 + Frankfurter 깨진 JSON → 리포트 폴백",
+    r.status === 200 && r.data.source === "reports" && r.data.rate === 1351.2, JSON.stringify(r.data));
+}
+
 // 5) 토글 설정 저장 + 변경 기록
 {
   const { sqlite, call } = await freshWorker("settings");

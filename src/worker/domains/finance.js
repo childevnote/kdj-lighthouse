@@ -1,3 +1,4 @@
+import { EXTERNAL_FETCH_TIMEOUT_MS } from "../config.js";
 import { json, parseJsonBody, parsePositiveInt, pageParams, numOrNull } from "../lib/http.js";
 import { isValidDateStr, likePat, snippetSql } from "../lib/validate.js";
 import {
@@ -157,7 +158,7 @@ function fxPayload(series, rate, asOf, source) {
 async function fetchYahooChart(symbol) {
   const r = await fetch(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1mo&interval=1d`,
-    { headers: { "user-agent": "Mozilla/5.0" } }
+    { headers: { "user-agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS) }
   );
   if (!r.ok) throw new Error(`yahoo ${r.status}`);
   const d = await r.json();
@@ -220,7 +221,8 @@ async function fetchFxFrankfurter() {
   const start = new Date(end.getTime() - 45 * 86400000);
   const iso = (d) => d.toISOString().slice(0, 10);
   const r = await fetch(
-    `https://api.frankfurter.dev/v1/${iso(start)}..${iso(end)}?base=USD&symbols=KRW`
+    `https://api.frankfurter.dev/v1/${iso(start)}..${iso(end)}?base=USD&symbols=KRW`,
+    { signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS) }
   );
   if (!r.ok) throw new Error(`frankfurter ${r.status}`);
   const d = await r.json();

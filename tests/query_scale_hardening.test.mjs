@@ -290,7 +290,10 @@ function createMockR2() {
   }), env, {});
 
   // 5-1) R2 업로드 → D1 data NULL + r2_key 저장 → GET 전체/Range 206 → 삭제 시 R2 정리
-  const pngBytes = Buffer.from("0123456789ABCDEF");
+  const pngBytes = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from("ABCDEFGH"),
+  ]);
   const upRes = await req("POST", "/api/files", {
     name: "sample.png", mime: "image/png", data: pngBytes.toString("base64"),
   });
@@ -304,11 +307,11 @@ function createMockR2() {
   const fullBuf = Buffer.from(await getFull.arrayBuffer());
   check("R2 파일 전체 서빙 200", getFull.status === 200 && fullBuf.equals(pngBytes));
 
-  const getRange = await req("GET", `/api/files/${up.id}`, null, { range: "bytes=2-5" });
+  const getRange = await req("GET", `/api/files/${up.id}`, null, { range: "bytes=8-11" });
   const rangeBuf = Buffer.from(await getRange.arrayBuffer());
   check("R2 파일 Range 206 서빙",
-    getRange.status === 206 && rangeBuf.toString() === "2345"
-    && getRange.headers.get("content-range") === "bytes 2-5/16",
+    getRange.status === 206 && rangeBuf.toString() === "ABCD"
+    && getRange.headers.get("content-range") === "bytes 8-11/16",
     `${getRange.status} ${rangeBuf.toString()} ${getRange.headers.get("content-range")}`);
 
   // 5-2) file_refs 자동 동기화 + storage 본문 스캔 제거
