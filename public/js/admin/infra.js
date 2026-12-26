@@ -10,12 +10,12 @@ export const INFRA_ZONES = [
   { id: "gh", label: "GitHub" },
 ];
 export const INFRA_NODES = [
-  { id: "iphone", zone: "device", title: "iPhone 웹앱", sub: "패스키 로그인", desc: "홈 화면 웹앱으로 사이트 접속" },
+  { id: "iphone", zone: "device", title: "iPhone 웹앱", sub: "패스키 · SW v5", desc: "홈 화면 웹앱 접속. 해시 번들(/assets/*) SW v5 캐시 우선, API는 매번 서버 조회" },
   { id: "shortcut", zone: "device", title: "iPhone 단축어", sub: "승인문자 · 사진 OCR", desc: "승인문자 원문과 사진 OCR 텍스트를 서버로 직접 전송 (Bearer 토큰)" },
-  { id: "pc", zone: "device", title: "PC 브라우저", sub: "패스키 로그인", desc: "PC에서 사이트 접속·편집" },
-  { id: "pages", zone: "cf", title: "Pages 프론트", sub: "esbuild 해시 번들 · immutable", desc: "esbuild JS 코드 분할·모듈 CSS 압축 번들(/assets/*)과 SW v5 캐시 서빙. 같은 도메인의 Worker API 호출" },
-  { id: "worker", zone: "cf", title: "Worker API", sub: "인증 · API · 버퍼 텔레메트리", desc: "패스키 인증, 단축어 파싱, 데이터 API, isolate 버퍼링 텔레메트리" },
-  { id: "d1", zone: "cf", title: "D1 데이터베이스", sub: "데이터 정본", desc: "일정·지출·주식·노트 등 모든 데이터의 정본" },
+  { id: "pc", zone: "device", title: "PC 브라우저", sub: "패스키 · SW v5", desc: "PC 접속·편집. 해시 번들(/assets/*) SW v5 캐시 우선, 노트·리포트 지연 로드" },
+  { id: "pages", zone: "cf", title: "Pages 프론트", sub: "해시 번들 · SW v5", desc: "esbuild 해시 번들(JS 17청크·모듈 CSS 8개, /assets/* immutable 1년 캐시)과 SW v5 서빙. 브라우저가 같은 도메인의 Worker API 호출" },
+  { id: "worker", zone: "cf", title: "Worker API", sub: "인증 · API · 버퍼", desc: "패스키(WebAuthn) 인증, 단축어 파싱, 데이터 API(esbuild minify 단일 번들), isolate 메모리 버퍼 텔레메트리" },
+  { id: "d1", zone: "cf", title: "D1 데이터베이스", sub: "정본 · 35 인덱스", desc: "일정·지출·주식·노트·운동 등 모든 데이터의 정본 (명시적 인덱스 35개·중복 제거, 버퍼 텔레메트리 배치 적재)" },
   { id: "newscron", zone: "cf", title: "뉴스 크론 워커", sub: "매시 수집", desc: "매시 뉴스 수집·정리 후 D1 저장" },
   { id: "workersai", zone: "cf", title: "Workers AI", sub: "뉴스 정리·번역", desc: "수집한 뉴스를 한국어로 정리" },
   { id: "gcal", zone: "ext", title: "Google Calendar", sub: "사이트 → 구글 동기화", desc: "사이트 일정이 구글 캘린더로 단방향 동기화" },
@@ -27,17 +27,17 @@ export const INFRA_NODES = [
   { id: "skills", zone: "vm", title: "스킬 크론", sub: "gm·ts·dq·mo·wb·md", desc: "정해진 시간에 브리핑(날씨 직접 조회)·시세·묵상·메일·예산·주간 관리 문서 실행" },
   { id: "hook", zone: "vm", title: "cs 즉시 동기화 훅", sub: "60초 해시 감지", desc: "사이트 일정 변경을 감지해 약 1분 내 구글 캘린더 반영" },
   { id: "groot", zone: "vm", title: "Groot 채팅", sub: "지시 · 기록 · 배포", desc: "채팅 지시로 데이터 기록과 코드 수정·배포, Gmail·캘린더 커넥터 조회" },
-  { id: "github", zone: "gh", title: "kdj-lighthouse repo", sub: "main 푸시 → esbuild 배포", desc: "코드 원본, main 푸시 시 프론트(JS/CSS)+Worker esbuild 번들 자동 배포" },
+  { id: "github", zone: "gh", title: "kdj-lighthouse repo", sub: "푸시 → 통합 빌드", desc: "코드 원본(src/worker, public/styles, public/js). main 푸시 시 통합 esbuild 빌드(프론트 JS/CSS + Worker) 자동 배포" },
 ];
 // kind: req(사용자 요청) auto(자동화) store(저장·배포) ext(외부 조회)
 export const INFRA_EDGES = [
-  ["iphone", "pages", "req", "화면 접속"],
+  ["iphone", "pages", "req", "화면 접속 · SW v5"],
   ["shortcut", "worker", "req", "승인문자·사진 OCR 전송"],
-  ["pc", "pages", "req", "화면 접속"],
+  ["pc", "pages", "req", "화면 접속 · SW v5"],
   ["iphone", "cdn", "ext", "폰트 로드"],
   ["pc", "cdn", "ext", "폰트 로드"],
   ["pages", "worker", "req", "브라우저 API 호출 (같은 도메인)"],
-  ["worker", "d1", "store", "읽기·쓰기"],
+  ["worker", "d1", "store", "읽기·쓰기 · 버퍼 배치"],
   ["worker", "weather", "ext", "날씨 조회"],
   ["worker", "yahoo", "ext", "환율·지수 조회"],
   ["newscron", "newssrc", "ext", "뉴스 수집"],
@@ -50,7 +50,7 @@ export const INFRA_EDGES = [
   ["hook", "gcal", "auto", "캘린더 동기화"],
   ["groot", "worker", "auto", "기록·조회"],
   ["groot", "github", "store", "코드 푸시"],
-  ["github", "pages", "store", "esbuild 번들 자동 배포"],
+  ["github", "pages", "store", "esbuild 통합 배포"],
 ];
 // [x, y, w, h] — 데스크톱 / 모바일(좁은 너비) 배치
 // 간격 통일 규칙: 노드-노드 간격 40(가로·세로 동일), 노드-영역 경계 간격 24(좌·우·하 동일,
@@ -206,12 +206,16 @@ export function infraSvgHtml(mobile, statuses = {}) {
       `<circle class="infra-status-dot" cx="${cx}" cy="${cy}" r="8"/></g>`;
     // 글자는 노드 가운데 그대로 두고, 긴 이름 두 개(Google Calendar·kdj-lighthouse repo)만
     // 데스크톱에서 글자 크기를 약간 줄여 상태 점과 겹치지 않게 한다 (압축 변환 금지).
+    const isNarrowHook = mobile && w < 200 && n.id === "hook";
     const titleStyle = (n.id === "gcal" || n.id === "github")
-      ? ` style="font-size:${mobile ? 24 : 16}px"` : "";
+      ? ` style="font-size:${mobile ? 24 : 16}px"`
+      : isNarrowHook ? ' style="font-size:16px"' : "";
+    const subStyle = isNarrowHook ? ' style="font-size:14px"'
+      : (mobile && w < 200 ? ' style="font-size:17px"' : "");
     return `<g class="infra-node" data-infra-node="${n.id}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(n.title)} 연결 보기${state === "unknown" ? "" : ", 상태 " + INFRA_STATUS_LABEL[state]}">` +
       `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>` +
       `<text class="infra-node-title" x="${x + w / 2}" y="${y + h / 2 - (mobile ? 10 : 4)}" text-anchor="middle"${titleStyle}>${esc(n.title)}</text>` +
-      `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + (mobile ? 27 : 20)}" text-anchor="middle"${mobile && w < 200 ? ' style="font-size:17px"' : ""}>${esc(n.sub)}</text>${dot}</g>`;
+      `<text class="infra-node-sub" x="${x + w / 2}" y="${y + h / 2 + (mobile ? 27 : 20)}" text-anchor="middle"${subStyle}>${esc(n.sub)}</text>${dot}</g>`;
   }).join("");
   return `<svg class="infra-svg${mobile ? " is-mobile" : ""}" viewBox="0 0 ${L.vb[0]} ${L.vb[1]}" role="group" aria-label="인프라 구성도">` +
     `<defs>${markers}</defs>${zones}${edges}${zoneLabels}${nodes}</svg>`;

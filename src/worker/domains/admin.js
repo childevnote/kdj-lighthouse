@@ -602,7 +602,7 @@ export async function handleWeeklyDoc(request, env, db, actor) {
     "",
     "## 인프라 구성도 상태",
     "",
-    `- Cloudflare Pages·Worker: 요청 카운팅 오늘 ${stats.requests?.today ?? "-"}건`,
+    `- Cloudflare Pages·Worker (esbuild 해시 번들·SW v5·버퍼 텔레메트리): 요청 카운팅 오늘 ${stats.requests?.today ?? "-"}건`,
     `- D1: Workers 요청 오늘(UTC) ${q.workers_requests_today_utc ?? "-"}건 (${quotaPct(q.workers_requests_today_utc, lim.workers_requests_day) ?? "-"}%) · 행 읽기 ${q.d1_rows_read_today_utc ?? "-"} · 행 쓰기 ${q.d1_rows_written_today_utc ?? "-"}`,
     `- 뉴스 크론: 수집 ${hx.news?.count ?? "-"}건 · 최근 수집 ${hx.news?.fresh ?? "기록 없음"}`,
     `- 단축어: 토큰 ${hx.shortcut?.tokens ?? "-"}개 · 최근 사용 ${hx.shortcut?.fresh ?? "기록 없음"}`,
