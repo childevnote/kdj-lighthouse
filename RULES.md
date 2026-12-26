@@ -120,3 +120,38 @@ KDJ Lighthouse의 데이터 정본과 쓰기 규칙. 화면 규칙은 `UI_RULES.
 - 상한은 KST 하루 최대 20건이며 INSERT 문장 안에서 검사한다. 365일
   지난 행은 적재 시 정리한다. 실시간 계측만으로는 개선 추이를 볼 수
   없어 적재하되, 조건(기기·네트워크·캐시)이 달라 방향 확인용이다.
+
+## 서버 코드 구조 (`src/worker/`)
+
+- **서버 코드는 `src/worker/`만 수정한다. `public/_worker.js`는 esbuild 빌드 산출물이며 직접 수정 금지.**
+- 수정 후 `npm run build`(또는 `npm test` / `npm run deploy`)로 `public/_worker.js`를 다시 생성해 함께 커밋한다.
+- 서버 소스 파일을 `public/` 아래 여러 파일로 두지 않는다(정적 자산 노출 방지).
+- 의존 방향은 `config → lib → domains → index` 한 방향만 허용하며 순환 import·`node:` 내장 모듈·외부 패키지 import를 금지한다. 각 파일은 2,000줄 이하를 유지한다(`tests/worker_structure.test.mjs` 검증).
+
+| 경로 | 역할 |
+|---|---|
+| `src/worker/index.js` | 진입점 (`export default { fetch }`, `handleFetch`, `onRequest` 라우팅) |
+| `src/worker/config.js` | 상수·CSP·보안 헤더·업로드/저장공간 한도·보호 설정 키 |
+| `src/worker/lib/http.js` | HTTP 응답(`json`), `HttpError`, 캐시·보안 헤더, 바디 파싱, Base64/상수시간 비교 |
+| `src/worker/lib/auth.js` | 세션·HMAC 토큰·WebAuthn(Passkey)·인증 레이트리밋·CSRF (`authRoute`) |
+| `src/worker/lib/validate.js` | 날짜/시간(KST)·일정/지출/노트 입력 검증 및 SQL 검색 헬퍼 |
+| `src/worker/lib/db.js` | `uidOf`, `withUserDb`, `trackedDb`, `execBatch`, 멱등 키, 낙관적 잠금, `file_refs`, `ensureRegistry` |
+| `src/worker/lib/history.js` | 변경 기록(`recordHistory`, `rowChangeDesc`, `atomicWrite`) 및 시점 복원 역적용 |
+| `src/worker/lib/schema.js` | 도메인 공용 스키마 보장(`ensureWorkouts`, `ensureAssets`, `ensureShortcutTokens`, `ensureExpenseSource`, `ensureBenefitLedger`) |
+| `src/worker/lib/telemetry.js` | 요청 통계(`recordTelemetry`), API 에러 집계, 성능 실측 추이, `adminStats`, 컨디션 판정 |
+| `src/worker/lib/expense_parsers.js` | 승인 문자·사진 지출·토스 포인트·혜택 화면 순수 OCR/텍스트 파서 |
+| `src/worker/lib/static_assets.js` | 워커 내장 아이콘(`iconResponse`) 및 로그인 페이지 HTML(`LOGIN_PAGE`) |
+| `src/worker/domains/finance.js` | 보유 종목·거래내역·리포트·요약·환율·미국 지수(`fxAverages` 포함) |
+| `src/worker/domains/expenses.js` | 지출 CRUD·사진/단축어 지출·혜택 반영·단축어 토큰 관리 |
+| `src/worker/domains/notes.js` | 노트 CRUD·고정·사용자 컬럼 |
+| `src/worker/domains/events.js` | 일정(달력/칸반) CRUD |
+| `src/worker/domains/assets.js` | 자산관리·순자산 스냅샷·추이 |
+| `src/worker/domains/settings.js` | 허용 목록 기반 설정 API |
+| `src/worker/domains/workouts.js` | 운동 기록·루틴·종목 타깃 API |
+| `src/worker/domains/registry.js` | 메뉴·스킬 레지스트리 |
+| `src/worker/domains/search.js` | 전역 검색(노트·지출) |
+| `src/worker/domains/files.js` | 파일 업로드/서빙·DB 용량 관리·파일 삭제·R2 이관 |
+| `src/worker/domains/weather.js` | 날씨 조회(WeatherKit·Open-Meteo·wttr) |
+| `src/worker/domains/news.js` | 뉴스 조회(DB 캐시·RSS/트렌드) |
+| `src/worker/domains/admin.js` | 변경 기록/복원, 백업 내보내기/가져오기, 전 기기 로그아웃, 성능 실측, 컨디션 초기화, 주간 점검 문서 |
+

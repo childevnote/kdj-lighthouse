@@ -27,15 +27,17 @@ Everything supports dark/light themes and works on mobile.
 
 ## How It Works
 
-Pushing to `main` deploys automatically via Cloudflare Pages. The build output is the `public` directory, and `public/_worker.js` serves both the static assets and the API. The D1 binding (`DB`) and secrets are managed in the Cloudflare project settings — nothing sensitive lives in this repo.
+Pushing to `main` deploys automatically via Cloudflare Pages. Server source code lives in `src/worker/` and is bundled with esbuild (`npm run build`) into `public/_worker.js`, which serves both static assets and the API. The build output directory is `public`, and the D1 binding (`DB`) and secrets are managed in the Cloudflare project settings — nothing sensitive lives in this repo.
 
 Every write is recorded as a snapshot in a history table, so any change can be rolled back from the admin page.
 
 ## Development
 
 ```bash
-node tests/run_all.mjs     # run all tests
-wrangler pages dev public  # local dev server
+npm run build   # bundle src/worker/ -> public/_worker.js
+npm test        # build + run all tests
+npm run dev     # build + local dev server (wrangler pages dev public)
+npm run deploy  # build + deploy to Cloudflare Pages
 ```
 
 ## License

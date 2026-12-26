@@ -1,8 +1,8 @@
 # 혜택 반영 규칙 (단축어)
 
-2026-12-21 정상 동작 상태 기준. 구현: `public/_worker.js`의
-`handleShortcutBenefit` / `parseTossPointOcr` / `parseBenefitOcr` /
-`applyBenefitItems`. 이 문서는 코드의 실제 규칙만 옮긴 것이다.
+2026-12-21 정상 동작 상태 기준. 구현: `src/worker/domains/expenses.js`의
+`handleShortcutBenefit` / `applyBenefitItems`, `src/worker/lib/expense_parsers.js`의
+`parseTossPointOcr` / `parseBenefitOcr`. 이 문서는 코드의 실제 규칙만 옮긴 것이다.
 
 ## 진입점
 

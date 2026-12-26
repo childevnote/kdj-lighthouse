@@ -1,8 +1,8 @@
 # 지출 기록 규칙 (단축어)
 
-2026-12-21 정상 동작 상태 기준. 구현: `public/_worker.js`의
-`handleShortcutExpense` / `parsePhotoExpenseOcr` / `parseExpenseSms` /
-`handlePhotoExpenses`. 이 문서는 코드의 실제 규칙만 옮긴 것이다.
+2026-12-21 정상 동작 상태 기준. 구현: `src/worker/domains/expenses.js`의
+`handleShortcutExpense` / `handlePhotoExpenses`, `src/worker/lib/expense_parsers.js`의
+`parsePhotoExpenseOcr` / `parseExpenseSms`. 이 문서는 코드의 실제 규칙만 옮긴 것이다.
 
 ## 진입점
 
