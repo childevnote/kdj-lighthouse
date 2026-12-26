@@ -3656,6 +3656,149 @@ async function handleAssets(request, db, segs, actor) {
   return null;
 }
 
+// src/worker/domains/settings.js
+var isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
+var numIn = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
+var SETTING_VALIDATORS = {
+  theme: (v) => ["system", "light", "dark"].includes(v) || "\uD14C\uB9C8 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  layout: (v) => isPlainObj(v) || "\uCE74\uB4DC \uBC30\uCE58 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  fx_card_mode: (v) => ["current", "avg"].includes(v) || "\uD658\uC728 \uCE74\uB4DC \uD45C\uC2DC \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  fx_callout: (v) => isPlainObj(v) || "\uD658\uC728 \uC548\uB0B4 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  cal_view: (v) => ["calendar", "kanban"].includes(v) || "\uC77C\uC815 \uBCF4\uAE30 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  month_budget: (v) => numIn(v, 0, 1e12) || "\uC6D4 \uC608\uC0B0\uC740 0 \uC774\uC0C1 \uC22B\uC790\uC5EC\uC57C \uD569\uB2C8\uB2E4.",
+  sync_blocks: (v) => isPlainObj(v) && Object.values(v).every((x) => typeof x === "string") || "\uB3D9\uAE30\uD654 \uBE14\uB85D \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  target_weights: (v) => isPlainObj(v) && Object.keys(v).length > 0 && Object.values(v).every((x) => numIn(x, 0, 1)) || "\uBAA9\uD45C\uBE44\uC911\uC740 \uC885\uBAA9\uBA85\u21920~1 \uC22B\uC790 \uAC1D\uCCB4\uC5EC\uC57C \uD569\uB2C8\uB2E4.",
+  ts_notes: (v) => isPlainObj(v) && Object.values(v).every((x) => typeof x === "string") || "\uCD5C\uADFC\uC870\uC5B8 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  pages_usage: (v) => isPlainObj(v) || "Pages \uC0AC\uC6A9\uB7C9 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_goal_name: (v) => typeof v === "string" && v.length <= 100 || "\uC790\uC0B0 \uBAA9\uD45C\uBA85\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_goal_amount: (v) => numIn(v, 0, 1e14) || "\uC790\uC0B0 \uBAA9\uD45C\uC561\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_goal_date: (v) => v === "" || isValidDateStr(v || "") || "\uC790\uC0B0 \uBAA9\uD45C\uC77C \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_salary: (v) => numIn(v, 0, 1e12) || "\uC6D4\uAE09 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_fixed_cost: (v) => numIn(v, 0, 1e12) || "\uACE0\uC815\uBE44 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_isa_sp500_monthly: (v) => numIn(v, 0, 1e12) || "ISA \uC801\uB9BD\uC561\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_isa_world_monthly: (v) => numIn(v, 0, 1e12) || "ISA \uC801\uB9BD\uC561\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_sim_months: (v) => Number.isInteger(Number(v)) && numIn(v, 1, 600) || "\uC2DC\uBBAC\uB808\uC774\uC158 \uAC1C\uC6D4\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_sim_stock_return: (v) => numIn(v, -1, 2) || "\uC8FC\uC2DD \uC5F0\uC218\uC775\uB960\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_future_maturity_amount: (v) => numIn(v, 0, 1e14) || "\uB9CC\uAE30 \uC218\uB839\uC561\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_free_rate_after_tax: (v) => numIn(v, -1, 2) || "\uAE08\uB9AC \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_cheongyak_rate: (v) => numIn(v, -1, 2) || "\uAE08\uB9AC \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_prescriptions: (v) => isPlainObj(v) || "\uCC98\uBC29 \uBA54\uBAA8 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
+  asset_checklist: (v) => Array.isArray(v) && v.length <= 200 || "\uCCB4\uD06C\uB9AC\uC2A4\uD2B8 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4."
+};
+function validateSetting(key, value) {
+  if (PROTECTED_SETTING_KEYS.has(key)) return { status: 403, error: "\uC804\uC6A9 \uACBD\uB85C\uB85C\uB9CC \uBCC0\uACBD\uD560 \uC218 \uC788\uB294 \uC124\uC815\uC785\uB2C8\uB2E4." };
+  const fn = SETTING_VALIDATORS[key];
+  if (!fn) return { status: 400, error: `\uD5C8\uC6A9\uB418\uC9C0 \uC54A\uC740 \uC124\uC815 \uD0A4\uC785\uB2C8\uB2E4: ${key}` };
+  const r = fn(value);
+  return r === true ? null : { status: 400, error: String(r) };
+}
+async function handleSettings(request, db, segs, actor) {
+  if (segs[1] && PROTECTED_SETTING_KEYS.has(segs[1])) {
+    return json({ error: "\uC804\uC6A9 \uACBD\uB85C\uB85C\uB9CC \uBCC0\uACBD\uD560 \uC218 \uC788\uB294 \uC124\uC815\uC785\uB2C8\uB2E4." }, 403);
+  }
+  if (request.method === "GET" && segs.length === 1) {
+    const rows = (await db.prepare("SELECT key, value FROM settings WHERE user_id = ?").bind(uidOf(db)).all()).results;
+    const settings = {};
+    for (const r of rows) {
+      if (PROTECTED_SETTING_KEYS.has(r.key)) continue;
+      try {
+        settings[r.key] = JSON.parse(r.value);
+      } catch {
+        settings[r.key] = r.value;
+      }
+    }
+    return json({ settings });
+  }
+  if (request.method === "PUT" && segs.length === 1) {
+    const b = await parseJsonBody(request);
+    if (!isPlainObj(b) || !Object.keys(b).length) {
+      return json({ error: "\uC124\uC815 \uAC1D\uCCB4\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4." }, 400);
+    }
+    const entries = Object.entries(b);
+    for (const [k, v] of entries) {
+      if (!SETTING_KEY_RE.test(k)) return json({ error: "\uC124\uC815 \uD0A4 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4." }, 400);
+      const bad = validateSetting(k, v);
+      if (bad) return json({ error: bad.error }, bad.status);
+    }
+    const keys = entries.map(([k]) => k);
+    const existingRows = (await db.prepare(
+      `SELECT key, value FROM settings WHERE user_id = ? AND key IN (${keys.map(() => "?").join(",")})`
+    ).bind(uidOf(db), ...keys).all()).results;
+    const beforeByKey = new Map(existingRows.map((r) => [r.key, r]));
+    const writeDescs = [];
+    const historyDescs = [];
+    for (const [k, v] of entries) {
+      const before = beforeByKey.get(k) || null;
+      writeDescs.push({
+        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
+         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+        binds: [uidOf(db), k, JSON.stringify(v)]
+      });
+      historyDescs.push(rowChangeDesc(
+        actor,
+        "settings",
+        before,
+        { key: k, value: JSON.stringify(v) },
+        k === "layout" ? "\uBC30\uCE58" : null,
+        false,
+        false,
+        uidOf(db)
+      ));
+    }
+    await atomicWrite(db, writeDescs, historyDescs);
+    return json({ ok: true, keys: entries.map(([k]) => k) });
+  }
+  if (request.method === "PUT" && segs.length === 2) {
+    const key = segs[1];
+    if (!SETTING_KEY_RE.test(key)) return json({ error: "\uC124\uC815 \uD0A4 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4." }, 400);
+    const b = await parseJsonBody(request);
+    if (b.value === void 0 || b.value === null) return json({ error: "\uC124\uC815 \uAC12(value)\uC774 \uD544\uC694\uD569\uB2C8\uB2E4." }, 400);
+    const bad = validateSetting(key, b.value);
+    if (bad) return json({ error: bad.error }, bad.status);
+    const before = await db.prepare(
+      "SELECT key, value FROM settings WHERE user_id = ? AND key = ?"
+    ).bind(uidOf(db), key).first();
+    await atomicWrite(db, [{
+      sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+      binds: [uidOf(db), key, JSON.stringify(b.value)]
+    }], [rowChangeDesc(
+      actor,
+      "settings",
+      before,
+      { key, value: JSON.stringify(b.value) },
+      key === "layout" ? "\uBC30\uCE58" : null,
+      false,
+      false,
+      uidOf(db)
+    )]);
+    return json({ ok: true });
+  }
+  if (request.method === "DELETE" && segs.length === 2) {
+    const key = segs[1];
+    if (!SETTING_KEY_RE.test(key)) return json({ error: "\uC124\uC815 \uD0A4 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4." }, 400);
+    if (!SETTING_VALIDATORS[key]) return json({ error: `\uD5C8\uC6A9\uB418\uC9C0 \uC54A\uC740 \uC124\uC815 \uD0A4\uC785\uB2C8\uB2E4: ${key}` }, 400);
+    const before = await db.prepare(
+      "SELECT key, value FROM settings WHERE user_id = ? AND key = ?"
+    ).bind(uidOf(db), key).first();
+    const results = await atomicWrite(db, [{
+      sql: "DELETE FROM settings WHERE user_id = ? AND key = ?",
+      binds: [uidOf(db), key]
+    }], [before ? rowChangeDesc(
+      actor,
+      "settings",
+      before,
+      null,
+      key === "layout" ? "\uBC30\uCE58 \uCD08\uAE30\uD654" : null,
+      true,
+      false,
+      uidOf(db)
+    ) : null]);
+    return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
+  }
+  return null;
+}
+
 // src/worker/index.js
 async function handleAdminHistory(request, env, db, url, segs) {
   if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
@@ -7563,147 +7706,6 @@ async function handleGlobalSearch(request, db, url) {
     kind: searchKind,
     kind_counts: kindCounts
   });
-}
-var isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
-var numIn = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
-var SETTING_VALIDATORS = {
-  theme: (v) => ["system", "light", "dark"].includes(v) || "\uD14C\uB9C8 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  layout: (v) => isPlainObj(v) || "\uCE74\uB4DC \uBC30\uCE58 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  fx_card_mode: (v) => ["current", "avg"].includes(v) || "\uD658\uC728 \uCE74\uB4DC \uD45C\uC2DC \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  fx_callout: (v) => isPlainObj(v) || "\uD658\uC728 \uC548\uB0B4 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  cal_view: (v) => ["calendar", "kanban"].includes(v) || "\uC77C\uC815 \uBCF4\uAE30 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  month_budget: (v) => numIn(v, 0, 1e12) || "\uC6D4 \uC608\uC0B0\uC740 0 \uC774\uC0C1 \uC22B\uC790\uC5EC\uC57C \uD569\uB2C8\uB2E4.",
-  sync_blocks: (v) => isPlainObj(v) && Object.values(v).every((x) => typeof x === "string") || "\uB3D9\uAE30\uD654 \uBE14\uB85D \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  target_weights: (v) => isPlainObj(v) && Object.keys(v).length > 0 && Object.values(v).every((x) => numIn(x, 0, 1)) || "\uBAA9\uD45C\uBE44\uC911\uC740 \uC885\uBAA9\uBA85\u21920~1 \uC22B\uC790 \uAC1D\uCCB4\uC5EC\uC57C \uD569\uB2C8\uB2E4.",
-  ts_notes: (v) => isPlainObj(v) && Object.values(v).every((x) => typeof x === "string") || "\uCD5C\uADFC\uC870\uC5B8 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  pages_usage: (v) => isPlainObj(v) || "Pages \uC0AC\uC6A9\uB7C9 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_goal_name: (v) => typeof v === "string" && v.length <= 100 || "\uC790\uC0B0 \uBAA9\uD45C\uBA85\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_goal_amount: (v) => numIn(v, 0, 1e14) || "\uC790\uC0B0 \uBAA9\uD45C\uC561\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_goal_date: (v) => v === "" || isValidDateStr(v || "") || "\uC790\uC0B0 \uBAA9\uD45C\uC77C \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_salary: (v) => numIn(v, 0, 1e12) || "\uC6D4\uAE09 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_fixed_cost: (v) => numIn(v, 0, 1e12) || "\uACE0\uC815\uBE44 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_isa_sp500_monthly: (v) => numIn(v, 0, 1e12) || "ISA \uC801\uB9BD\uC561\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_isa_world_monthly: (v) => numIn(v, 0, 1e12) || "ISA \uC801\uB9BD\uC561\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_sim_months: (v) => Number.isInteger(Number(v)) && numIn(v, 1, 600) || "\uC2DC\uBBAC\uB808\uC774\uC158 \uAC1C\uC6D4\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_sim_stock_return: (v) => numIn(v, -1, 2) || "\uC8FC\uC2DD \uC5F0\uC218\uC775\uB960\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_future_maturity_amount: (v) => numIn(v, 0, 1e14) || "\uB9CC\uAE30 \uC218\uB839\uC561\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_free_rate_after_tax: (v) => numIn(v, -1, 2) || "\uAE08\uB9AC \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_cheongyak_rate: (v) => numIn(v, -1, 2) || "\uAE08\uB9AC \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_prescriptions: (v) => isPlainObj(v) || "\uCC98\uBC29 \uBA54\uBAA8 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  asset_checklist: (v) => Array.isArray(v) && v.length <= 200 || "\uCCB4\uD06C\uB9AC\uC2A4\uD2B8 \uAC12\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4."
-};
-function validateSetting(key, value) {
-  if (PROTECTED_SETTING_KEYS.has(key)) return { status: 403, error: "\uC804\uC6A9 \uACBD\uB85C\uB85C\uB9CC \uBCC0\uACBD\uD560 \uC218 \uC788\uB294 \uC124\uC815\uC785\uB2C8\uB2E4." };
-  const fn = SETTING_VALIDATORS[key];
-  if (!fn) return { status: 400, error: `\uD5C8\uC6A9\uB418\uC9C0 \uC54A\uC740 \uC124\uC815 \uD0A4\uC785\uB2C8\uB2E4: ${key}` };
-  const r = fn(value);
-  return r === true ? null : { status: 400, error: String(r) };
-}
-async function handleSettings(request, db, segs, actor) {
-  if (segs[1] && PROTECTED_SETTING_KEYS.has(segs[1])) {
-    return json({ error: "\uC804\uC6A9 \uACBD\uB85C\uB85C\uB9CC \uBCC0\uACBD\uD560 \uC218 \uC788\uB294 \uC124\uC815\uC785\uB2C8\uB2E4." }, 403);
-  }
-  if (request.method === "GET" && segs.length === 1) {
-    const rows = (await db.prepare("SELECT key, value FROM settings WHERE user_id = ?").bind(uidOf(db)).all()).results;
-    const settings = {};
-    for (const r of rows) {
-      if (PROTECTED_SETTING_KEYS.has(r.key)) continue;
-      try {
-        settings[r.key] = JSON.parse(r.value);
-      } catch {
-        settings[r.key] = r.value;
-      }
-    }
-    return json({ settings });
-  }
-  if (request.method === "PUT" && segs.length === 1) {
-    const b = await parseJsonBody(request);
-    if (!isPlainObj(b) || !Object.keys(b).length) {
-      return json({ error: "\uC124\uC815 \uAC1D\uCCB4\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4." }, 400);
-    }
-    const entries = Object.entries(b);
-    for (const [k, v] of entries) {
-      if (!SETTING_KEY_RE.test(k)) return json({ error: "\uC124\uC815 \uD0A4 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4." }, 400);
-      const bad = validateSetting(k, v);
-      if (bad) return json({ error: bad.error }, bad.status);
-    }
-    const keys = entries.map(([k]) => k);
-    const existingRows = (await db.prepare(
-      `SELECT key, value FROM settings WHERE user_id = ? AND key IN (${keys.map(() => "?").join(",")})`
-    ).bind(uidOf(db), ...keys).all()).results;
-    const beforeByKey = new Map(existingRows.map((r) => [r.key, r]));
-    const writeDescs = [];
-    const historyDescs = [];
-    for (const [k, v] of entries) {
-      const before = beforeByKey.get(k) || null;
-      writeDescs.push({
-        sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
-         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-        binds: [uidOf(db), k, JSON.stringify(v)]
-      });
-      historyDescs.push(rowChangeDesc(
-        actor,
-        "settings",
-        before,
-        { key: k, value: JSON.stringify(v) },
-        k === "layout" ? "\uBC30\uCE58" : null,
-        false,
-        false,
-        uidOf(db)
-      ));
-    }
-    await atomicWrite(db, writeDescs, historyDescs);
-    return json({ ok: true, keys: entries.map(([k]) => k) });
-  }
-  if (request.method === "PUT" && segs.length === 2) {
-    const key = segs[1];
-    if (!SETTING_KEY_RE.test(key)) return json({ error: "\uC124\uC815 \uD0A4 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4." }, 400);
-    const b = await parseJsonBody(request);
-    if (b.value === void 0 || b.value === null) return json({ error: "\uC124\uC815 \uAC12(value)\uC774 \uD544\uC694\uD569\uB2C8\uB2E4." }, 400);
-    const bad = validateSetting(key, b.value);
-    if (bad) return json({ error: bad.error }, bad.status);
-    const before = await db.prepare(
-      "SELECT key, value FROM settings WHERE user_id = ? AND key = ?"
-    ).bind(uidOf(db), key).first();
-    await atomicWrite(db, [{
-      sql: `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
-       ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
-      binds: [uidOf(db), key, JSON.stringify(b.value)]
-    }], [rowChangeDesc(
-      actor,
-      "settings",
-      before,
-      { key, value: JSON.stringify(b.value) },
-      key === "layout" ? "\uBC30\uCE58" : null,
-      false,
-      false,
-      uidOf(db)
-    )]);
-    return json({ ok: true });
-  }
-  if (request.method === "DELETE" && segs.length === 2) {
-    const key = segs[1];
-    if (!SETTING_KEY_RE.test(key)) return json({ error: "\uC124\uC815 \uD0A4 \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4." }, 400);
-    if (!SETTING_VALIDATORS[key]) return json({ error: `\uD5C8\uC6A9\uB418\uC9C0 \uC54A\uC740 \uC124\uC815 \uD0A4\uC785\uB2C8\uB2E4: ${key}` }, 400);
-    const before = await db.prepare(
-      "SELECT key, value FROM settings WHERE user_id = ? AND key = ?"
-    ).bind(uidOf(db), key).first();
-    const results = await atomicWrite(db, [{
-      sql: "DELETE FROM settings WHERE user_id = ? AND key = ?",
-      binds: [uidOf(db), key]
-    }], [before ? rowChangeDesc(
-      actor,
-      "settings",
-      before,
-      null,
-      key === "layout" ? "\uBC30\uCE58 \uCD08\uAE30\uD654" : null,
-      true,
-      false,
-      uidOf(db)
-    ) : null]);
-    return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
-  }
-  return null;
 }
 var REGISTRY_FIELDS = [
   "menu",
