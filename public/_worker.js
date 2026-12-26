@@ -9005,7 +9005,7 @@ async function handleExpenses(request, db, url, segs, actor) {
   return null;
 }
 
-// src/worker/index.js
+// src/worker/domains/admin.js
 async function handleAdminHistory(request, env, db, url, segs) {
   if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
   await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
@@ -9396,226 +9396,6 @@ async function handleLogoutAll(env, db) {
     ["set-cookie", "kdj_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"]
   ]);
 }
-async function onRequest(context) {
-  const { request, env, params, ctx } = context;
-  const segs = (params.path || []).filter(Boolean);
-  const root = segs[0] || "";
-  const url = new URL(request.url);
-  const sess = context.session !== void 0 ? context.session : await sessionPayload(request, env);
-  const reqUid = context.userId ?? sess?.userId ?? DEFAULT_USER_ID;
-  const db = withUserDb(env.DB, reqUid);
-  let actor = "\uC0AC\uC6A9\uC790";
-  try {
-    actor = authorized(request, env) && !sess ? "\uC2A4\uD0AC" : "\uC0AC\uC6A9\uC790";
-    let res = null;
-    if (root === "summary" && request.method === "GET" && segs.length === 1) {
-      res = json(await getSummary(db));
-    } else if (root === "fx" && request.method === "GET" && segs.length === 1) {
-      const fx = await getFx(db);
-      res = fx ? json(fx) : json({ error: "\uD658\uC728 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getFxLastError() }, 502);
-    } else if (root === "indices" && request.method === "GET" && segs.length === 1) {
-      const indices = await getIndices(db);
-      res = indices ? json(indices) : json({ error: "\uC9C0\uC218 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getIndicesLastError() }, 502);
-    } else if (root === "weather" && request.method === "GET" && segs.length === 1) {
-      const weather = await getWeather(env, db);
-      res = weather ? json(weather) : json({ error: "\uB0A0\uC528 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getWeatherLastError() }, 502);
-    } else if (root === "news" && request.method === "GET" && segs.length === 1) {
-      const tab = url.searchParams.get("tab") || "stocks";
-      if (tab !== "stocks" && !NEWS_SOURCES[tab]) {
-        res = json({ error: "tab\uC740 stocks|macro|domestic|popular \uC911 \uD558\uB098\uC5EC\uC57C \uD569\uB2C8\uB2E4." }, 400);
-      } else {
-        const news = await getNews(tab, { ctx, origin: url.origin, db });
-        res = news ? json(news) : json({ error: "\uB274\uC2A4\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." }, 502);
-      }
-    } else if (root === "holdings") {
-      res = await (request.method === "GET" ? readWithSchemaFallback(
-        () => handleHoldings(request, env, db, segs, actor),
-        () => ensureVersionColumns(db)
-      ) : handleHoldings(request, env, db, segs, actor));
-    } else if (root === "transactions") {
-      res = await handleTransactions(request, db, url, segs, actor);
-    } else if (root === "reports") {
-      res = await handleReports(request, env, db, url, segs, actor);
-    } else if (root === "events") {
-      res = await (request.method === "GET" ? readWithSchemaFallback(
-        () => handleEvents(request, db, url, segs, actor),
-        () => ensureVersionColumns(db)
-      ) : handleEvents(request, db, url, segs, actor));
-    } else if (root === "shortcut" && segs[1] === "expense" && request.method === "POST" && segs.length === 2) {
-      actor = "\uB2E8\uCD95\uC5B4";
-      res = await handleShortcutExpense(request, env, db);
-    } else if (root === "shortcut" && segs[1] === "benefit" && request.method === "POST" && segs.length === 2) {
-      actor = "\uB2E8\uCD95\uC5B4";
-      res = await handleShortcutBenefit(request, env, db);
-    } else if (root === "expenses") {
-      res = await (request.method === "GET" ? readWithSchemaFallback(
-        () => handleExpenses(request, db, url, segs, actor),
-        () => Promise.all([ensureVersionColumns(db), ensureExpenseSource(db)])
-      ) : handleExpenses(request, db, url, segs, actor));
-    } else if (root === "notes") {
-      res = await (request.method === "GET" ? readWithSchemaFallback(
-        () => handleNotes(request, db, url, segs, actor),
-        () => Promise.all([ensureVersionColumns(db), ensureNotePins(db)])
-      ) : handleNotes(request, db, url, segs, actor));
-    } else if (root === "search" && segs.length === 1) {
-      res = await readWithSchemaFallback(
-        () => handleGlobalSearch(request, db, url),
-        () => ensureExpenseSource(db)
-      );
-    } else if (root === "assets") {
-      res = await (request.method === "GET" ? readWithSchemaFallback(
-        () => handleAssets(request, db, segs, actor),
-        () => Promise.all([ensureVersionColumns(db), ensureAssets(db)])
-      ) : handleAssets(request, db, segs, actor));
-    } else if (root === "workouts") {
-      res = await handleWorkouts(request, env, db, url, segs, actor);
-    } else if (root === "registry") {
-      res = await handleRegistry(request, env, db, segs, actor);
-    } else if (root === "settings") {
-      res = await handleSettings(request, db, segs, actor);
-    } else if (root === "files") {
-      res = await handleFiles(request, db, segs, actor, env);
-    } else if (root === "client-error" && request.method === "POST" && segs.length === 1) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      let body = {};
-      try {
-        body = await parseJsonBody(request, 16 * 1024);
-      } catch (e) {
-        if (e instanceof HttpError && e.status === 413) {
-          return json({ error: e.message }, 413);
-        }
-      }
-      const message = String(body?.message || "").trim().slice(0, 1e3);
-      if (/^ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(message)) {
-        res = json({ ok: true, ignored: true });
-      } else {
-        if (message) {
-          const ctxLabel = [body?.context, body?.path].filter(Boolean).join(" ").slice(0, 160);
-          await recordApiErrorThrottled(db, {
-            root: "client-error",
-            method: "POST",
-            actor,
-            status: null,
-            message: ctxLabel ? `[${ctxLabel}] ${message}` : message,
-            stack: String(body?.stack || "").slice(0, 4e3)
-          });
-        }
-        res = json({ ok: true });
-      }
-    } else if (root === "ping" && request.method === "GET" && segs.length === 1) {
-      res = json({ ok: true, server_time: (/* @__PURE__ */ new Date()).toISOString() });
-    } else if (root === "admin" && segs[1] === "history") {
-      res = await handleAdminHistory(request, env, db, url, segs);
-    } else if (root === "admin" && segs[1] === "backup" && request.method === "GET" && segs.length === 2) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      res = await handleBackup(db);
-    } else if (root === "admin" && segs[1] === "backup" && segs[2] === "import" && request.method === "POST" && segs.length === 3) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      res = await handleBackupImport(request, db);
-    } else if (root === "admin" && segs[1] === "logout-all" && request.method === "POST" && segs.length === 2) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      res = await handleLogoutAll(env, db);
-    } else if (root === "admin" && segs[1] === "stats" && request.method === "GET" && segs.length === 2) {
-      if (!sess) return json({ error: "unauthorized" }, 401);
-      res = json(await adminStats(env, request, db));
-    } else if (root === "admin" && segs[1] === "weekly-doc" && request.method === "POST" && segs.length === 2) {
-      if (!await sessionValid(request, env) && !authorized(request, env))
-        return json({ error: "unauthorized" }, 401);
-      res = await handleWeeklyDoc(request, env, db, actor);
-    } else if (root === "admin" && segs[1] === "condition-reset" && request.method === "POST" && segs.length === 2) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      res = await handleConditionReset(db, actor);
-    } else if (root === "admin" && segs[1] === "perf-samples" && request.method === "POST" && segs.length === 2) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      res = await handlePerfSample(request, db);
-    } else if (root === "admin" && segs[1] === "storage" && request.method === "GET" && segs.length === 2) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      res = json(await handleAdminStorage(db, env));
-    } else if (root === "admin" && segs[1] === "passkeys" && segs.length === 2 && request.method === "GET") {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      const rows = (await db.prepare(
-        "SELECT id, credential_id, transports, counter, created_at FROM passkeys WHERE user_id = ? ORDER BY id"
-      ).bind(uidOf(db)).all()).results;
-      res = json({ passkeys: rows.map((r) => ({
-        id: r.id,
-        tail: String(r.credential_id || "").slice(-6),
-        transports: r.transports,
-        counter: r.counter,
-        created_at: r.created_at
-      })) });
-    } else if (root === "admin" && segs[1] === "passkeys" && segs.length === 3 && request.method === "DELETE") {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      const pkId = parsePositiveInt(segs[2]);
-      if (!pkId) return json({ error: "bad id" }, 400);
-      const cnt = await db.prepare("SELECT COUNT(*) AS c FROM passkeys WHERE user_id = ?").bind(uidOf(db)).first();
-      if ((cnt?.c || 0) <= 1) return json({ error: "\uB9C8\uC9C0\uB9C9 \uD328\uC2A4\uD0A4\uB294 \uC0AD\uC81C\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-      const del = await db.prepare("DELETE FROM passkeys WHERE user_id = ? AND id = ?").bind(uidOf(db), pkId).run();
-      if (!del.meta?.changes) return json({ error: "not found" }, 404);
-      await recordHistory(db, {
-        actor: "\uC0AC\uC6A9\uC790",
-        entity: "passkeys",
-        entityId: pkId,
-        menu: "\uC778\uC99D",
-        title: "\uD328\uC2A4\uD0A4 \uC0AD\uC81C",
-        action: "\uC0AD\uC81C"
-      }).catch(() => {
-      });
-      res = json({ ok: true });
-    } else if (root === "admin" && segs[1] === "shortcut-token" && segs.length === 2) {
-      res = await handleAdminShortcutToken(request, env, db);
-    } else if (root === "admin" && segs[1] === "files" && segs[2] === "migrate-r2" && request.method === "POST" && segs.length === 3) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      res = await handleAdminMigrateR2(request, db, env);
-    } else if (root === "admin" && segs[1] === "files" && request.method === "DELETE" && segs.length === 3) {
-      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
-      const fileId = parsePositiveInt(segs[2]);
-      if (!fileId) return json({ error: "bad id" }, 400);
-      res = await handleAdminFileDelete(db, fileId, env);
-    }
-    res = res || json({ error: "not found" }, 404);
-    if (res.status >= 400 && root !== "news") {
-      let message = `HTTP ${res.status}`;
-      try {
-        const body = await res.clone().json();
-        if (body?.error) message = body.error;
-        if (body?.detail) message += ` (${body.detail})`;
-      } catch {
-      }
-      await recordApiErrorThrottled(db, {
-        root: root || "?",
-        method: request.method,
-        actor,
-        status: res.status,
-        message
-      });
-    }
-    return res;
-  } catch (e) {
-    if (e instanceof HttpError) {
-      if (e.status >= 400) {
-        await recordApiErrorThrottled(db, {
-          root: root || "?",
-          method: request.method,
-          actor,
-          status: e.status,
-          message: e.message,
-          stack: e.stack || ""
-        });
-      }
-      return json({ error: e.message }, e.status);
-    }
-    console.error("[api]", root, e);
-    await recordApiError(db, {
-      root,
-      method: request.method,
-      actor,
-      status: 500,
-      message: e?.message || e,
-      stack: e?.stack || ""
-    });
-    return json({ error: "\uC694\uCCAD \uCC98\uB9AC \uC911 \uC624\uB958\uAC00 \uBC1C\uC0DD\uD588\uC2B5\uB2C8\uB2E4." }, 500);
-  }
-}
 async function handlePerfSample(request, db) {
   const body = await request.json().catch(() => ({}));
   const sample = {
@@ -9864,6 +9644,228 @@ async function handleWeeklyDoc(request, env, db, actor) {
     perf_prev_values: prevValues,
     perf_improvement: improvement
   });
+}
+
+// src/worker/index.js
+async function onRequest(context) {
+  const { request, env, params, ctx } = context;
+  const segs = (params.path || []).filter(Boolean);
+  const root = segs[0] || "";
+  const url = new URL(request.url);
+  const sess = context.session !== void 0 ? context.session : await sessionPayload(request, env);
+  const reqUid = context.userId ?? sess?.userId ?? DEFAULT_USER_ID;
+  const db = withUserDb(env.DB, reqUid);
+  let actor = "\uC0AC\uC6A9\uC790";
+  try {
+    actor = authorized(request, env) && !sess ? "\uC2A4\uD0AC" : "\uC0AC\uC6A9\uC790";
+    let res = null;
+    if (root === "summary" && request.method === "GET" && segs.length === 1) {
+      res = json(await getSummary(db));
+    } else if (root === "fx" && request.method === "GET" && segs.length === 1) {
+      const fx = await getFx(db);
+      res = fx ? json(fx) : json({ error: "\uD658\uC728 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getFxLastError() }, 502);
+    } else if (root === "indices" && request.method === "GET" && segs.length === 1) {
+      const indices = await getIndices(db);
+      res = indices ? json(indices) : json({ error: "\uC9C0\uC218 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getIndicesLastError() }, 502);
+    } else if (root === "weather" && request.method === "GET" && segs.length === 1) {
+      const weather = await getWeather(env, db);
+      res = weather ? json(weather) : json({ error: "\uB0A0\uC528 \uB370\uC774\uD130\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", detail: getWeatherLastError() }, 502);
+    } else if (root === "news" && request.method === "GET" && segs.length === 1) {
+      const tab = url.searchParams.get("tab") || "stocks";
+      if (tab !== "stocks" && !NEWS_SOURCES[tab]) {
+        res = json({ error: "tab\uC740 stocks|macro|domestic|popular \uC911 \uD558\uB098\uC5EC\uC57C \uD569\uB2C8\uB2E4." }, 400);
+      } else {
+        const news = await getNews(tab, { ctx, origin: url.origin, db });
+        res = news ? json(news) : json({ error: "\uB274\uC2A4\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." }, 502);
+      }
+    } else if (root === "holdings") {
+      res = await (request.method === "GET" ? readWithSchemaFallback(
+        () => handleHoldings(request, env, db, segs, actor),
+        () => ensureVersionColumns(db)
+      ) : handleHoldings(request, env, db, segs, actor));
+    } else if (root === "transactions") {
+      res = await handleTransactions(request, db, url, segs, actor);
+    } else if (root === "reports") {
+      res = await handleReports(request, env, db, url, segs, actor);
+    } else if (root === "events") {
+      res = await (request.method === "GET" ? readWithSchemaFallback(
+        () => handleEvents(request, db, url, segs, actor),
+        () => ensureVersionColumns(db)
+      ) : handleEvents(request, db, url, segs, actor));
+    } else if (root === "shortcut" && segs[1] === "expense" && request.method === "POST" && segs.length === 2) {
+      actor = "\uB2E8\uCD95\uC5B4";
+      res = await handleShortcutExpense(request, env, db);
+    } else if (root === "shortcut" && segs[1] === "benefit" && request.method === "POST" && segs.length === 2) {
+      actor = "\uB2E8\uCD95\uC5B4";
+      res = await handleShortcutBenefit(request, env, db);
+    } else if (root === "expenses") {
+      res = await (request.method === "GET" ? readWithSchemaFallback(
+        () => handleExpenses(request, db, url, segs, actor),
+        () => Promise.all([ensureVersionColumns(db), ensureExpenseSource(db)])
+      ) : handleExpenses(request, db, url, segs, actor));
+    } else if (root === "notes") {
+      res = await (request.method === "GET" ? readWithSchemaFallback(
+        () => handleNotes(request, db, url, segs, actor),
+        () => Promise.all([ensureVersionColumns(db), ensureNotePins(db)])
+      ) : handleNotes(request, db, url, segs, actor));
+    } else if (root === "search" && segs.length === 1) {
+      res = await readWithSchemaFallback(
+        () => handleGlobalSearch(request, db, url),
+        () => ensureExpenseSource(db)
+      );
+    } else if (root === "assets") {
+      res = await (request.method === "GET" ? readWithSchemaFallback(
+        () => handleAssets(request, db, segs, actor),
+        () => Promise.all([ensureVersionColumns(db), ensureAssets(db)])
+      ) : handleAssets(request, db, segs, actor));
+    } else if (root === "workouts") {
+      res = await handleWorkouts(request, env, db, url, segs, actor);
+    } else if (root === "registry") {
+      res = await handleRegistry(request, env, db, segs, actor);
+    } else if (root === "settings") {
+      res = await handleSettings(request, db, segs, actor);
+    } else if (root === "files") {
+      res = await handleFiles(request, db, segs, actor, env);
+    } else if (root === "client-error" && request.method === "POST" && segs.length === 1) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      let body = {};
+      try {
+        body = await parseJsonBody(request, 16 * 1024);
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 413) {
+          return json({ error: e.message }, 413);
+        }
+      }
+      const message = String(body?.message || "").trim().slice(0, 1e3);
+      if (/^ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(message)) {
+        res = json({ ok: true, ignored: true });
+      } else {
+        if (message) {
+          const ctxLabel = [body?.context, body?.path].filter(Boolean).join(" ").slice(0, 160);
+          await recordApiErrorThrottled(db, {
+            root: "client-error",
+            method: "POST",
+            actor,
+            status: null,
+            message: ctxLabel ? `[${ctxLabel}] ${message}` : message,
+            stack: String(body?.stack || "").slice(0, 4e3)
+          });
+        }
+        res = json({ ok: true });
+      }
+    } else if (root === "ping" && request.method === "GET" && segs.length === 1) {
+      res = json({ ok: true, server_time: (/* @__PURE__ */ new Date()).toISOString() });
+    } else if (root === "admin" && segs[1] === "history") {
+      res = await handleAdminHistory(request, env, db, url, segs);
+    } else if (root === "admin" && segs[1] === "backup" && request.method === "GET" && segs.length === 2) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      res = await handleBackup(db);
+    } else if (root === "admin" && segs[1] === "backup" && segs[2] === "import" && request.method === "POST" && segs.length === 3) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      res = await handleBackupImport(request, db);
+    } else if (root === "admin" && segs[1] === "logout-all" && request.method === "POST" && segs.length === 2) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      res = await handleLogoutAll(env, db);
+    } else if (root === "admin" && segs[1] === "stats" && request.method === "GET" && segs.length === 2) {
+      if (!sess) return json({ error: "unauthorized" }, 401);
+      res = json(await adminStats(env, request, db));
+    } else if (root === "admin" && segs[1] === "weekly-doc" && request.method === "POST" && segs.length === 2) {
+      if (!await sessionValid(request, env) && !authorized(request, env))
+        return json({ error: "unauthorized" }, 401);
+      res = await handleWeeklyDoc(request, env, db, actor);
+    } else if (root === "admin" && segs[1] === "condition-reset" && request.method === "POST" && segs.length === 2) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      res = await handleConditionReset(db, actor);
+    } else if (root === "admin" && segs[1] === "perf-samples" && request.method === "POST" && segs.length === 2) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      res = await handlePerfSample(request, db);
+    } else if (root === "admin" && segs[1] === "storage" && request.method === "GET" && segs.length === 2) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      res = json(await handleAdminStorage(db, env));
+    } else if (root === "admin" && segs[1] === "passkeys" && segs.length === 2 && request.method === "GET") {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      const rows = (await db.prepare(
+        "SELECT id, credential_id, transports, counter, created_at FROM passkeys WHERE user_id = ? ORDER BY id"
+      ).bind(uidOf(db)).all()).results;
+      res = json({ passkeys: rows.map((r) => ({
+        id: r.id,
+        tail: String(r.credential_id || "").slice(-6),
+        transports: r.transports,
+        counter: r.counter,
+        created_at: r.created_at
+      })) });
+    } else if (root === "admin" && segs[1] === "passkeys" && segs.length === 3 && request.method === "DELETE") {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      const pkId = parsePositiveInt(segs[2]);
+      if (!pkId) return json({ error: "bad id" }, 400);
+      const cnt = await db.prepare("SELECT COUNT(*) AS c FROM passkeys WHERE user_id = ?").bind(uidOf(db)).first();
+      if ((cnt?.c || 0) <= 1) return json({ error: "\uB9C8\uC9C0\uB9C9 \uD328\uC2A4\uD0A4\uB294 \uC0AD\uC81C\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+      const del = await db.prepare("DELETE FROM passkeys WHERE user_id = ? AND id = ?").bind(uidOf(db), pkId).run();
+      if (!del.meta?.changes) return json({ error: "not found" }, 404);
+      await recordHistory(db, {
+        actor: "\uC0AC\uC6A9\uC790",
+        entity: "passkeys",
+        entityId: pkId,
+        menu: "\uC778\uC99D",
+        title: "\uD328\uC2A4\uD0A4 \uC0AD\uC81C",
+        action: "\uC0AD\uC81C"
+      }).catch(() => {
+      });
+      res = json({ ok: true });
+    } else if (root === "admin" && segs[1] === "shortcut-token" && segs.length === 2) {
+      res = await handleAdminShortcutToken(request, env, db);
+    } else if (root === "admin" && segs[1] === "files" && segs[2] === "migrate-r2" && request.method === "POST" && segs.length === 3) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      res = await handleAdminMigrateR2(request, db, env);
+    } else if (root === "admin" && segs[1] === "files" && request.method === "DELETE" && segs.length === 3) {
+      if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
+      const fileId = parsePositiveInt(segs[2]);
+      if (!fileId) return json({ error: "bad id" }, 400);
+      res = await handleAdminFileDelete(db, fileId, env);
+    }
+    res = res || json({ error: "not found" }, 404);
+    if (res.status >= 400 && root !== "news") {
+      let message = `HTTP ${res.status}`;
+      try {
+        const body = await res.clone().json();
+        if (body?.error) message = body.error;
+        if (body?.detail) message += ` (${body.detail})`;
+      } catch {
+      }
+      await recordApiErrorThrottled(db, {
+        root: root || "?",
+        method: request.method,
+        actor,
+        status: res.status,
+        message
+      });
+    }
+    return res;
+  } catch (e) {
+    if (e instanceof HttpError) {
+      if (e.status >= 400) {
+        await recordApiErrorThrottled(db, {
+          root: root || "?",
+          method: request.method,
+          actor,
+          status: e.status,
+          message: e.message,
+          stack: e.stack || ""
+        });
+      }
+      return json({ error: e.message }, e.status);
+    }
+    console.error("[api]", root, e);
+    await recordApiError(db, {
+      root,
+      method: request.method,
+      actor,
+      status: 500,
+      message: e?.message || e,
+      stack: e?.stack || ""
+    });
+    return json({ error: "\uC694\uCCAD \uCC98\uB9AC \uC911 \uC624\uB958\uAC00 \uBC1C\uC0DD\uD588\uC2B5\uB2C8\uB2E4." }, 500);
+  }
 }
 var ICON_PATHS = /* @__PURE__ */ new Set(["/favicon.ico", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/logo.png"]);
 var ICON_B64 = {
