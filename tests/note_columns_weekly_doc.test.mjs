@@ -229,15 +229,12 @@ check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.statu
 {
   const listRes = await call("GET", "/api/notes?kind=admindoc");
   const ttfbCol = listRes.data.columns?.find((x) => x.id === "perf_ttfb");
-  const fontCol = listRes.data.columns?.find((x) => x.id === "perf_font");
-  check("성능 컬럼 메타(perf_values·pctPath·unit)",
+  check("성능 컬럼 메타(perf_values·pctPath·unit)·폰트 개선 컬럼 없음",
     ttfbCol?.metaPath === "perf_values.ttfb_ms"
     && ttfbCol?.pctPath === "perf_improvement.ttfb_ms"
     && ttfbCol?.unit === "ms"
-    && fontCol?.metaPath === "perf_values.font_bytes"
-    && fontCol?.pctPath === "perf_improvement.font_bytes"
-    && fontCol?.unit === "bytes",
-    JSON.stringify({ ttfbCol, fontCol }));
+    && !listRes.data.columns?.some((x) => x.id === "perf_font"),
+    JSON.stringify({ ttfbCol, columns: listRes.data.columns?.map((x) => x.id) }));
 
   // 별도 정렬 검증용 행 3건 (m1=200ms/null, m2=100ms/+50%, m3=150ms/-50% → 개선치순과 기록값순이 다름)
   const m3 = await call("POST", "/api/admin/weekly-doc", {
@@ -260,18 +257,15 @@ check("시스템 컬럼 수정 거부(관리 문서 보기 전용 403)", r.statu
     && ttfbDescVals[0] === 200 && isSortedDesc,
     JSON.stringify({ ttfbAscVals, ttfbDescVals }));
 
-  const fontAsc = await call("GET", "/api/notes?kind=admindoc&sort=col:perf_font&dir=asc");
-  const fontAscVals = fontAsc.data.notes.map((n) => JSON.parse(n.meta).perf_values?.font_bytes ?? null);
-  const fontNullTail = fontAscVals.slice(fontAscVals.indexOf(null));
-  check("폰트 컬럼 기록값 오름차순 정렬(0 우선·null 맨 뒤)",
-    fontAscVals[0] === 0
-    && (fontAscVals.indexOf(null) === -1 || fontNullTail.every((v) => v === null)),
-    JSON.stringify(fontAscVals));
+  const fontSort = await call("GET", "/api/notes?kind=admindoc&sort=col:perf_font&dir=asc");
+  check("제거된 폰트 컬럼 정렬 요청은 기본 정렬로 폴백",
+    fontSort.status === 200 && !fontSort.data.columns?.some((x) => x.id === "perf_font"),
+    JSON.stringify(fontSort.data.columns?.map((x) => x.id)));
   // 뒤이어 진행되는 컨디션 테스트를 위해 임시 수동 문서 정리
   sqlite.prepare("DELETE FROM notes WHERE id IN (?, ?)").run(m3.data.id, m4.data.id);
 }
 
-// 프런트 정적 확인: 문서 탭·컬럼 추가 UI·방식 선택
+// 프런트 정적 확인: 성능 탭·컬럼 추가 UI·방식 선택
 const notesJs = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
 const adminJs = readFileSync(new URL("../public/js/views/admin.js", import.meta.url), "utf8")
   + "\n" + readFileSync(new URL("../public/js/admin/infra.js", import.meta.url), "utf8");
@@ -301,15 +295,15 @@ check("모바일 연월·목록추가·추가 1:1:1 같은 행",
   && uiJs.includes("note-col-add-skel")
   && notesJs.includes("compactMonth")
   && uiRules.includes("연월·목록추가·문서 추가 버튼을 1:1:1 같은 행"));
-check("관리 문서 탭 + 수동 생성 버튼 교체(이번 주 문서 갱신 제거)",
-  adminJs.includes('{ id: "docs", label: "문서" }')
+check("관리 성능 탭 + 수동 생성 버튼 교체(이번 주 문서 갱신 제거)",
+  adminJs.includes('{ id: "docs", label: "성능" }')
   && adminJs.includes("/api/admin/weekly-doc")
   && adminJs.includes('data-role="admin-doc-create">수동 생성</button>')
   && !adminJs.includes("weekly-doc-refresh")
   && !adminJs.includes("이번 주 문서 갱신")
   && adminJs.includes("manual: true")
   && adminJs.includes('id="view-admindoc"')
-  && uiJs.includes('{ id: "docs", label: "문서" }'));
+  && uiJs.includes('{ id: "docs", label: "성능" }'));
 check("컨디션 4단계 배지 색상(관찰=tag-blue) + 기준 시각 초기화 버튼",
   notesJs.includes('v === "관찰" ? "tag-blue"')
   && adminJs.includes('data-role="condition-reset">기준 시각 초기화</button>')

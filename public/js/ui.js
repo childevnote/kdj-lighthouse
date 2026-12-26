@@ -902,7 +902,7 @@ const SHELL_NOTE_SWITCH = {
 const SHELL_ADMIN_TABS = [
   { id: "status", label: "현황" }, { id: "data", label: "데이터" },
   { id: "security", label: "보안" }, { id: "history", label: "변경" },
-  { id: "skill", label: "스킬" }, { id: "docs", label: "문서" },
+  { id: "skill", label: "스킬" }, { id: "docs", label: "성능" },
 ];
 const SHELL_WORKOUT_TABS = [
   { id: "home", label: "홈" }, { id: "today", label: "운동" },

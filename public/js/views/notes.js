@@ -295,7 +295,7 @@ const pinnedSkeletonHtml = (kind, count = cachedPinnedCount(kind)) =>
       <div class="skel skel-line" style="width:90px;height:13px"></div></div>`).join("");
 const pinIconHtml = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l1 7 3 3H5l3-3 1-7Z"/><path d="M12 13v8"/></svg>`;
 const notePinButtonHtml = (n, kind = "") => `<button type="button" class="note-pin-btn" data-pin-note="${n.id}"
-    aria-label="${kind === "admindoc" ? "문서 고정" : esc(n.title) + " 고정"}" title="고정">${pinIconHtml}</button>`;
+    aria-label="${kind === "admindoc" ? "성능 기록 고정" : esc(n.title) + " 고정"}" title="고정">${pinIconHtml}</button>`;
 
 const noteCheckHtml = (n, seq, st, kind = "") => kind === "admindoc"
   ? `<span class="note-check note-check--readonly"><span class="note-seq">${seq}</span>${notePinButtonHtml(n, kind)}</span>`
@@ -1055,7 +1055,7 @@ async function renderNoteDetail(kind, el, st, token) {
       </div>
       ${metaFields}
       <div data-role="nt-editor"></div>
-      <textarea data-role="nt-body" class="md-editor hidden" spellcheck="false"></textarea>
+      <textarea data-role="nt-body" class="md-editor hidden" spellcheck="false" ${readOnly ? "readonly disabled" : ""}></textarea>
       <p class="modal-msg" data-role="nt-msg"></p>
     </div>`;
   st.detailRenderedId = st.selectedId;
@@ -1430,7 +1430,7 @@ export async function renderNotes(kind) {
     worklog: ["업무", "업무 기록과 일일 업무일지"],
     briefing: ["보고", "아침 브리핑 기록"],
     mail: ["메일", "메일 정리 기록"],
-    admindoc: ["문서", "주간 컨디션·인프라·성능 실측 기록"],
+    admindoc: ["성능", "주간 컨디션·인프라·성능 실측 기록"],
   };
   const withChips = kind === "sermon"; // 프로젝트·업무·메일 라디오 칩 제거 (2026-12-23)
   const toolbarSkel = (label, cls) => `<label class="note-filter-select ${cls}"><span class="note-filter-label">${label}</span>

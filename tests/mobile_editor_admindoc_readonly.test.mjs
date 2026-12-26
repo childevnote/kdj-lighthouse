@@ -69,6 +69,27 @@ check("목록 선택삭제 없음(순번만)",
   notesJs.includes("note-check--readonly")
   && notesJs.includes('if (kind === "admindoc") { st.selected.clear();'));
 check("편집기에 readOnly 전달", notesJs.includes("onChange: scheduleSave, readOnly,"));
+check("다중 선택 해제 후에도 보기 전용 contenteditable 복원 안 함",
+  editor.includes('if (!readOnly && !coarsePointer())')
+  && editor.includes('ed.contentEditable = "true"'));
+check("보기 전용 편집 어포던스 DOM 자체 없음(추가·핸들·표/이미지 도구·원문 편집)",
+  editor.includes('el.innerHTML = `${readOnly ? "" : `')
+  && editor.includes('const tableEl = blockShell(b, `${readOnly ? "" : `<div class="blk-table-tools">')
+  && editor.includes('${readOnly ? "" : `\n      <div class="blk-raw-bar">')
+  && editor.includes('aria-readonly", "true"'));
+check("보기 전용 체크박스·코드 언어·원문 textarea 비활성",
+  editor.includes('${readOnly ? "disabled" : ""} aria-label="완료"')
+  && editor.includes('<select class="blk-code-langsel" aria-label="코드 언어" ${readOnly ? "disabled" : ""}>')
+  && notesJs.includes('${readOnly ? "readonly disabled" : ""}'));
+check("보기 전용 템플릿·동기화·실행취소 저장 경로 차단",
+  editor.includes('if (readOnly || !saveSyncBlock')
+  && editor.includes('function insertTemplateContent(content, label) {\n    if (readOnly) return;')
+  && editor.includes('function undoRedo(delta) {\n    if (readOnly) return;'));
+check("관리 탭 이름 성능(내부 id·경로 유지)",
+  read("../public/js/views/admin.js").includes('{ id: "docs", label: "성능" }')
+  && read("../public/js/ui.js").includes('{ id: "docs", label: "성능" }')
+  && read("../public/js/core.js").includes('admindoc: "성능"')
+  && read("../public/js/core.js").includes('admindoc: "/admin?tab=docs"'));
 
 // ---- 서버 보기 전용 ----
 let r = await call("POST", "/api/admin/weekly-doc", {});

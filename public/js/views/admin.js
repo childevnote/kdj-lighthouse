@@ -64,7 +64,7 @@ const adminBarOpts = (unit = "건") => ({
 
 const KIND_LABELS = {
   qt: "매일묵상", sermon: "설교노트", resume: "이력서", project: "프로젝트",
-  worklog: "업무", briefing: "보고", mail: "메일", admindoc: "문서",
+  worklog: "업무", briefing: "보고", mail: "메일", admindoc: "성능",
 };
 
 
@@ -76,7 +76,7 @@ const ADMIN_TABS = [
   { id: "security", label: "보안" },
   { id: "history", label: "변경" },
   { id: "skill", label: "스킬" },
-  { id: "docs", label: "문서" },
+  { id: "docs", label: "성능" },
 ];
 const adminTabFromUrl = () => {
   const t = new URLSearchParams(location.search).get("tab");
@@ -1197,7 +1197,7 @@ export async function renderAdmin() {
     ${panel("docs", `
     <div class="admin-docs-head">
       <div>
-        <h3 class="card-title">점검 · 성능실측 문서</h3>
+        <h3 class="card-title">점검 · 성능실측 기록</h3>
         <p class="card-desc">매주 자동 점검 기록과 수동으로 기록한 시점별 성능실측 스냅샷을 함께 쌓습니다. 오류율은 최근 1시간(또는 기준 시각 초기화 이후)만 반영하고, 성능 컬럼은 기록값(직전 기록 대비 개선치, 양수=개선·음수=악화)이며 기록값 기준으로 정렬합니다.</p>
         <p class="admin-docs-reset-note" data-role="condition-reset-status">${hx.condition_reset_at
           ? `기준 시각 초기화: ${esc(new Date(hx.condition_reset_at.replace(" ", "T") + "Z").toLocaleString("ko-KR", { timeZone: "Asia/Seoul", hour12: false }))} KST 이후 오류만 반영 (이전 로그 보존)`
@@ -1208,7 +1208,7 @@ export async function renderAdmin() {
         <button type="button" class="btn btn-primary" data-role="admin-doc-create">수동 생성</button>
       </div>
     </div>
-    <section id="view-admindoc" aria-label="점검 및 성능실측 문서 목록"></section>
+    <section id="view-admindoc" aria-label="점검 및 성능실측 기록 목록"></section>
     `)}`;
   const paintReqChart = () => {
     const box = $("#req-chart", el);
@@ -1250,7 +1250,7 @@ export async function renderAdmin() {
     else if (id === "history") bindHistory();
     else if (id === "skill") bindRegistry();
     else if (id === "docs") {
-      // 주간 문서: 문서 탭을 처음 열 때 이번 주 문서가 없으면 자동 생성(멱등).
+      // 주간 문서: 성능 탭을 처음 열 때 이번 주 문서가 없으면 자동 생성(멱등).
       // md 크론이 월요일에 이미 생성하므로 안전망 역할은 유지된다.
       const weeklyEnsure = apiWrite("/api/admin/weekly-doc", "POST", {}, { silent: true })
         .catch(() => null);

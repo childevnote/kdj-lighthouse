@@ -43,6 +43,7 @@ export function createBlockEditor(container, initialBody,
   container.classList.add("block-editor", "md-body");
   container.classList.toggle("blk-touch", coarsePointer());
   container.classList.toggle("blk-readonly", readOnly);
+  if (readOnly) container.setAttribute("aria-readonly", "true");
   container.innerHTML = "";
 
   // 핸들(+/⠿)은 지금 작성 중인 블록에만 표시한다. :hover/:focus-within은
@@ -410,7 +411,7 @@ export function createBlockEditor(container, initialBody,
     multiSelectMode = false;
     container.classList.remove("blk-multi-select");
     clearSelOverlay();
-    if (!coarsePointer()) {
+    if (!readOnly && !coarsePointer()) {
       $$(".blk-editable", container).forEach((ed) => { ed.contentEditable = "true"; });
     }
   }
@@ -650,6 +651,7 @@ export function createBlockEditor(container, initialBody,
     }, 600);
   }
   function undoRedo(delta) {
+    if (readOnly) return;
     const next = historyIdx + delta;
     if (next < 0 || next >= history.length) return;
     clearTimeout(historyTimer);
@@ -769,11 +771,11 @@ export function createBlockEditor(container, initialBody,
     const el = document.createElement("div");
     el.className = "blk blk-" + b.type;
     el.dataset.blk = b.id;
-    el.innerHTML = `
+    el.innerHTML = `${readOnly ? "" : `
       <button type="button" class="blk-add" title="아래에 블록 추가" aria-label="블록 추가">+</button>
-      <button type="button" class="blk-handle" title="드래그로 이동 · 클릭해 메뉴" aria-label="블록 메뉴">⠿</button>
+      <button type="button" class="blk-handle" title="드래그로 이동 · 클릭해 메뉴" aria-label="블록 메뉴">⠿</button>`}
       <div class="blk-main">${innerHtml}</div>`;
-    if (!readOnly) $(".blk-add", el).addEventListener("click", () => {
+    if (!readOnly) $(".blk-add", el)?.addEventListener("click", () => {
       const nb = mkBlock("paragraph", "/");
       insertBlockAfter(b, nb, true);
       const nbEl = container.querySelector(`.blk[data-blk="${nb.id}"]`);
@@ -807,10 +809,10 @@ export function createBlockEditor(container, initialBody,
             <span class="blk-upload-fill" style="transform:scaleX(${(pct ?? (st.state === "done" ? 100 : 0)) / 100})"></span>
           </span>
         </span>
-        ${st.state === "error"
+        ${st.state === "error" && !readOnly
           ? `<button type="button" class="btn btn-sm blk-upload-remove">지우기</button>` : ""}
       </div>`, { editable: false });
-    $(".blk-upload-remove", el)?.addEventListener("click", () => deleteBlock(b));
+    $(".blk-upload-remove", el)?.addEventListener("click", () => { if (!readOnly) deleteBlock(b); });
     return el;
   }
   function paintUploadBlock(b) {
@@ -838,7 +840,7 @@ export function createBlockEditor(container, initialBody,
       case "paragraph": {
         if (b.uploadState) return renderUploadBlock(b);
         const html = b.raw.split("\n").map((l) => mdInline(l)).join("<br>");
-        return blockShell(b, `<p class="md-p blk-editable" contenteditable="${editableAttr()}" spellcheck="false" data-placeholder="입력하세요. '/'로 서식 선택">${html}</p>`);
+        return blockShell(b, `<p class="md-p blk-editable" contenteditable="${editableAttr()}" spellcheck="false" ${readOnly ? "" : `data-placeholder="입력하세요. '/'로 서식 선택"`}>${html}</p>`);
       }
       case "quote": {
         const text = b.raw.split("\n").map((l) => l.replace(/^\s*>\s?/, "")).join("\n");
@@ -849,7 +851,7 @@ export function createBlockEditor(container, initialBody,
         const code = b.raw.replace(/^```\S*\n?/, "").replace(/\n?```$/, "");
         const langs = ["", "javascript", "typescript", "python", "java", "html", "css", "json", "sql", "bash", "mermaid"];
         const el = blockShell(b, `<div class="blk-code-wrap">
-          <div class="blk-code-bar"><select class="blk-code-langsel" aria-label="코드 언어">
+          <div class="blk-code-bar"><select class="blk-code-langsel" aria-label="코드 언어" ${readOnly ? "disabled" : ""}>
             ${langs.map((l) => `<option value="${l}" ${l === lang ? "selected" : ""}>${l || "코드"}</option>`).join("")}
             ${lang && !langs.includes(lang) ? `<option value="${esc(lang)}" selected>${esc(lang)}</option>` : ""}
           </select>
@@ -857,6 +859,7 @@ export function createBlockEditor(container, initialBody,
           <pre class="md-code blk-editable" contenteditable="${editableAttr()}" spellcheck="false"><code>${esc(code)}</code></pre>
           ${lang === "mermaid" ? `<div class="md-mermaid" data-source="${esc(code)}"></div>` : ""}</div>`);
         $(".blk-code-langsel", el).addEventListener("change", (e) => {
+          if (readOnly) return;
           syncBlockFromDom(el);
           b.raw = b.raw.replace(/^```\S*/, "```" + e.target.value);
           markDirty(b); rerenderBlock(b); notify();
@@ -881,7 +884,7 @@ export function createBlockEditor(container, initialBody,
       case "media": {
         const img = parseImageBlock(b.raw.trim());
         if (img) {
-          const el = blockShell(b, `<div class="blk-media blk-image-wrap">${renderImageHtml(img)}
+          const el = blockShell(b, `<div class="blk-media blk-image-wrap">${renderImageHtml(img)}${readOnly ? "" : `
             <div class="blk-image-tools" role="toolbar" aria-label="이미지 조절">
               ${["25%", "50%", "75%", "100%"].map((w) =>
                 `<button type="button" data-imgw="${w}" class="${img.width === w ? "active" : ""}">${w}</button>`).join("")}
@@ -890,7 +893,7 @@ export function createBlockEditor(container, initialBody,
                 `<button type="button" data-imga="${a}" class="${(img.align || "center") === a ? "active" : ""}">${label}</button>`).join("")}
               <button type="button" data-imgcap>캡션</button>
             </div>
-            <div class="blk-image-resize" title="드래그로 크기 조절"></div></div>`, { editable: false });
+            <div class="blk-image-resize" title="드래그로 크기 조절"></div>`}</div>`, { editable: false });
           const updateImg = (patch) => {
             if (readOnly) return;
             const cur = parseImageBlock(b.raw.trim()) || img;
@@ -901,13 +904,14 @@ export function createBlockEditor(container, initialBody,
             updateImg({ width: btn.dataset.imgw })));
           $$("[data-imga]", el).forEach((btn) => btn.addEventListener("click", () =>
             updateImg({ align: btn.dataset.imga })));
-          $("[data-imgcap]", el).addEventListener("click", async () => {
+          $("[data-imgcap]", el)?.addEventListener("click", async () => {
+            if (readOnly) return;
             const cur = parseImageBlock(b.raw.trim()) || img;
             const cap = await showPrompt("이미지 캡션", cur.caption || "");
             if (cap != null) updateImg({ caption: cap.trim() });
           });
           const grip = $(".blk-image-resize", el);
-          grip.addEventListener("pointerdown", (e) => {
+          grip?.addEventListener("pointerdown", (e) => {
             e.preventDefault();
             const figure = $(".md-figure", el);
             const image = figure?.querySelector("img");
@@ -960,7 +964,7 @@ export function createBlockEditor(container, initialBody,
             + `${cm.rowspan > 1 ? ` rowspan="${Math.min(cm.rowspan, grid.length - r)}"` : ""}`;
           return `<${tag} class="blk-editable" contenteditable="${editableAttr()}" spellcheck="false" data-r="${r}" data-c="${c}"${span} style="${styles.join(";")}">${mdInline(grid[r][c] || "")}</${tag}>`;
         };
-        const tableEl = blockShell(b, `<div class="blk-table-tools">
+        const tableEl = blockShell(b, `${readOnly ? "" : `<div class="blk-table-tools">
           <button type="button" data-tact="row-add">행 추가</button>
           <button type="button" data-tact="col-add">열 추가</button>
           <button type="button" data-tact="row-del">행 삭제</button>
@@ -975,7 +979,7 @@ export function createBlockEditor(container, initialBody,
           <button type="button" data-tact="merge-right">오른쪽 병합</button>
           <button type="button" data-tact="merge-down">아래 병합</button>
           <button type="button" data-tact="merge-clear">병합 해제</button>
-        </div><div class="table-wrap md-table"><table data-rows="${grid.length}" data-cols="${head.length}">
+        </div>`}<div class="table-wrap md-table"><table data-rows="${grid.length}" data-cols="${head.length}">
           ${headerRow ? `<thead><tr>${head.map((_, c) => cellHtml(0, c)).join("")}</tr></thead>` : ""}
           <tbody>${grid.slice(headerRow ? 1 : 0).map((row, ri) => {
             const r = ri + (headerRow ? 1 : 0);
@@ -1137,13 +1141,14 @@ export function createBlockEditor(container, initialBody,
           data-indent="${it.indent}" data-marker="${esc(it.marker || "-")}" ${it.ordered ? 'data-ordered="1"' : ""}
           ${it.todoTag ? 'data-todo-tag="1"' : ""} style="margin-left:${it.indent * 12}px">
         ${it.checked != null || it.todoTag
-          ? `<input type="checkbox" ${it.checked ? "checked" : ""} aria-label="완료">`
+          ? `<input type="checkbox" ${it.checked ? "checked" : ""} ${readOnly ? "disabled" : ""} aria-label="완료">`
           : it.ordered ? `<span class="md-oli-marker">${esc(it.marker)}</span>` : ""}
         <span class="blk-li-text blk-editable ${it.checked ? "md-done" : ""}" contenteditable="${editableAttr()}" spellcheck="false">${mdInline(it.text.replace(/<todo\b([^>]*)>([\s\S]*?)<\/todo>/g, (mm, attrs, inner) => `${/checked="true"/.test(attrs) ? "☑" : "☐"} ${inner.trim()}`).replace(/<\/?todo\b[^>]*>/g, ""))}</span>
       </li>`).join("")}</${tag}>`;
   }
 
   function insertTemplateContent(content, label) {
+    if (readOnly) return;
     if (onTemplateInsert) { onTemplateInsert(content, label); return; }
     const parsed = parseBlocks(content);
     if (!parsed.length) return;
@@ -1159,7 +1164,7 @@ export function createBlockEditor(container, initialBody,
 
   const syncSaveTimers = new Map();
   function queueSyncSave(b) {
-    if (!saveSyncBlock || b.tag !== "sync-block") return;
+    if (readOnly || !saveSyncBlock || b.tag !== "sync-block") return;
     const id = (b.attrs.match(/id="([^"]+)"/) || [])[1];
     if (!id) return;
     clearTimeout(syncSaveTimers.get(id));
@@ -1192,6 +1197,7 @@ export function createBlockEditor(container, initialBody,
       const titleEl = $(".blk-toggle-title", main);
       titleEl.addEventListener("click", (e) => e.preventDefault());
       titleEl.addEventListener("input", () => {
+        if (readOnly) return;
         if (first) { first.raw = titleEl.textContent.trim(); markDirty(first); markDirty(b); notify(); }
       });
       renderChildren($(".blk-children", main), first ? rest : b.children);
@@ -1203,7 +1209,7 @@ export function createBlockEditor(container, initialBody,
       const colsEl = $(".blk-columns", main);
       renderChildren(colsEl, b.children);
       // 컬럼 사이 너비 조절 핸들 (노션 방식)
-      [...colsEl.children].slice(0, -1).forEach((colEl, i) => {
+      if (!readOnly) [...colsEl.children].slice(0, -1).forEach((colEl, i) => {
         const grip = document.createElement("div");
         grip.className = "blk-col-grip";
         grip.title = "드래그로 너비 조절";
@@ -1262,6 +1268,7 @@ export function createBlockEditor(container, initialBody,
       if (titleText) {
         const t = $(".md-tab-title", main);
         t.addEventListener("input", () => {
+          if (readOnly) return;
           first.raw = t.textContent.trim(); markDirty(first); markDirty(b); notify();
         });
         renderChildren($(".blk-children", main), rest);
@@ -1277,16 +1284,17 @@ export function createBlockEditor(container, initialBody,
       main.addEventListener("input", () => queueSyncSave(b));
     } else if (b.tag === "template-button") {
       const label = (b.attrs.match(/label="([^"]+)"/) || [])[1] || "템플릿";
-      main.innerHTML = `<div class="md-template-edit">
+      main.innerHTML = `<div class="md-template-edit">${readOnly ? "" : `
         <div class="md-template-bar">
           <button type="button" class="btn md-template-btn">${esc(label)}</button>
           <button type="button" class="btn btn-sm blk-template-label">이름 변경</button>
           <span class="stat-sub">아래 내용이 템플릿으로 복사됩니다</span>
-        </div>
+        </div>`}
         <div class="blk-children md-template-body"></div></div>`;
-      $(".md-template-btn", main).addEventListener("click", () =>
+      $(".md-template-btn", main)?.addEventListener("click", () =>
         insertTemplateContent(joinBlocks(b.children), label));
-      $(".blk-template-label", main).addEventListener("click", async () => {
+      $(".blk-template-label", main)?.addEventListener("click", async () => {
+        if (readOnly) return;
         const next = await showPrompt("템플릿 버튼 이름", label);
         if (next == null || !next.trim()) return;
         b.attrs = b.attrs.replace(/\s*label="[^"]*"/, "") + ` label="${next.trim().replace(/"/g, "")}"`;
@@ -1314,11 +1322,12 @@ export function createBlockEditor(container, initialBody,
       return blockShell(b, `<nav class="md-toc">${heads.join("") || '<div class="md-toc-item">제목이 없습니다</div>'}</nav>`, { editable: false });
     }
     const el = blockShell(b, `
-      <div class="blk-raw">${renderMarkdown(b.raw)}</div>
+      <div class="blk-raw">${renderMarkdown(b.raw)}</div>${readOnly ? "" : `
       <div class="blk-raw-bar"><span class="badge tag-gray">복잡한 블록</span>
-      <button type="button" class="btn btn-sm blk-raw-edit">원문 편집</button></div>`,
+      <button type="button" class="btn btn-sm blk-raw-edit">원문 편집</button></div>`}`,
       { editable: false });
-    $(".blk-raw-edit", el).addEventListener("click", () => {
+    $(".blk-raw-edit", el)?.addEventListener("click", () => {
+      if (readOnly) return;
       const main = $(".blk-main", el);
       main.innerHTML = `<textarea class="md-editor blk-raw-text" spellcheck="false">${esc(b.raw)}</textarea>
         <div class="blk-raw-bar"><button type="button" class="btn btn-sm btn-primary blk-raw-done">완료</button></div>`;

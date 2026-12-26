@@ -50,7 +50,7 @@ export const TITLES = {
   home: "홈", stocks: "주식", assets: "자산", calendar: "일정", expenses: "지출",
   tx: "거래내역", reports: "리포트", qt: "묵상", sermon: "묵상",
   resume: "CV", project: "CV", worklog: "업무",
-  briefing: "보고", mail: "메일", admin: "관리", workout: "운동", admindoc: "문서",
+  briefing: "보고", mail: "메일", admin: "관리", workout: "운동", admindoc: "성능",
 };
 export const ROUTES = {
   home: "/", stocks: "/stocks", assets: "/assets", calendar: "/schedule", expenses: "/expenses",
