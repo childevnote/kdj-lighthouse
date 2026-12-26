@@ -3799,6 +3799,135 @@ async function handleSettings(request, db, segs, actor) {
   return null;
 }
 
+// src/worker/domains/registry.js
+var REGISTRY_FIELDS = [
+  "menu",
+  "name",
+  "data_desc",
+  "add_method",
+  "skill",
+  "skill_path",
+  "schedule",
+  "cron_id",
+  "content"
+];
+var REGISTRY_LIMITS = {
+  menu: 60,
+  name: 120,
+  data_desc: 2e3,
+  add_method: 200,
+  skill: 120,
+  skill_path: 300,
+  schedule: 200,
+  cron_id: 120,
+  content: 2e5
+};
+function registryBody(b, { partial = false } = {}) {
+  const out = {};
+  for (const f of REGISTRY_FIELDS) {
+    if (b[f] === void 0) {
+      if (!partial && (f === "menu" || f === "name")) {
+        throw new HttpError(400, `${f} \uAC12\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.`);
+      }
+      continue;
+    }
+    const v = b[f] == null ? null : String(b[f]);
+    if ((f === "menu" || f === "name") && !v?.trim()) {
+      throw new HttpError(400, `${f} \uAC12\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.`);
+    }
+    if (v && v.length > REGISTRY_LIMITS[f]) {
+      throw new HttpError(400, `${f} \uAC12\uC774 \uB108\uBB34 \uAE41\uB2C8\uB2E4.`);
+    }
+    out[f] = v;
+  }
+  return out;
+}
+async function handleRegistry(request, env, db, segs, actor) {
+  await ensureRegistry(db);
+  const session = await sessionValid(request, env);
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  if (request.method === "GET" && segs.length === 1) {
+    const rows = (await db.prepare(
+      "SELECT * FROM registry WHERE user_id = ? ORDER BY menu, id"
+    ).bind(uidOf(db)).all()).results;
+    return json({ registry: rows });
+  }
+  if (request.method === "POST" && segs.length === 3 && segs[2] === "applied") {
+    const id = parsePositiveInt(segs[1]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const before = await fetchRowById(db, "registry", id);
+    if (!before) return json({ error: "not found" }, 404);
+    const after = { ...before, status: "applied", applied_at: now, updated_at: now };
+    await atomicWrite(db, [{
+      sql: "UPDATE registry SET status = 'applied', applied_at = ?, updated_at = ? WHERE user_id = ? AND id = ?",
+      binds: [now, now, uidOf(db), id]
+    }], [rowChangeDesc(actor, "registry", before, after, "\uC801\uC6A9 \uC644\uB8CC", true)]);
+    return json({ ok: true, item: after });
+  }
+  if (!session) return json({ error: "unauthorized" }, 401);
+  if (request.method === "POST" && segs.length === 1) {
+    const body = await parseJsonBody(request);
+    const fields = registryBody(body);
+    const idemKey = idempotencyKeyOf(request, body);
+    const dup = await findIdempotent(db, idemKey);
+    if (dup) {
+      const item = await fetchRowById(db, "registry", Number(dup.entity_id));
+      return json({ ok: true, item, duplicate: true });
+    }
+    const cols = REGISTRY_FIELDS.filter((f) => f in fields);
+    const after = {
+      id: null,
+      user_id: uidOf(db),
+      ...Object.fromEntries(
+        REGISTRY_FIELDS.map((f) => [f, fields[f] ?? null])
+      ),
+      status: "pending",
+      created_at: now,
+      updated_at: now,
+      applied_at: null
+    };
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO registry (user_id, ${cols.join(", ")}, status, created_at, updated_at)
+       VALUES (?, ${cols.map(() => "?").join(", ")}, 'pending', ?, ?)`,
+      binds: [uidOf(db), ...cols.map((c) => fields[c]), now, now]
+    }], [
+      rowChangeDesc(actor, "registry", null, after, null, false, true),
+      idempotencyDesc(idemKey, "registry", null, { fromHistoryLastId: true, userId: uidOf(db) })
+    ]);
+    after.id = Number(results[0]?.meta?.last_row_id);
+    return json({ ok: true, item: after });
+  }
+  if (request.method === "PUT" && segs.length === 2) {
+    const id = parsePositiveInt(segs[1]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const before = await fetchRowById(db, "registry", id);
+    if (!before) return json({ error: "not found" }, 404);
+    const fields = registryBody(await parseJsonBody(request), { partial: true });
+    const cols = REGISTRY_FIELDS.filter((f) => f in fields);
+    if (!cols.length) return json({ error: "\uC218\uC815\uD560 \uAC12\uC774 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
+    const after = { ...before, ...fields, status: "pending", applied_at: null, updated_at: now };
+    await atomicWrite(db, [{
+      sql: `UPDATE registry SET ${cols.map((c) => c + " = ?").join(", ")},
+         status = 'pending', applied_at = NULL, updated_at = ?
+       WHERE user_id = ? AND id = ?`,
+      binds: [...cols.map((c) => fields[c]), now, uidOf(db), id]
+    }], [rowChangeDesc(actor, "registry", before, after, null, true)]);
+    return json({ ok: true, item: after });
+  }
+  if (request.method === "DELETE" && segs.length === 2) {
+    const id = parsePositiveInt(segs[1]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const before = await fetchRowById(db, "registry", id);
+    if (!before) return json({ error: "not found" }, 404);
+    await atomicWrite(db, [{
+      sql: "DELETE FROM registry WHERE user_id = ? AND id = ?",
+      binds: [uidOf(db), id]
+    }], [rowChangeDesc(actor, "registry", before, null, null, true)]);
+    return json({ ok: true });
+  }
+  return null;
+}
+
 // src/worker/index.js
 async function handleAdminHistory(request, env, db, url, segs) {
   if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
@@ -7706,133 +7835,6 @@ async function handleGlobalSearch(request, db, url) {
     kind: searchKind,
     kind_counts: kindCounts
   });
-}
-var REGISTRY_FIELDS = [
-  "menu",
-  "name",
-  "data_desc",
-  "add_method",
-  "skill",
-  "skill_path",
-  "schedule",
-  "cron_id",
-  "content"
-];
-var REGISTRY_LIMITS = {
-  menu: 60,
-  name: 120,
-  data_desc: 2e3,
-  add_method: 200,
-  skill: 120,
-  skill_path: 300,
-  schedule: 200,
-  cron_id: 120,
-  content: 2e5
-};
-function registryBody(b, { partial = false } = {}) {
-  const out = {};
-  for (const f of REGISTRY_FIELDS) {
-    if (b[f] === void 0) {
-      if (!partial && (f === "menu" || f === "name")) {
-        throw new HttpError(400, `${f} \uAC12\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.`);
-      }
-      continue;
-    }
-    const v = b[f] == null ? null : String(b[f]);
-    if ((f === "menu" || f === "name") && !v?.trim()) {
-      throw new HttpError(400, `${f} \uAC12\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.`);
-    }
-    if (v && v.length > REGISTRY_LIMITS[f]) {
-      throw new HttpError(400, `${f} \uAC12\uC774 \uB108\uBB34 \uAE41\uB2C8\uB2E4.`);
-    }
-    out[f] = v;
-  }
-  return out;
-}
-async function handleRegistry(request, env, db, segs, actor) {
-  await ensureRegistry(db);
-  const session = await sessionValid(request, env);
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  if (request.method === "GET" && segs.length === 1) {
-    const rows = (await db.prepare(
-      "SELECT * FROM registry WHERE user_id = ? ORDER BY menu, id"
-    ).bind(uidOf(db)).all()).results;
-    return json({ registry: rows });
-  }
-  if (request.method === "POST" && segs.length === 3 && segs[2] === "applied") {
-    const id = parsePositiveInt(segs[1]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const before = await fetchRowById(db, "registry", id);
-    if (!before) return json({ error: "not found" }, 404);
-    const after = { ...before, status: "applied", applied_at: now, updated_at: now };
-    await atomicWrite(db, [{
-      sql: "UPDATE registry SET status = 'applied', applied_at = ?, updated_at = ? WHERE user_id = ? AND id = ?",
-      binds: [now, now, uidOf(db), id]
-    }], [rowChangeDesc(actor, "registry", before, after, "\uC801\uC6A9 \uC644\uB8CC", true)]);
-    return json({ ok: true, item: after });
-  }
-  if (!session) return json({ error: "unauthorized" }, 401);
-  if (request.method === "POST" && segs.length === 1) {
-    const body = await parseJsonBody(request);
-    const fields = registryBody(body);
-    const idemKey = idempotencyKeyOf(request, body);
-    const dup = await findIdempotent(db, idemKey);
-    if (dup) {
-      const item = await fetchRowById(db, "registry", Number(dup.entity_id));
-      return json({ ok: true, item, duplicate: true });
-    }
-    const cols = REGISTRY_FIELDS.filter((f) => f in fields);
-    const after = {
-      id: null,
-      user_id: uidOf(db),
-      ...Object.fromEntries(
-        REGISTRY_FIELDS.map((f) => [f, fields[f] ?? null])
-      ),
-      status: "pending",
-      created_at: now,
-      updated_at: now,
-      applied_at: null
-    };
-    const results = await atomicWrite(db, [{
-      sql: `INSERT INTO registry (user_id, ${cols.join(", ")}, status, created_at, updated_at)
-       VALUES (?, ${cols.map(() => "?").join(", ")}, 'pending', ?, ?)`,
-      binds: [uidOf(db), ...cols.map((c) => fields[c]), now, now]
-    }], [
-      rowChangeDesc(actor, "registry", null, after, null, false, true),
-      idempotencyDesc(idemKey, "registry", null, { fromHistoryLastId: true, userId: uidOf(db) })
-    ]);
-    after.id = Number(results[0]?.meta?.last_row_id);
-    return json({ ok: true, item: after });
-  }
-  if (request.method === "PUT" && segs.length === 2) {
-    const id = parsePositiveInt(segs[1]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const before = await fetchRowById(db, "registry", id);
-    if (!before) return json({ error: "not found" }, 404);
-    const fields = registryBody(await parseJsonBody(request), { partial: true });
-    const cols = REGISTRY_FIELDS.filter((f) => f in fields);
-    if (!cols.length) return json({ error: "\uC218\uC815\uD560 \uAC12\uC774 \uC5C6\uC2B5\uB2C8\uB2E4." }, 400);
-    const after = { ...before, ...fields, status: "pending", applied_at: null, updated_at: now };
-    await atomicWrite(db, [{
-      sql: `UPDATE registry SET ${cols.map((c) => c + " = ?").join(", ")},
-         status = 'pending', applied_at = NULL, updated_at = ?
-       WHERE user_id = ? AND id = ?`,
-      binds: [...cols.map((c) => fields[c]), now, uidOf(db), id]
-    }], [rowChangeDesc(actor, "registry", before, after, null, true)]);
-    return json({ ok: true, item: after });
-  }
-  if (request.method === "DELETE" && segs.length === 2) {
-    const id = parsePositiveInt(segs[1]);
-    if (!id) return json({ error: "bad id" }, 400);
-    const before = await fetchRowById(db, "registry", id);
-    if (!before) return json({ error: "not found" }, 404);
-    await atomicWrite(db, [{
-      sql: "DELETE FROM registry WHERE user_id = ? AND id = ?",
-      binds: [uidOf(db), id]
-    }], [rowChangeDesc(actor, "registry", before, null, null, true)]);
-    return json({ ok: true });
-  }
-  return null;
 }
 async function handleFileUpload(request, db, actor, env) {
   await ensureFilesSchema(db);
