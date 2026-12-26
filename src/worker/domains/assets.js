@@ -2,8 +2,6 @@ import { json, parseJsonBody, parsePositiveInt, numOrNull } from "../lib/http.js
 import { isValidDateStr, kstToday } from "../lib/validate.js";
 import {
   uidOf,
-  ensureOnce,
-  ensureRegistry,
   idempotencyKeyOf,
   findIdempotent,
   idempotencyDesc,
@@ -13,43 +11,15 @@ import {
   versionGuardSql,
 } from "../lib/db.js";
 import { rowChangeDesc, atomicWrite } from "../lib/history.js";
+import { ensureAssets } from "../lib/schema.js";
 
 // ---- 자산관리 (assets) ----
 // 계좌 잔액(assets) + 주식(holdings 자동 연동) +
 // 가정값·목표·체크리스트·처방 메모(settings). 하드코딩 숫자는 시드 기본값뿐이고
 // 화면 수치는 전부 DB 값에서 계산한다.
 
-const ASSETS_DDL = `CREATE TABLE IF NOT EXISTS assets (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  name TEXT NOT NULL,
-  kind TEXT NOT NULL DEFAULT '기타',
-  balance REAL NOT NULL DEFAULT 0,
-  monthly REAL NOT NULL DEFAULT 0,
-  base_date TEXT,
-  maturity TEXT,
-  memo TEXT,
-  sort INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-)`;
-const ASSET_SNAPSHOTS_DDL = `CREATE TABLE IF NOT EXISTS asset_snapshots (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  date TEXT NOT NULL,
-  total_krw REAL NOT NULL,
-  cash_krw REAL NOT NULL,
-  stock_krw REAL NOT NULL,
-  detail_json TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (user_id, date)
-)`;
-
 const ASSET_KINDS = new Set(["적금", "청약", "예금", "현금", "기타"]);
 const ASSET_CASH_KINDS = new Set(["적금", "청약", "예금", "현금"]);
-
-// 계좌 시드: 개인 데이터 하드코딩 금지 — 빈 목록이 기본, 실제 계좌는 DB(assets)가 정본
-const ASSET_SEEDS = [];
 
 // 가정값 기본값 (settings에 저장되면 그 값이 정본, 화면에서 편집 가능)
 const ASSET_SETTING_DEFAULTS = {
@@ -70,47 +40,6 @@ const ASSET_SETTING_DEFAULTS = {
 const ASSET_PRESCRIPTION_DEFAULTS = {};
 
 const ASSET_CHECKLIST_DEFAULTS = [];
-
-const assetsReadyByDb = new WeakSet();
-export function ensureAssets(db) {
-  return ensureOnce(assetsReadyByDb, db, async () => {
-      await db.prepare(ASSETS_DDL).run();
-      await db.prepare(ASSET_SNAPSHOTS_DDL).run();
-      await db.prepare("CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id)").run();
-      const seeded = await db.prepare(
-        "SELECT value FROM settings WHERE user_id = ? AND key = 'assets_seeded'")
-        .bind(uidOf(db)).first();
-      if (!seeded) {
-        const today = kstToday();
-        for (const a of ASSET_SEEDS) {
-          await db.prepare(
-            `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(uidOf(db), a.name, a.kind, a.balance, a.monthly, today, a.maturity, a.memo, a.sort).run();
-        }
-        await db.prepare(
-          "INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, 'assets_seeded', '1')")
-          .bind(uidOf(db)).run();
-      }
-      // 레지스트리에 자산 항목 등록 (없을 때만, 옛 이름 자산관리도 승계)
-      await ensureRegistry(db);
-      const reg = await db.prepare(
-        "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('자산', '자산관리')").bind(uidOf(db)).first();
-      if (reg && (reg.menu !== "자산" || /^자산관리/.test(String(reg.name || "")))) {
-        await db.prepare("UPDATE registry SET menu = '자산', name = '자산' WHERE user_id = ? AND id = ?")
-          .bind(uidOf(db), reg.id).run();
-      }
-      if (!reg) {
-        const now = new Date().toISOString();
-        await db.prepare(
-          `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, schedule, status, created_at, updated_at, applied_at)
-           VALUES (?, '자산', '자산', 'assets·asset_snapshots + holdings 총평가 연동 + settings 가정값',
-                   '수동 수정 + 주식 자동 연동', NULL, NULL, 'applied', ?, ?, ?)`
-        ).bind(uidOf(db), now, now, now).run();
-      }
-  });
-}
-
 
 // base_date → date 사이 만(滿) 개월 수 (음수면 음수)
 function fullMonthsBetween(fromIso, toIso) {

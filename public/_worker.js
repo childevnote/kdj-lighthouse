@@ -1727,7 +1727,7 @@ async function authRoute(request, env, url) {
   }
 }
 
-// src/worker/domains/workouts.js
+// src/worker/lib/schema.js
 var WORKOUT_DDL = `CREATE TABLE IF NOT EXISTS workout_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,
@@ -1823,6 +1823,318 @@ function ensureWorkouts(db) {
     }
   });
 }
+var ASSETS_DDL = `CREATE TABLE IF NOT EXISTS assets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT '\uAE30\uD0C0',
+  balance REAL NOT NULL DEFAULT 0,
+  monthly REAL NOT NULL DEFAULT 0,
+  base_date TEXT,
+  maturity TEXT,
+  memo TEXT,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`;
+var ASSET_SNAPSHOTS_DDL = `CREATE TABLE IF NOT EXISTS asset_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  total_krw REAL NOT NULL,
+  cash_krw REAL NOT NULL,
+  stock_krw REAL NOT NULL,
+  detail_json TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, date)
+)`;
+var ASSET_SEEDS = [];
+var assetsReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureAssets(db) {
+  return ensureOnce(assetsReadyByDb, db, async () => {
+    await db.prepare(ASSETS_DDL).run();
+    await db.prepare(ASSET_SNAPSHOTS_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id)").run();
+    const seeded = await db.prepare(
+      "SELECT value FROM settings WHERE user_id = ? AND key = 'assets_seeded'"
+    ).bind(uidOf(db)).first();
+    if (!seeded) {
+      const today = kstToday();
+      for (const a of ASSET_SEEDS) {
+        await db.prepare(
+          `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(uidOf(db), a.name, a.kind, a.balance, a.monthly, today, a.maturity, a.memo, a.sort).run();
+      }
+      await db.prepare(
+        "INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, 'assets_seeded', '1')"
+      ).bind(uidOf(db)).run();
+    }
+    await ensureRegistry(db);
+    const reg = await db.prepare(
+      "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('\uC790\uC0B0', '\uC790\uC0B0\uAD00\uB9AC')"
+    ).bind(uidOf(db)).first();
+    if (reg && (reg.menu !== "\uC790\uC0B0" || /^자산관리/.test(String(reg.name || "")))) {
+      await db.prepare("UPDATE registry SET menu = '\uC790\uC0B0', name = '\uC790\uC0B0' WHERE user_id = ? AND id = ?").bind(uidOf(db), reg.id).run();
+    }
+    if (!reg) {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      await db.prepare(
+        `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, schedule, status, created_at, updated_at, applied_at)
+           VALUES (?, '\uC790\uC0B0', '\uC790\uC0B0', 'assets\xB7asset_snapshots + holdings \uCD1D\uD3C9\uAC00 \uC5F0\uB3D9 + settings \uAC00\uC815\uAC12',
+                   '\uC218\uB3D9 \uC218\uC815 + \uC8FC\uC2DD \uC790\uB3D9 \uC5F0\uB3D9', NULL, NULL, 'applied', ?, ?, ?)`
+      ).bind(uidOf(db), now, now, now).run();
+    }
+  });
+}
+var SHORTCUT_TOKEN_DDL = `CREATE TABLE IF NOT EXISTS shortcut_tokens (
+  user_id INTEGER PRIMARY KEY,
+  token_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+)`;
+var shortcutTokenReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureShortcutTokens(db) {
+  return ensureOnce(shortcutTokenReadyByDb, db, async () => {
+    await db.prepare(SHORTCUT_TOKEN_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_shortcut_tokens_hash ON shortcut_tokens(token_hash)").run();
+  });
+}
+var parseNameAliases = (row) => {
+  try {
+    const v = JSON.parse(row?.name_aliases || "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()) : [];
+  } catch {
+    return [];
+  }
+};
+var withNameAlias = (row, oldName, newName) => {
+  const list = parseNameAliases(row);
+  const old = String(oldName || "").trim();
+  if (old && old !== String(newName || "").trim() && !list.includes(old)) list.push(old);
+  return JSON.stringify(list.filter((x) => x !== String(newName || "").trim()));
+};
+var expenseNameKey = (s) => String(s || "").split(/[|ㅣ]/)[0].replace(/\s+/g, "").trim();
+var expenseNamesMatch6 = (a, b) => {
+  const na = expenseNameKey(a), nb = expenseNameKey(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const head = (s) => [...s].slice(0, 6).join("");
+  if (head(na) === head(nb)) return true;
+  const [short, long] = [...na].length < [...nb].length ? [na, nb] : [nb, na];
+  return [...short].length >= 5 && long.startsWith(short);
+};
+var expenseRowNameMatches6 = (row, name) => [row?.name, ...parseNameAliases(row)].some((nm) => expenseNamesMatch6(nm, name));
+var EXPENSE_LOCKABLE_FIELDS = [
+  "name",
+  "paid_at",
+  "amount",
+  "actual",
+  "card_discount",
+  "prime",
+  "category",
+  "method",
+  "io",
+  "memo"
+];
+var parseLockedFields = (row) => {
+  try {
+    const v = JSON.parse(row?.locked_fields || "[]");
+    return Array.isArray(v) ? v.filter((x) => EXPENSE_LOCKABLE_FIELDS.includes(x)) : [];
+  } catch {
+    return [];
+  }
+};
+var isFieldLocked = (row, field) => parseLockedFields(row).includes(field) || field === "name" && !!row?.name_locked;
+var withLockedFields = (row, fields) => JSON.stringify(
+  [.../* @__PURE__ */ new Set([
+    ...parseLockedFields(row),
+    ...row?.name_locked ? ["name"] : [],
+    ...fields
+  ])].filter((x) => EXPENSE_LOCKABLE_FIELDS.includes(x))
+);
+var expenseFieldEq = (field, a, b) => {
+  const numeric = ["amount", "actual", "card_discount", "prime"].includes(field);
+  const norm = (v) => v === null || v === void 0 || v === "" ? numeric ? 0 : null : numeric ? Number(v) : String(v).trim();
+  return norm(a) === norm(b);
+};
+var expenseSourceReadyByDb = /* @__PURE__ */ new WeakSet();
+var EXPENSE_EXTRA_COLS = [
+  ["source", "TEXT"],
+  ["name_locked", "INTEGER NOT NULL DEFAULT 0"],
+  ["name_aliases", "TEXT"],
+  ["locked_fields", "TEXT"],
+  ["memo", "TEXT"]
+];
+function ensureExpenseSource(db) {
+  return ensureOnce(expenseSourceReadyByDb, db, async () => {
+    const [infoRes, flagRes] = await Promise.all([
+      db.prepare("PRAGMA table_info(expenses)").all(),
+      db.prepare(
+        `SELECT key FROM settings WHERE user_id = ?
+             AND key IN ('name_lock_backfilled', 'name_alias_backfilled', 'field_locks_backfilled')`
+      ).bind(uidOf(db)).all().catch(() => ({ results: [] }))
+    ]);
+    const colNames = new Set((infoRes.results || []).map((c) => c.name));
+    for (const [col, def] of EXPENSE_EXTRA_COLS) {
+      if (colNames.size && !colNames.has(col)) {
+        try {
+          await db.prepare(`ALTER TABLE expenses ADD COLUMN ${col} ${def}`).run();
+        } catch (e) {
+          if (!isDuplicateColErr(e)) throw e;
+        }
+      }
+    }
+    const doneFlags = new Set((flagRes.results || []).map((r) => r.key));
+    if (!doneFlags.has("name_lock_backfilled")) try {
+      {
+        await ensureHistory(db);
+        await db.prepare(
+          `UPDATE expenses SET name_locked = 1
+              WHERE user_id = ? AND COALESCE(name_locked, 0) = 0 AND EXISTS (
+                SELECT 1 FROM history h
+                 WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
+                   AND h.entity_id = CAST(expenses.id AS TEXT)
+                   AND h.actor = '\uC0AC\uC6A9\uC790' AND h.action = '\uC218\uC815'
+                   AND json_extract(h.before_json, '$.name') IS NOT NULL
+                   AND json_extract(h.before_json, '$.name') <> json_extract(h.after_json, '$.name')
+                   AND json_extract(h.after_json, '$.name') = expenses.name
+                   AND h.id = (SELECT MAX(h2.id) FROM history h2
+                                WHERE h2.user_id = h.user_id AND h2.entity = 'expenses'
+                                  AND h2.entity_id = h.entity_id AND h2.actor = '\uC0AC\uC6A9\uC790'
+                                  AND h2.action = '\uC218\uC815'
+                                  AND json_extract(h2.before_json, '$.name') IS NOT NULL
+                                  AND json_extract(h2.before_json, '$.name') <> json_extract(h2.after_json, '$.name'))
+              )`
+        ).bind(uidOf(db)).run();
+        await db.prepare(
+          "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_lock_backfilled', '1')"
+        ).bind(uidOf(db)).run();
+      }
+    } catch {
+    }
+    if (!doneFlags.has("name_alias_backfilled")) try {
+      {
+        await ensureHistory(db);
+        const hist = (await db.prepare(
+          `SELECT entity_id, before_json, after_json FROM history
+              WHERE user_id = ? AND entity = 'expenses' AND actor = '\uC0AC\uC6A9\uC790'
+                AND action = '\uC218\uC815' ORDER BY id`
+        ).bind(uidOf(db)).all()).results;
+        const byRow = /* @__PURE__ */ new Map();
+        for (const h of hist) {
+          let before, after;
+          try {
+            before = JSON.parse(h.before_json || "null");
+            after = JSON.parse(h.after_json || "null");
+          } catch {
+            continue;
+          }
+          if (!before?.name || !after?.name || before.name === after.name) continue;
+          const id = Number(h.entity_id);
+          if (!byRow.has(id)) byRow.set(id, { olds: [], latest: null });
+          const rec = byRow.get(id);
+          if (!rec.olds.includes(before.name)) rec.olds.push(before.name);
+          rec.latest = after.name;
+        }
+        for (const [id, rec] of byRow) {
+          const row = await fetchRowById(db, "expenses", id);
+          if (!row || row.name !== rec.latest) continue;
+          let aliases = row.name_aliases;
+          for (const old of rec.olds) {
+            aliases = withNameAlias({ name_aliases: aliases }, old, row.name);
+          }
+          if (aliases !== row.name_aliases) {
+            await db.prepare(
+              "UPDATE expenses SET name_aliases = ? WHERE user_id = ? AND id = ?"
+            ).bind(aliases, uidOf(db), id).run();
+          }
+        }
+        await db.prepare(
+          "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_alias_backfilled', '1')"
+        ).bind(uidOf(db)).run();
+      }
+    } catch {
+    }
+    if (!doneFlags.has("field_locks_backfilled")) try {
+      {
+        await ensureHistory(db);
+        const hist = (await db.prepare(
+          `SELECT entity_id, before_json, after_json FROM history
+              WHERE user_id = ? AND entity = 'expenses' AND actor = '\uC0AC\uC6A9\uC790'
+                AND action = '\uC218\uC815' ORDER BY id`
+        ).bind(uidOf(db)).all()).results;
+        const byRow = /* @__PURE__ */ new Map();
+        for (const h of hist) {
+          let before, after;
+          try {
+            before = JSON.parse(h.before_json || "null");
+            after = JSON.parse(h.after_json || "null");
+          } catch {
+            continue;
+          }
+          if (!before || !after) continue;
+          const id = Number(h.entity_id);
+          for (const f of EXPENSE_LOCKABLE_FIELDS) {
+            if (!(f in before) || !(f in after)) continue;
+            if (expenseFieldEq(f, before[f], after[f])) continue;
+            if (!byRow.has(id)) byRow.set(id, {});
+            byRow.get(id)[f] = after[f];
+          }
+        }
+        const nameLockedRows = (await db.prepare(
+          "SELECT id FROM expenses WHERE user_id = ? AND COALESCE(name_locked, 0) = 1"
+        ).bind(uidOf(db)).all()).results;
+        for (const r of nameLockedRows) {
+          if (!byRow.has(r.id)) byRow.set(r.id, {});
+        }
+        for (const [id, latest] of byRow) {
+          const row = await fetchRowById(db, "expenses", id);
+          if (!row) continue;
+          const fields = Object.keys(latest).filter((f) => expenseFieldEq(f, row[f], latest[f]));
+          if (row.name_locked) fields.push("name");
+          if (!fields.length) continue;
+          const locked = withLockedFields(row, fields);
+          if (locked !== row.locked_fields) {
+            await db.prepare(
+              "UPDATE expenses SET locked_fields = ? WHERE user_id = ? AND id = ?"
+            ).bind(locked, uidOf(db), id).run();
+          }
+        }
+        await db.prepare(
+          "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'field_locks_backfilled', '1')"
+        ).bind(uidOf(db)).run();
+      }
+    } catch {
+    }
+  });
+}
+var BENEFIT_LEDGER_DDL = `CREATE TABLE IF NOT EXISTS shortcut_benefit_lines (
+  user_id INTEGER NOT NULL,
+  line_hash TEXT NOT NULL,
+  expense_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  component TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, line_hash)
+)`;
+var benefitLedgerReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureBenefitLedger(db) {
+  return ensureOnce(benefitLedgerReadyByDb, db, async () => {
+    await db.prepare(BENEFIT_LEDGER_DDL).run();
+    await db.prepare(
+      "ALTER TABLE shortcut_benefit_lines ADD COLUMN component TEXT"
+    ).run().catch(() => {
+    });
+    await db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_benefit_lines_user_exp_kind
+       ON shortcut_benefit_lines(user_id, expense_id, kind, created_at, line_hash, amount, component)`
+    ).run();
+  });
+}
+
+// src/worker/domains/workouts.js
 async function handleWorkouts(request, env, db, url, segs, actor) {
   if (!await sessionValid(request, env)) return json({ error: "unauthorized" }, 401);
   await ensureWorkouts(db);
@@ -3286,34 +3598,8 @@ async function handleEvents(request, db, url, segs, actor) {
 }
 
 // src/worker/domains/assets.js
-var ASSETS_DDL = `CREATE TABLE IF NOT EXISTS assets (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  name TEXT NOT NULL,
-  kind TEXT NOT NULL DEFAULT '\uAE30\uD0C0',
-  balance REAL NOT NULL DEFAULT 0,
-  monthly REAL NOT NULL DEFAULT 0,
-  base_date TEXT,
-  maturity TEXT,
-  memo TEXT,
-  sort INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-)`;
-var ASSET_SNAPSHOTS_DDL = `CREATE TABLE IF NOT EXISTS asset_snapshots (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  date TEXT NOT NULL,
-  total_krw REAL NOT NULL,
-  cash_krw REAL NOT NULL,
-  stock_krw REAL NOT NULL,
-  detail_json TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (user_id, date)
-)`;
 var ASSET_KINDS = /* @__PURE__ */ new Set(["\uC801\uAE08", "\uCCAD\uC57D", "\uC608\uAE08", "\uD604\uAE08", "\uAE30\uD0C0"]);
 var ASSET_CASH_KINDS = /* @__PURE__ */ new Set(["\uC801\uAE08", "\uCCAD\uC57D", "\uC608\uAE08", "\uD604\uAE08"]);
-var ASSET_SEEDS = [];
 var ASSET_SETTING_DEFAULTS = {
   asset_goal_name: "",
   asset_goal_amount: 0,
@@ -3330,44 +3616,6 @@ var ASSET_SETTING_DEFAULTS = {
 };
 var ASSET_PRESCRIPTION_DEFAULTS = {};
 var ASSET_CHECKLIST_DEFAULTS = [];
-var assetsReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureAssets(db) {
-  return ensureOnce(assetsReadyByDb, db, async () => {
-    await db.prepare(ASSETS_DDL).run();
-    await db.prepare(ASSET_SNAPSHOTS_DDL).run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id)").run();
-    const seeded = await db.prepare(
-      "SELECT value FROM settings WHERE user_id = ? AND key = 'assets_seeded'"
-    ).bind(uidOf(db)).first();
-    if (!seeded) {
-      const today = kstToday();
-      for (const a of ASSET_SEEDS) {
-        await db.prepare(
-          `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(uidOf(db), a.name, a.kind, a.balance, a.monthly, today, a.maturity, a.memo, a.sort).run();
-      }
-      await db.prepare(
-        "INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, 'assets_seeded', '1')"
-      ).bind(uidOf(db)).run();
-    }
-    await ensureRegistry(db);
-    const reg = await db.prepare(
-      "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('\uC790\uC0B0', '\uC790\uC0B0\uAD00\uB9AC')"
-    ).bind(uidOf(db)).first();
-    if (reg && (reg.menu !== "\uC790\uC0B0" || /^자산관리/.test(String(reg.name || "")))) {
-      await db.prepare("UPDATE registry SET menu = '\uC790\uC0B0', name = '\uC790\uC0B0' WHERE user_id = ? AND id = ?").bind(uidOf(db), reg.id).run();
-    }
-    if (!reg) {
-      const now = (/* @__PURE__ */ new Date()).toISOString();
-      await db.prepare(
-        `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, schedule, status, created_at, updated_at, applied_at)
-           VALUES (?, '\uC790\uC0B0', '\uC790\uC0B0', 'assets\xB7asset_snapshots + holdings \uCD1D\uD3C9\uAC00 \uC5F0\uB3D9 + settings \uAC00\uC815\uAC12',
-                   '\uC218\uB3D9 \uC218\uC815 + \uC8FC\uC2DD \uC790\uB3D9 \uC5F0\uB3D9', NULL, NULL, 'applied', ?, ?, ?)`
-      ).bind(uidOf(db), now, now, now).run();
-    }
-  });
-}
 function fullMonthsBetween(fromIso, toIso) {
   if (!fromIso || !toIso) return 0;
   const [fy, fm, fd] = fromIso.split("-").map(Number);
@@ -5699,19 +5947,6 @@ async function handleReports(request, env, db, url, segs, actor) {
   }
   return null;
 }
-var SHORTCUT_TOKEN_DDL = `CREATE TABLE IF NOT EXISTS shortcut_tokens (
-  user_id INTEGER PRIMARY KEY,
-  token_hash TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  last_used_at TEXT
-)`;
-var shortcutTokenReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureShortcutTokens(db) {
-  return ensureOnce(shortcutTokenReadyByDb, db, async () => {
-    await db.prepare(SHORTCUT_TOKEN_DDL).run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_shortcut_tokens_hash ON shortcut_tokens(token_hash)").run();
-  });
-}
 async function sha256Hex(text) {
   const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -6447,215 +6682,6 @@ async function touchShortcutToken(db) {
   await db.prepare("UPDATE shortcut_tokens SET last_used_at = ? WHERE user_id = ?").bind((/* @__PURE__ */ new Date()).toISOString(), uidOf(db)).run().catch(() => {
   });
 }
-var parseNameAliases = (row) => {
-  try {
-    const v = JSON.parse(row?.name_aliases || "[]");
-    return Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()) : [];
-  } catch {
-    return [];
-  }
-};
-var withNameAlias = (row, oldName, newName) => {
-  const list = parseNameAliases(row);
-  const old = String(oldName || "").trim();
-  if (old && old !== String(newName || "").trim() && !list.includes(old)) list.push(old);
-  return JSON.stringify(list.filter((x) => x !== String(newName || "").trim()));
-};
-var expenseNameKey = (s) => String(s || "").split(/[|ㅣ]/)[0].replace(/\s+/g, "").trim();
-var expenseNamesMatch6 = (a, b) => {
-  const na = expenseNameKey(a), nb = expenseNameKey(b);
-  if (!na || !nb) return false;
-  if (na === nb) return true;
-  const head = (s) => [...s].slice(0, 6).join("");
-  if (head(na) === head(nb)) return true;
-  const [short, long] = [...na].length < [...nb].length ? [na, nb] : [nb, na];
-  return [...short].length >= 5 && long.startsWith(short);
-};
-var expenseRowNameMatches6 = (row, name) => [row?.name, ...parseNameAliases(row)].some((nm) => expenseNamesMatch6(nm, name));
-var EXPENSE_LOCKABLE_FIELDS = [
-  "name",
-  "paid_at",
-  "amount",
-  "actual",
-  "card_discount",
-  "prime",
-  "category",
-  "method",
-  "io",
-  "memo"
-];
-var parseLockedFields = (row) => {
-  try {
-    const v = JSON.parse(row?.locked_fields || "[]");
-    return Array.isArray(v) ? v.filter((x) => EXPENSE_LOCKABLE_FIELDS.includes(x)) : [];
-  } catch {
-    return [];
-  }
-};
-var isFieldLocked = (row, field) => parseLockedFields(row).includes(field) || field === "name" && !!row?.name_locked;
-var withLockedFields = (row, fields) => JSON.stringify(
-  [.../* @__PURE__ */ new Set([
-    ...parseLockedFields(row),
-    ...row?.name_locked ? ["name"] : [],
-    ...fields
-  ])].filter((x) => EXPENSE_LOCKABLE_FIELDS.includes(x))
-);
-var expenseFieldEq = (field, a, b) => {
-  const numeric = ["amount", "actual", "card_discount", "prime"].includes(field);
-  const norm = (v) => v === null || v === void 0 || v === "" ? numeric ? 0 : null : numeric ? Number(v) : String(v).trim();
-  return norm(a) === norm(b);
-};
-var expenseSourceReadyByDb = /* @__PURE__ */ new WeakSet();
-var EXPENSE_EXTRA_COLS = [
-  ["source", "TEXT"],
-  ["name_locked", "INTEGER NOT NULL DEFAULT 0"],
-  ["name_aliases", "TEXT"],
-  ["locked_fields", "TEXT"],
-  ["memo", "TEXT"]
-];
-function ensureExpenseSource(db) {
-  return ensureOnce(expenseSourceReadyByDb, db, async () => {
-    const [infoRes, flagRes] = await Promise.all([
-      db.prepare("PRAGMA table_info(expenses)").all(),
-      db.prepare(
-        `SELECT key FROM settings WHERE user_id = ?
-             AND key IN ('name_lock_backfilled', 'name_alias_backfilled', 'field_locks_backfilled')`
-      ).bind(uidOf(db)).all().catch(() => ({ results: [] }))
-    ]);
-    const colNames = new Set((infoRes.results || []).map((c) => c.name));
-    for (const [col, def] of EXPENSE_EXTRA_COLS) {
-      if (colNames.size && !colNames.has(col)) {
-        try {
-          await db.prepare(`ALTER TABLE expenses ADD COLUMN ${col} ${def}`).run();
-        } catch (e) {
-          if (!isDuplicateColErr(e)) throw e;
-        }
-      }
-    }
-    const doneFlags = new Set((flagRes.results || []).map((r) => r.key));
-    if (!doneFlags.has("name_lock_backfilled")) try {
-      {
-        await ensureHistory(db);
-        await db.prepare(
-          `UPDATE expenses SET name_locked = 1
-              WHERE user_id = ? AND COALESCE(name_locked, 0) = 0 AND EXISTS (
-                SELECT 1 FROM history h
-                 WHERE h.user_id = expenses.user_id AND h.entity = 'expenses'
-                   AND h.entity_id = CAST(expenses.id AS TEXT)
-                   AND h.actor = '\uC0AC\uC6A9\uC790' AND h.action = '\uC218\uC815'
-                   AND json_extract(h.before_json, '$.name') IS NOT NULL
-                   AND json_extract(h.before_json, '$.name') <> json_extract(h.after_json, '$.name')
-                   AND json_extract(h.after_json, '$.name') = expenses.name
-                   AND h.id = (SELECT MAX(h2.id) FROM history h2
-                                WHERE h2.user_id = h.user_id AND h2.entity = 'expenses'
-                                  AND h2.entity_id = h.entity_id AND h2.actor = '\uC0AC\uC6A9\uC790'
-                                  AND h2.action = '\uC218\uC815'
-                                  AND json_extract(h2.before_json, '$.name') IS NOT NULL
-                                  AND json_extract(h2.before_json, '$.name') <> json_extract(h2.after_json, '$.name'))
-              )`
-        ).bind(uidOf(db)).run();
-        await db.prepare(
-          "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_lock_backfilled', '1')"
-        ).bind(uidOf(db)).run();
-      }
-    } catch {
-    }
-    if (!doneFlags.has("name_alias_backfilled")) try {
-      {
-        await ensureHistory(db);
-        const hist = (await db.prepare(
-          `SELECT entity_id, before_json, after_json FROM history
-              WHERE user_id = ? AND entity = 'expenses' AND actor = '\uC0AC\uC6A9\uC790'
-                AND action = '\uC218\uC815' ORDER BY id`
-        ).bind(uidOf(db)).all()).results;
-        const byRow = /* @__PURE__ */ new Map();
-        for (const h of hist) {
-          let before, after;
-          try {
-            before = JSON.parse(h.before_json || "null");
-            after = JSON.parse(h.after_json || "null");
-          } catch {
-            continue;
-          }
-          if (!before?.name || !after?.name || before.name === after.name) continue;
-          const id = Number(h.entity_id);
-          if (!byRow.has(id)) byRow.set(id, { olds: [], latest: null });
-          const rec = byRow.get(id);
-          if (!rec.olds.includes(before.name)) rec.olds.push(before.name);
-          rec.latest = after.name;
-        }
-        for (const [id, rec] of byRow) {
-          const row = await fetchRowById(db, "expenses", id);
-          if (!row || row.name !== rec.latest) continue;
-          let aliases = row.name_aliases;
-          for (const old of rec.olds) {
-            aliases = withNameAlias({ name_aliases: aliases }, old, row.name);
-          }
-          if (aliases !== row.name_aliases) {
-            await db.prepare(
-              "UPDATE expenses SET name_aliases = ? WHERE user_id = ? AND id = ?"
-            ).bind(aliases, uidOf(db), id).run();
-          }
-        }
-        await db.prepare(
-          "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'name_alias_backfilled', '1')"
-        ).bind(uidOf(db)).run();
-      }
-    } catch {
-    }
-    if (!doneFlags.has("field_locks_backfilled")) try {
-      {
-        await ensureHistory(db);
-        const hist = (await db.prepare(
-          `SELECT entity_id, before_json, after_json FROM history
-              WHERE user_id = ? AND entity = 'expenses' AND actor = '\uC0AC\uC6A9\uC790'
-                AND action = '\uC218\uC815' ORDER BY id`
-        ).bind(uidOf(db)).all()).results;
-        const byRow = /* @__PURE__ */ new Map();
-        for (const h of hist) {
-          let before, after;
-          try {
-            before = JSON.parse(h.before_json || "null");
-            after = JSON.parse(h.after_json || "null");
-          } catch {
-            continue;
-          }
-          if (!before || !after) continue;
-          const id = Number(h.entity_id);
-          for (const f of EXPENSE_LOCKABLE_FIELDS) {
-            if (!(f in before) || !(f in after)) continue;
-            if (expenseFieldEq(f, before[f], after[f])) continue;
-            if (!byRow.has(id)) byRow.set(id, {});
-            byRow.get(id)[f] = after[f];
-          }
-        }
-        const nameLockedRows = (await db.prepare(
-          "SELECT id FROM expenses WHERE user_id = ? AND COALESCE(name_locked, 0) = 1"
-        ).bind(uidOf(db)).all()).results;
-        for (const r of nameLockedRows) {
-          if (!byRow.has(r.id)) byRow.set(r.id, {});
-        }
-        for (const [id, latest] of byRow) {
-          const row = await fetchRowById(db, "expenses", id);
-          if (!row) continue;
-          const fields = Object.keys(latest).filter((f) => expenseFieldEq(f, row[f], latest[f]));
-          if (row.name_locked) fields.push("name");
-          if (!fields.length) continue;
-          const locked = withLockedFields(row, fields);
-          if (locked !== row.locked_fields) {
-            await db.prepare(
-              "UPDATE expenses SET locked_fields = ? WHERE user_id = ? AND id = ?"
-            ).bind(locked, uidOf(db), id).run();
-          }
-        }
-        await db.prepare(
-          "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'field_locks_backfilled', '1')"
-        ).bind(uidOf(db)).run();
-      }
-    } catch {
-    }
-  });
-}
 var photoDiagSummary = (diag) => diag ? ` \xB7 \uBAA8\uB4DC ${diag.mode}${diag.uncertain ? ` \xB7 \uBD88\uD655\uC2E4 ${diag.uncertain}` : ""} \xB7 \uB0A0\uC9DC ${diag.dates} \xB7 \uB77C\uBCA8 ${diag.labels} \xB7 \uC74C\uC218 ${diag.neg_amounts} \xB7 \uC591\uC218 ${diag.pos_amounts} \xB7 \uD328\uD134 ${diag.pattern}` + (diag.segs ? ` \xB7 \uAD6C\uAC04 ${diag.segs}` : "") : "";
 var tossPointZeroSummary = (tp) => `\uD61C\uD0DD \uBC18\uC601 0\uAC74 \xB7 \uC81C\uC678 ${tp.skipped}\uAC74 (\uADC0\uC18D\uBD88\uAC00 ${tp.skipped_reasons.unattributable} \xB7 \uD3EC\uC778\uD2B8\uACB0\uC81C ${tp.skipped_reasons.point_payment} \xB7 \uAE08\uC561\uC5C6\uC74C ${tp.skipped_reasons.no_amount} \xB7 \uAC00\uB9F9\uC810\uC5C6\uC74C ${tp.skipped_reasons.no_merchant} \xB7 \uB0A0\uC9DC\uC5C6\uC74C ${tp.skipped_reasons.no_date}) \uC81C\uBAA9 ${tp.diag?.titles ?? "?"} \xB7 \uAE08\uC561\uD1A0\uD070 ${tp.diag?.amounts ?? "?"} \xB7 \uB9E8\uC22B\uC790 ${tp.diag?.bare_numbers ?? "?"} \xB7 \uD328\uD134 ${tp.diag?.pattern || ""}`;
 var isBrokenExpenseName = (name) => {
@@ -6964,30 +6990,6 @@ async function handleShortcutExpense(request, env, db) {
     name: item.name,
     amount: item.amount,
     paid_at: item.paid_at
-  });
-}
-var BENEFIT_LEDGER_DDL = `CREATE TABLE IF NOT EXISTS shortcut_benefit_lines (
-  user_id INTEGER NOT NULL,
-  line_hash TEXT NOT NULL,
-  expense_id INTEGER NOT NULL,
-  kind TEXT NOT NULL,
-  amount INTEGER NOT NULL,
-  component TEXT,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (user_id, line_hash)
-)`;
-var benefitLedgerReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureBenefitLedger(db) {
-  return ensureOnce(benefitLedgerReadyByDb, db, async () => {
-    await db.prepare(BENEFIT_LEDGER_DDL).run();
-    await db.prepare(
-      "ALTER TABLE shortcut_benefit_lines ADD COLUMN component TEXT"
-    ).run().catch(() => {
-    });
-    await db.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_benefit_lines_user_exp_kind
-       ON shortcut_benefit_lines(user_id, expense_id, kind, created_at, line_hash, amount, component)`
-    ).run();
   });
 }
 var MERCHANT_ALIASES = [
