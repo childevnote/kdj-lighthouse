@@ -155,8 +155,9 @@
 /* 전역 검색 종류 칩 */
 .sr-kind-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 6px 8px; }
 .search-results .sr-kind-chip {
-  width: auto; min-height: 32px; padding: 0 10px; border: 1px solid var(--input);
-  border-radius: 999px; font-size: 12.5px; font-weight: 650; gap: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: auto; min-height: 32px; padding: 0 12px; border: 1px solid var(--input);
+  border-radius: 999px; font-size: 12.5px; font-weight: 650; gap: 5px; white-space: nowrap;
 }
 .search-results .sr-kind-chip span { font-size: 11.5px; opacity: .65; font-variant-numeric: tabular-nums; }
 .search-results .sr-kind-chip.active {
@@ -217,26 +218,60 @@
   .note-item .note-badges { flex: initial; }
   /* 업무 표: 등록/수정 날짜 열 숨김 (가로 스크롤 축소) */
   .note-table .col-date-meta { display: none; }
-  .note-table { min-width: 460px; }
-  .note-table-title { min-width: 140px; }
+  .note-table { min-width: 0; width: 100%; table-layout: auto; }
   .note-sort-btn { min-height: 40px; }
-  .note-list-head--project, .note-item--project {
-    grid-template-columns: 44px minmax(0, 1fr) 72px 68px; column-gap: 5px;
+  /* 프로젝트 목록 모바일: 제목 전체 폭 + 종류/날짜 2줄 정렬 (단어 중간 끊김·종류 헤더 잘림 방지) */
+  .note-list-head--project {
+    grid-template-columns: 44px minmax(0, 1fr) auto; column-gap: 8px;
   }
-  /* 업무 표 모바일: 가로 스크롤 없이 종류 필터까지 한 화면에 (본문 길이 열 숨김) */
-  .note-table { min-width: 0; width: 100%; table-layout: fixed; }
-  .note-table tbody td { padding: 12px 6px; }
-  .note-table-check { width: 48px; }
-  .note-table th:nth-child(3), .note-table td:nth-child(3) { width: 100px; }
-  .note-table th:nth-child(4), .note-table td:nth-child(4) { width: 72px; }
-  .note-table th:nth-child(7), .note-table td:nth-child(7) { display: none; }
-  .note-table-title { min-width: 0; }
-  .note-table-tags { white-space: normal; }
-  .note-table-tags .badge { margin-bottom: 2px; }
+  .note-list-head--project > span:last-child { text-align: right; }
+  .note-list-head--project .csel-btn { width: auto; white-space: nowrap; }
+  .note-item--project {
+    grid-template-columns: 44px minmax(0, 1fr) auto; column-gap: 8px; row-gap: 6px;
+    align-items: start;
+  }
+  .note-item--project .note-check { grid-row: 1 / 3; }
+  .note-item--project .event-main { grid-column: 2 / -1; grid-row: 1; min-width: 0; }
+  .note-item--project .note-badges { grid-column: 2; grid-row: 2; justify-content: flex-start; flex-wrap: wrap; }
+  .note-item--project .note-col-date { grid-column: 3; grid-row: 2; text-align: right; white-space: nowrap; }
+  /* 업무 표 모바일: 행을 2줄 카드형으로 배치해 제목·종류·날짜 모두 여유 있게 표시 */
+  .note-table thead, .note-table tbody, .note-table tr { display: block; width: 100%; }
+  .note-table thead tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center; gap: 8px; padding: 6px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  .note-table thead th { display: block; padding: 0; border: 0; width: auto !important; white-space: nowrap; }
+  .note-table thead th.note-table-check,
+  .note-table thead th:nth-child(5),
+  .note-table thead th:nth-child(6),
+  .note-table thead th:nth-child(7) { display: none; }
+  .note-table thead th .csel-btn { width: auto; white-space: nowrap; }
+  .note-table tbody tr {
+    display: grid; grid-template-columns: 48px minmax(0, 1fr) auto;
+    column-gap: 8px; row-gap: 6px; align-items: start;
+    padding: 12px 2px; border-bottom: 1px solid var(--border);
+  }
+  .note-table tbody tr:last-child { border-bottom: 0; }
+  .note-table tbody td { display: block; padding: 0; border: 0; min-width: 0; }
+  .note-table tbody td.note-table-check { grid-column: 1; grid-row: 1 / 3; width: auto; }
+  .note-table tbody td.note-table-title {
+    grid-column: 2 / -1; grid-row: 1; min-width: 0;
+    word-break: keep-all; overflow-wrap: break-word;
+  }
+  .note-table tbody td.note-table-tags { grid-column: 2; grid-row: 2; white-space: normal; }
+  .note-table tbody td.note-table-tags .badge { margin-bottom: 2px; }
+  .note-table tbody td.note-table-date:not(.col-date-meta) {
+    grid-column: 3; grid-row: 2; text-align: right; white-space: nowrap;
+    font-size: 12.5px; color: var(--muted-foreground);
+  }
+  .note-table tbody td:nth-child(7) { display: none; }
+  .note-table tbody td.empty { grid-column: 1 / -1; text-align: center; padding: 18px 0; }
   .note-item--project .note-seq, .note-table .note-seq { min-width: 16px; }
   .note-list-head .csel-btn, .note-table th .csel-btn { height: 40px; min-height: 40px; }
   .note-pinned-card { padding: var(--sp-3) 14px; border-radius: 14px; }
   .note-pinned-meta { margin-left: 0; }
+  .note-pinned-open { display: inline-flex; align-items: center; min-height: 40px; }
   .note-unpin-btn { min-height: 40px; margin-left: auto; }
   .note-pin-btn { width: 40px; height: 40px; }
 }
@@ -575,7 +610,13 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .workout-exercises, .workout-exercises.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workout-routine-controls { margin-left: 0; }
 }
-@media (max-width: 768px) { .workout-cols-toggle { display: none; } }
+@media (max-width: 768px) {
+  .workout-cols-toggle { display: none; }
+  .workout-muscle-more { min-width: 40px; min-height: 40px; }
+  .workout-insert-exercise { min-height: 40px; bottom: -20px; padding: 0 14px; }
+  .workout-exercises { row-gap: 36px; }
+  .workout-history-share, .workout-history-toggle, .workout-history-actions .btn { min-height: 40px; }
+}
 @media (max-width: 640px) {
   .workout-exercises, .workout-exercises.cols-4 { grid-template-columns: minmax(0, 1fr); }
 }
@@ -739,6 +780,7 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-history-filter { margin-bottom: var(--sp-3); }
 .workout-history-day-actions { display: inline-flex; align-items: center; gap: var(--sp-2); flex: none; margin-left: auto; }
 .workout-history-day-actions .btn { min-height: 36px; white-space: nowrap; }
+@media (max-width: 768px) { .workout-history-day-actions .btn { min-height: 40px; } }
 .workout-share-modal { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .workout-share-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
 .workout-share-badge { display: inline-flex; align-items: center; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: var(--muted-foreground); }
@@ -963,9 +1005,12 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
   .note-list-card:not(.has-custom-cols) .note-item {
     grid-template-columns: 48px minmax(0, 1fr) 68px; column-gap: 8px;
   }
-  .note-list-card:not(.has-custom-cols) .note-list-head--project,
+  .note-list-card:not(.has-custom-cols) .note-list-head--project {
+    grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 8px;
+  }
+  .note-list-card:not(.has-custom-cols) .note-list-head--project > span:first-child { display: none; }
   .note-list-card:not(.has-custom-cols) .note-item--project {
-    grid-template-columns: 44px minmax(0, 1fr) 72px 68px; column-gap: 5px;
+    grid-template-columns: 44px minmax(0, 1fr) auto; column-gap: 8px; row-gap: 6px;
   }
   .note-list-card:not(.has-custom-cols) .note-list-head--admindoc,
   .note-list-card:not(.has-custom-cols) .note-item--admindoc {

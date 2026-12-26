@@ -43,7 +43,7 @@ body {
 }
 .mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
 .hidden { display: none !important; }
-.muted { color: var(--muted-foreground); font-size: 13.5px; }
+.muted { color: var(--muted-foreground); font-size: 13.5px; word-break: keep-all; overflow-wrap: break-word; }
 .pos { color: var(--up); }
 .neg { color: var(--down); }
 a { color: inherit; }

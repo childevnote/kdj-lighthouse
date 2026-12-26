@@ -1,4 +1,4 @@
-import{g as l}from"./chunk-ZAOQAYCU.js";function f(e,{fillCls:t="",trackCls:s=""}={}){let a=Math.min(Math.max(e||0,0),1)*100;return`<div class="budget-track ${s}"><div class="budget-fill ${t}" style="transform:scaleX(${(a/100).toFixed(4)})"></div></div>`}function R({label:e,value:t,sub:s="",valueCls:a="",bar:n=null,actionHtml:r=""}){return`<div class="stat-block">
+import{g as l}from"./chunk-Q7ZO42ID.js";function f(e,{fillCls:t="",trackCls:s=""}={}){let a=Math.min(Math.max(e||0,0),1)*100;return`<div class="budget-track ${s}"><div class="budget-fill ${t}" style="transform:scaleX(${(a/100).toFixed(4)})"></div></div>`}function R({label:e,value:t,sub:s="",valueCls:a="",bar:n=null,actionHtml:r=""}){return`<div class="stat-block">
     ${r?`<div class="stat-head"><div class="stat-label">${l(e)}</div>${r}</div>`:`<div class="stat-label">${l(e)}</div>`}
     <div class="stat-value ${a}">${t}</div>
     ${s?`<div class="stat-sub">${s}</div>`:""}

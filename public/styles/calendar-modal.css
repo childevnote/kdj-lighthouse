@@ -145,7 +145,7 @@ td.report-open { color: var(--muted-foreground); font-size: 18px; text-align: ce
 .field-row { display: flex; gap: 12px; }
 .field-check { flex-direction: row; align-items: center; gap: 8px; }
 .field-check input { width: 20px; height: 20px; min-height: 0; padding: 0; accent-color: var(--primary); }
-.modal-msg { color: var(--up); font-size: 13.5px; font-weight: 600; min-height: 18px; margin: 4px 0 0; }
+.modal-msg { color: var(--up); font-size: 13.5px; font-weight: 600; min-height: 18px; margin: 4px 0 0; word-break: keep-all; overflow-wrap: break-word; }
 .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 18px; flex-wrap: wrap; }
 .modal-actions .btn { display: inline-flex; align-items: center; text-decoration: none; min-height: 44px; }
 .btn-danger { color: var(--up); border-color: color-mix(in srgb, var(--up) 45%, transparent); }

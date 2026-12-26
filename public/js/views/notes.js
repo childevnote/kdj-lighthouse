@@ -7,7 +7,7 @@ import {
   setLeaveGuard,
   friendlyErrorMessage,
 } from "../core.js";
-import { skeletonNoteDoc, showAlert, showConfirm, openGenericModal } from "../ui.js";
+import { skeletonNoteDoc, showAlert, showConfirm, openGenericModal, closeGenericModal } from "../ui.js";
 import { scrollToBlockAnchor } from "../rich.js";
 import { segTabs, filterChips, pageHead } from "../components.js";
 import { NOTE_CONFIG, noteState, initGlobalNotesSearch } from "../route-state.js";
@@ -770,7 +770,7 @@ async function deleteNoteColumn(kind, st, colId) {
     if (st.sort === "col:" + colId) st.sort = null;
     if (Array.isArray(st.columns)) st.columns = st.columns.filter((c) => c.id !== colId);
     syncNoteUrl(kind, st);
-    document.querySelector("#generic-modal")?.classList.add("hidden");
+    closeGenericModal();
     renderNotes(kind);
   } catch (e) { showAlert("컬럼 삭제에 실패했습니다: " + friendlyErrorMessage(e)); }
 }
@@ -798,7 +798,7 @@ function openAddBadgeDialog({ col, currentBadges = [], suggestions = [], onAdd }
         try {
           btn.disabled = true;
           await onAdd(val);
-          document.querySelector("#generic-modal")?.classList.add("hidden");
+          closeGenericModal({ saved: true });
         } catch (e) {
           btn.disabled = false;
           const msgEl = document.querySelector("#gm-msg");

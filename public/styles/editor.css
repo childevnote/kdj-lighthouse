@@ -168,13 +168,18 @@
 .slash-hint { color: var(--muted-foreground); font-size: 12.5px; }
 .slash-empty { padding: 12px; color: var(--muted-foreground); font-size: 13.5px; text-align: center; }
 @media (max-width: 768px) {
-  .blk-add { left: -30px; }
-  .blk-handle { left: -8px; }
-  .blk-columns .blk > .blk-add { left: -30px; width: 24px; }
-  .blk-columns .blk > .blk-handle { left: -8px; top: 2px; width: 24px; }
-  .blk-main { padding: 0 16px 0 22px; }
+  .blk-main { padding: 0; }
+  .blk-add, .blk-handle {
+    top: -42px; left: auto; width: 40px; height: 40px;
+    background: var(--card); border: 1px solid var(--border);
+    box-shadow: 0 4px 12px rgb(0 0 0 / 0.12);
+  }
+  .blk-add { right: 44px; }
+  .blk-handle { right: 0; }
+  .blk-columns .blk > .blk-add { left: auto; right: 44px; top: -42px; width: 40px; }
+  .blk-columns .blk > .blk-handle { left: auto; right: 0; top: -42px; width: 40px; }
   .blk-columns { flex-direction: column; gap: 4px; }
-  .note-title-input { font-size: 21px; }
+  .note-title-input { font-size: 21px; min-height: 44px; }
   .slash-menu { width: min(280px, calc(100vw - 24px)); }
 }
 

@@ -217,7 +217,7 @@ check("종목 카드 2열/4열 보기·자극 막대·아이콘 토글",
   && workoutSrc.includes("− 세트 삭제") && workoutSrc.includes("+ 세트 추가")
   && styleCss.includes(".workout-exercises.cols-4")
   && workoutSrc.includes("workout-cols-toggle")
-  && styleCss.includes("@media (max-width: 768px) { .workout-cols-toggle { display: none; } }")
+  && /@media \(max-width: 768px\) \{[^}]*\.workout-cols-toggle \{ display: none; \}/.test(styleCss)
   && styleCss.includes("grid-template-columns: repeat(2, minmax(0, 1fr))"));
 check("교체 원래 종목 배지 표시 없음", !workoutSrc.includes("교체 · 원래"));
 check("순서 이동 라벨·상태 문구 제거", !workoutSrc.includes("순서 이동")
@@ -825,7 +825,7 @@ check("운동 탭 전환 즉시 스켈레톤",
     && workoutTabSrc.includes("draftSetPayloads.values()")
     && workoutTabSrc.includes("commit(payload)")
     && !workoutTabSrc.includes("setTimeout(save, 700)")
-    && workoutTabSrc.includes("saveTimers.size || setSaveQueue.hasPending() || typing")
+    && workoutTabSrc.includes("saveTimers.size || setSaveQueue.hasPending() || isTextControl")
     && workoutTabSrc.includes("횟수를 입력해야 기록됩니다."));
 }
 

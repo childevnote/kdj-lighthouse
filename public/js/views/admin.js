@@ -144,9 +144,11 @@ function historyCardHtml() {
         <option value="">전체 주체</option><option>사용자</option><option>스킬</option><option>단축어</option><option>복원</option>
       </select>
       <input type="search" id="hist-q" class="search-input" placeholder="제목·요약 검색" style="flex:1;min-width:140px">
-      <input type="date" id="hist-from" title="시작일">
-      <span class="muted">~</span>
-      <input type="date" id="hist-to" title="종료일">
+      <div class="date-range hist-date-range">
+        <input type="date" id="hist-from" title="시작일" aria-label="시작일">
+        <span class="date-sep muted">~</span>
+        <input type="date" id="hist-to" title="종료일" aria-label="종료일">
+      </div>
     </div>
     <div id="hist-list">${skeletonRows(5)}</div>
     <div id="hist-pager"></div>`

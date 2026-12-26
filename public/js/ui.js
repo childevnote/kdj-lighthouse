@@ -1025,17 +1025,47 @@ const modalHeadHtml = (inner) =>
 
 const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const modalPrevFocus = new Map();
-function saveModalFocus(id) {
+const modalResolveFocus = new Map();
+const isTouchDevice = () => typeof matchMedia === "function" && !matchMedia("(pointer: fine)").matches;
+
+// 수정·추가 완료 후 대상 행/카드를 재렌더된 DOM에서 찾아 강조하고 포커스를 복원한다.
+export function flashAndFocus(target, { scroll = true, duration = 1400 } = {}) {
+  if (!target?.isConnected) return false;
+  const flashCls = target.tagName === "TR" ? "row-flash" : "item-flash";
+  target.classList.remove(flashCls);
+  void target.offsetWidth;
+  target.classList.add(flashCls);
+  setTimeout(() => target.classList.remove(flashCls), duration);
+  if (scroll) target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const focusable = /^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(target.tagName)
+    || target.hasAttribute("tabindex");
+  if (!focusable) {
+    target.setAttribute("tabindex", "-1");
+    target.addEventListener("blur", () => target.removeAttribute("tabindex"), { once: true });
+  }
+  try { target.focus({ preventScroll: true }); } catch {}
+  return true;
+}
+
+function saveModalFocus(id, resolveFocus = null) {
   const active = document.activeElement;
   if (active && active !== document.body && typeof active.focus === "function") {
     modalPrevFocus.set(id, active);
   }
+  if (typeof resolveFocus === "function") modalResolveFocus.set(id, resolveFocus);
+  else modalResolveFocus.delete(id);
 }
-function restoreModalFocus(id) {
+function restoreModalFocus(id, { useResolved = false } = {}) {
+  const resolver = modalResolveFocus.get(id);
+  modalResolveFocus.delete(id);
   const prev = modalPrevFocus.get(id);
   modalPrevFocus.delete(id);
+  if (useResolved && resolver) {
+    const target = resolver();
+    if (target && flashAndFocus(target, { scroll: false })) return;
+  }
   if (prev?.isConnected && typeof prev.focus === "function") {
-    try { prev.focus(); } catch {}
+    try { prev.focus({ preventScroll: true }); } catch {}
   }
 }
 
@@ -1102,37 +1132,57 @@ function ensureGenericModal() {
       </div>
     </div>`;
   document.body.appendChild(wrap);
-  $("#gm-x").addEventListener("click", closeGenericModal);
-  $("#gm-cancel").addEventListener("click", closeGenericModal);
+  $("#gm-x").addEventListener("click", () => closeGenericModal());
+  $("#gm-cancel").addEventListener("click", () => closeGenericModal());
   wrap.addEventListener("click", (e) => { if (e.target === wrap) closeGenericModal(); });
   bindModalKeydown();
 }
 
-export function closeGenericModal() {
+export function closeGenericModal({ saved = false } = {}) {
   $("#generic-modal")?.classList.add("hidden");
-  restoreModalFocus("generic-modal");
+  restoreModalFocus("generic-modal", { useResolved: saved });
 }
 
-export function openGenericModal({ title, bodyHtml, onSave, onDelete, deleteLabel, saveLabel, onOpen }) {
+export function openGenericModal({ title, bodyHtml, onSave, onDelete, deleteLabel, saveLabel, onOpen, resolveFocus }) {
   ensureGenericModal();
-  saveModalFocus("generic-modal");
+  saveModalFocus("generic-modal", resolveFocus);
   $("#gm-title").textContent = title;
   $("#gm-body").innerHTML = bodyHtml;
   $("#gm-msg").textContent = "";
-  $("#gm-delete").classList.toggle("hidden", !onDelete);
-  $("#gm-save").textContent = saveLabel || "저장";
-  $("#gm-save").onclick = async () => {
-    try { await onSave(); closeGenericModal(); }
+  const delBtn = $("#gm-delete");
+  const saveBtn = $("#gm-save");
+  delBtn.classList.toggle("hidden", !onDelete);
+  saveBtn.textContent = saveLabel || "저장";
+  saveBtn.disabled = false;
+  delBtn.disabled = false;
+  let submitting = false;
+  saveBtn.onclick = async () => {
+    if (submitting) return;
+    submitting = true;
+    saveBtn.disabled = true;
+    delBtn.disabled = true;
+    try { await onSave(); closeGenericModal({ saved: true }); }
     catch (e) { $("#gm-msg").textContent = friendlyErrorMessage(e); }
+    finally { submitting = false; saveBtn.disabled = false; delBtn.disabled = false; }
   };
-  $("#gm-delete").onclick = async () => {
+  delBtn.onclick = async () => {
+    if (submitting) return;
     if (!await showConfirm(`"${deleteLabel || title}" 항목을 삭제할까요?`, { okLabel: "삭제", danger: true })) return;
+    submitting = true;
+    saveBtn.disabled = true;
+    delBtn.disabled = true;
     try { await onDelete(); closeGenericModal(); }
     catch (e) { $("#gm-msg").textContent = friendlyErrorMessage(e); }
+    finally { submitting = false; saveBtn.disabled = false; delBtn.disabled = false; }
   };
   $("#generic-modal").classList.remove("hidden");
   onOpen?.();
-  ($("#gm-body input, #gm-body textarea") || $("#gm-x"))?.focus();
+  // 모바일(터치 기기)은 열리자마자 입력칸에 포커스를 주면 시트 애니메이션과
+  // 가상 키보드 올라옴이 충돌하므로 닫기 버튼으로 포커스 트랩만 잡아둔다.
+  const openTarget = isTouchDevice()
+    ? $("#gm-x")
+    : ($("#gm-body input, #gm-body textarea") || $("#gm-x"));
+  openTarget?.focus({ preventScroll: true });
 }
 
 // ---------- 정보 팝업 (읽기 전용 목록 등) ----------

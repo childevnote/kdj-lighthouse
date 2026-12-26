@@ -35,8 +35,8 @@ check("편집 중 블록만 user-select text, 나머지는 none",
   css.includes(".block-editor.blk-touch .blk-editing")
   && css.includes("-webkit-user-select: none !important;"));
 check("선택 하이라이트 끔", css.includes(".block-editor.blk-touch ::selection"));
-check("스크롤 이동 6px에서 편집 닫기",
-  editor.includes("Math.hypot(e.clientX - g.x, e.clientY - g.y) > 6"));
+check("스크롤 이동 12px에서 편집 닫기",
+  editor.includes("Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12"));
 
 // ---- 편집기 보기 전용 모드 ----
 check("readOnly 옵션·클래스",

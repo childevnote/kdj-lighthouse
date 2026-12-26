@@ -7,7 +7,7 @@ import {
 } from "../core.js";
 import {
   card, statCard, donutChart, bindTips, tipAttr, skeletonRows,
-  startPointerDrag, isDragClickSuppressed, showAlert, showConfirm,
+  startPointerDrag, isDragClickSuppressed, showAlert, showConfirm, flashAndFocus,
 } from "../ui.js";
 import { pageHead } from "../components.js";
 
@@ -167,12 +167,26 @@ function ensureEventModal() {
   });
 }
 
-function closeEventModal() {
+let eventModalPrevFocus = null;
+function closeEventModal({ savedId = null } = {}) {
   $("#event-modal")?.classList.add("hidden");
+  const prev = eventModalPrevFocus;
+  eventModalPrevFocus = null;
+  if (savedId != null) {
+    const view = $("#view-calendar");
+    const target = view?.querySelector(
+      `.event-item[data-event-id="${savedId}"], .kb-card[data-kb="${savedId}"], .cal-chip[data-chip="${savedId}"]`);
+    if (target && flashAndFocus(target, { scroll: false })) return;
+  }
+  if (prev?.isConnected && typeof prev.focus === "function") {
+    try { prev.focus({ preventScroll: true }); } catch {}
+  }
 }
 
 function openEventEditor(ev, defaultDate) {
   ensureEventModal();
+  const prev = document.activeElement;
+  eventModalPrevFocus = (prev && prev !== document.body && typeof prev.focus === "function") ? prev : null;
   const wrap = $("#event-modal");
   const isNew = !ev;
   $("#ev-modal-title").textContent = isNew ? "일정 추가" : "일정 수정";
@@ -197,7 +211,11 @@ function openEventEditor(ev, defaultDate) {
   $("#ev-allday").checked = !startTime;
   $("#ev-done").checked = !!ev?.done;
   wrap._syncAllday();
-  $("#ev-delete").classList.toggle("hidden", isNew);
+  const delBtn = $("#ev-delete");
+  const saveBtn = $("#ev-save");
+  delBtn.classList.toggle("hidden", isNew);
+  saveBtn.disabled = false;
+  delBtn.disabled = false;
   const ext = $("#ev-ext");
   if (ev?.notion_url && /^https?:\/\//i.test(ev.notion_url)) {
     ext.href = ev.notion_url;
@@ -206,7 +224,9 @@ function openEventEditor(ev, defaultDate) {
     ext.classList.add("hidden");
   }
 
-  $("#ev-save").onclick = async () => {
+  let submitting = false;
+  saveBtn.onclick = async () => {
+    if (submitting) return;
     const title = $("#ev-title").value.trim();
     const date = $("#ev-date").value;
     const endDateV = $("#ev-end-date").value;
@@ -231,12 +251,15 @@ function openEventEditor(ev, defaultDate) {
     } else if (!allday && endTimeV) {
       body.end_date = `${date}T${endTimeV}`;
     }
+    submitting = true;
+    saveBtn.disabled = true;
+    delBtn.disabled = true;
     // 낙관적 업데이트: 모달을 바로 닫고 화면 먼저 반영, 저장은 백그라운드
-    closeEventModal();
     if (isNew) {
       const temp = { id: -Date.now(), notion_url: null, version: 1, ...body, done: body.done ? 1 : 0 };
       insertEventLocal(temp);
       paintAllEventViews();
+      closeEventModal({ savedId: temp.id });
       apiWrite("/api/events", "POST", body, { silent: true }).then((r) => {
         if (r?.id) {
           const tempId = temp.id;
@@ -267,6 +290,7 @@ function openEventEditor(ev, defaultDate) {
       prev.done = ev.done;
       mutateEventCopies(ev.id, { ...body, done: body.done ? 1 : 0 });
       paintAllEventViews();
+      closeEventModal({ savedId: ev.id });
       apiWrite(`/api/events/${ev.id}`, "PUT",
         { ...body, ...(ev.version != null ? { expected_version: ev.version } : {}) }, { silent: true })
         .then((r) => { if (r?.version != null) mutateEventCopies(ev.id, { version: r.version }); })
@@ -278,8 +302,12 @@ function openEventEditor(ev, defaultDate) {
     }
   };
 
-  $("#ev-delete").onclick = async () => {
+  delBtn.onclick = async () => {
+    if (submitting) return;
     if (!await showConfirm(`"${ev.title}" 일정을 삭제할까요?`, { okLabel: "삭제", danger: true })) return;
+    submitting = true;
+    saveBtn.disabled = true;
+    delBtn.disabled = true;
     closeEventModal();
     const snapshot = { ...ev };
     removeEventLocal(ev.id);
@@ -292,7 +320,8 @@ function openEventEditor(ev, defaultDate) {
   };
 
   wrap.classList.remove("hidden");
-  $("#ev-title").focus();
+  const isTouch = typeof matchMedia === "function" && !matchMedia("(pointer: fine)").matches;
+  (isTouch ? $("#ev-x") : $("#ev-title"))?.focus({ preventScroll: true });
 }
 
 // 같은 일정이 오늘 카드·다가오는 일정·달력 칩·칸반·검색 결과에 동시에 떠 있을 수 있어
@@ -821,7 +850,7 @@ export async function renderCalendar() {
         <button data-mode="kanban" class="${calViewMode === "kanban" ? "active" : ""}">칸반</button>
       </div>`)}
     <div class="filters cal-filters">
-      <input type="search" id="cal-q" placeholder="일정 제목·분류 검색 (전체 기간)" value="${esc(calQuery)}" class="search-input" style="flex:1;max-width:420px">
+      <input type="search" id="cal-q" placeholder="제목·분류 검색" aria-label="일정 제목·분류 검색 (전체 기간)" value="${esc(calQuery)}" class="search-input" style="flex:1;max-width:420px">
       <div class="seg ${calViewMode === "kanban" ? "" : "hidden"}" id="kb-range-seg">
         <button data-range="upcoming" class="${kbRange === "upcoming" ? "active" : ""}">다가오는+미완료</button>
         <button data-range="all" class="${kbRange === "all" ? "active" : ""}">전체</button>

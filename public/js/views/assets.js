@@ -7,7 +7,7 @@ import {
   friendlyErrorMessage,
 } from "../core.js";
 import {
-  card, statCard, lineChart, mountLineCharts, donutChart, bindTips, openGenericModal, showAlert, viewShellHtml,
+  card, statCard, lineChart, mountLineCharts, donutChart, bindTips, openGenericModal, showAlert, viewShellHtml, flashAndFocus,
 } from "../ui.js";
 import {
   pageHead, nextColumnSort, columnSortHeadHtml, listControlsHtml,
@@ -438,6 +438,7 @@ export async function renderAssets() {
 
   const openAssetEditor = (a) => {
     const isNew = !a;
+    let savedAssetId = a?.id ?? null;
     openGenericModal({
       title: isNew ? "계좌 추가" : "계좌 수정",
       bodyHtml: `
@@ -460,6 +461,9 @@ export async function renderAssets() {
         </div>
         <label class="field"><span>메모</span>
           <input id="as-memo" type="text" value="${esc(a?.memo || "")}"></label>`,
+      resolveFocus: () => savedAssetId != null
+        ? $(`[data-asset-id="${savedAssetId}"]`, el)
+        : $("#asset-add", el),
       onSave: async () => {
         const body = {
           name: $("#as-name").value.trim(),
@@ -474,22 +478,35 @@ export async function renderAssets() {
         if (!body.name) throw new Error("계좌명을 입력해주세요.");
         // 낙관적 반영: 화면 먼저 바꾸고 저장은 백그라운드, 성공하면 서버 계산값으로 맞춤
         if (isNew) {
-          const temp = { id: -Date.now(), ...body, est_balance: body.balance, maturity_est: null };
+          const temp = { id: -Date.now(), version: 1, ...body, est_balance: body.balance, maturity_est: null };
+          savedAssetId = temp.id;
           data.assets.push(temp);
           paint();
-          apiWrite("/api/assets", "POST", body, { silent: true }).then(() => renderAssets())
-            .catch((e) => {
-              data.assets = data.assets.filter((x) => x !== temp);
-              paint();
-              showAlert("계좌 저장 실패: " + friendlyErrorMessage(e));
-            });
+          apiWrite("/api/assets", "POST", body, { silent: true }).then((r) => {
+            if (r?.id) { temp.id = r.id; savedAssetId = r.id; }
+            if (r?.version != null) temp.version = r.version;
+            return renderAssets();
+          }).then(() => {
+            const row = $(`[data-asset-id="${savedAssetId}"]`, el);
+            if (row) flashAndFocus(row, { scroll: false });
+          }).catch((e) => {
+            data.assets = data.assets.filter((x) => x !== temp);
+            paint();
+            showAlert("계좌 저장 실패: " + friendlyErrorMessage(e));
+          });
         } else {
           const prev = { ...a };
           Object.assign(a, body, { est_balance: body.balance });
           paint();
           apiWrite(`/api/assets/${a.id}`, "PUT",
-            { ...body, ...(a.version != null ? { expected_version: a.version } : {}) }, { silent: true }).then(() => renderAssets())
-            .catch((e) => {
+            { ...body, ...(a.version != null ? { expected_version: a.version } : {}) }, { silent: true })
+            .then((r) => {
+              if (r?.version != null) a.version = r.version;
+              return renderAssets();
+            }).then(() => {
+              const row = $(`[data-asset-id="${a.id}"]`, el);
+              if (row) flashAndFocus(row, { scroll: false });
+            }).catch((e) => {
               Object.assign(a, prev);
               paint();
               showAlert("계좌 저장 실패: " + friendlyErrorMessage(e));
@@ -521,6 +538,7 @@ export async function renderAssets() {
           <input id="rx-action" type="text" value="${esc(rx.action || "")}"></label>
         <label class="field"><span>메모</span>
           <textarea id="rx-memo" rows="3">${esc(rx.memo || "")}</textarea></label>`,
+      resolveFocus: () => $(`[data-rx-key="${CSS.escape(key)}"]`, el),
       onSave: async () => {
         const next = {
           ...(s.asset_prescriptions || {}),
@@ -545,6 +563,7 @@ export async function renderAssets() {
         <input id="${id}" type="number" inputmode="decimal" step="${step}" value="${value ?? ""}"></label>`;
     openGenericModal({
       title: "목표 · 가정값 수정",
+      resolveFocus: () => $("#asset-goal-edit", el) || $("#asset-assump-edit", el),
       bodyHtml: `
         <label class="field"><span>목표 이름</span>
           <input id="ag-name" type="text" value="${esc(s.asset_goal_name || "")}"></label>

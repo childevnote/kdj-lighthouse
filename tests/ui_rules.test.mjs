@@ -667,7 +667,8 @@ const readText = (relPath) => {
   // 저장 후 목록·통계 즉시 갱신: 낙관적 렌더 + 성공 후 캐시 무효화·재조회 렌더
   check("추가 저장 후 재조회 렌더", exp.includes("invalidateExpenses();\n          renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회"));
   check("수정 대상은 현재 목록에서 재탐색(낡은 객체 방지)",
-    exp.includes("const target = all.find((x) => x.id === e.id) || e"));
+    exp.includes("const foundInTarget = all.find((x) => x.id === e.id);")
+    && exp.includes("const target = foundInTarget || e;"));
   check("추가 시 첫 페이지로 이동", exp.includes("expensePage = 1; setPageUrl(1); // 새 행이 보이는 첫 페이지로"));
 }
 
@@ -943,7 +944,7 @@ const readText = (relPath) => {
     editor.includes('ed.contentEditable = "false";'));
   // 스크롤·길게 누름·포커스 이탈 시 닫힘
   check('스크롤 이동 시 편집 닫기',
-    editor.includes('Math.hypot(e.clientX - g.x, e.clientY - g.y) > 6') &&
+    editor.includes('Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12') &&
     editor.includes('deactivateEditable(); // 스크롤은 스크롤만'));
   check('길게 누름 시 편집 닫기 (400ms)',
     editor.includes('}, 400);') && editor.includes('performance.now() - g.t > 500'));
@@ -1065,6 +1066,62 @@ const readText = (relPath) => {
   check("원금 증가분은 증감에서 제외", map.get("2026-12-18") === -700000, String(map.get("2026-12-18")));
   check("signedWon 양수 부호", signedWon(1234) === "+1,234원");
   check("signedWon 음수", signedWon(-1234) === "-1,234원");
+}
+
+// ---------- mobile_focus_and_edit_rules ----------
+{
+  const ui = readText("../public/js/ui.js");
+  const notes = readText("../public/js/views/notes.js");
+  const cal = readText("../public/js/views/calendar.js");
+  const exp = readText("../public/js/views/expenses.js");
+  const assets = readText("../public/js/views/assets.js");
+  const workout = readText("../public/js/views/workout.js");
+  const css = readText("../public/style.css");
+  const rulesDoc = readText("../UI_RULES.md");
+
+  check("공통 flashAndFocus 헬퍼 존재", ui.includes("export function flashAndFocus("));
+  check("모달 직접 classList.add('hidden') 닫기 금지 (notes.js)",
+    !notes.includes('document.querySelector("#generic-modal")?.classList.add("hidden")'));
+  check("범용·일정 모달 중복 제출 방지 (disabled 가드)",
+    ui.includes("saveBtn.disabled = true;") && ui.includes("delBtn.disabled = true;")
+    && cal.includes("saveBtn.disabled = true;") && cal.includes("delBtn.disabled = true;"));
+  check("터치 기기 모달 열림 시 입력칸 자동 포커스 회피",
+    ui.includes("isTouchDevice()") && ui.includes('? $("#gm-x")')
+    && cal.includes('isTouch ? $("#ev-x") : $("#ev-title")'));
+  check("수정·추가 응답 version 즉시 반영 (expenses·assets·calendar)",
+    exp.includes("if (r?.version != null) target.version = r.version;")
+    && exp.includes("if (r?.version != null) temp.version = r.version;")
+    && assets.includes("if (r?.version != null) a.version = r.version;")
+    && cal.includes("mutateEventCopies(ev.id, { version: r.version })"));
+  check("지출·자산·일정·루틴 완료 후 flashAndFocus 복귀",
+    exp.includes("flashAndFocus(updatedRow") && assets.includes("flashAndFocus(row")
+    && cal.includes("flashAndFocus(target") && workout.includes("flashAndFocus(btn"));
+  check("지출 월 이동 수정 시 이전 달에서 제거·새 달에 낙관적 추가",
+    exp.includes("prevMonth !== targetMonth") && exp.includes("all.push(target);"));
+  check("운동 체크 직후 상단·카드 완료 카운터 즉시 부분 갱신",
+    workout.includes("완료 ${allDone} / ${allSetRows.length} 세트")
+    && workout.includes("countEl.textContent = `${cardDone}/${setRows.length}`;")
+    && workout.includes("const isCountedDone = (r) =>"));
+  check("운동 재렌더 가드가 전체 텍스트 입력칸을 보호",
+    workout.includes("active.isContentEditable") && workout.includes('active.tagName === "TEXTAREA"'));
+  check("운동 루틴 안내 문구 방향 중립화",
+    !workout.includes("오른쪽에서 확인하고") && workout.includes("열어서 확인하고"));
+  check("전역 검색 알약 칩 정렬 충돌 방지 + 모바일 고정 정렬",
+    css.includes(".search-results button:not(.sr-kind-chip)")
+    && css.includes("display: inline-flex; align-items: center; justify-content: center;")
+    && css.includes("left: 12px; right: 12px; width: auto; max-height: 62dvh;"));
+  check("모바일 터치 타깃 40px·모달 하단 페이드·keep-all",
+    css.includes("#theme-toggle { margin-left: 0; padding: 9px; min-width: 40px; min-height: 40px;")
+    && css.includes(".modal-actions::before")
+    && css.includes(".card-desc {") && css.includes("word-break: keep-all;")
+    && css.includes(".hist-date-range"));
+  check("UI_RULES에 신규 모바일·포커스·모달·문구 규칙 반영",
+    rulesDoc.includes("전 화면 입력 중 재렌더 금지")
+    && rulesDoc.includes("수정·추가 완료 후 즉시 반영·포커스·강조")
+    && rulesDoc.includes("모달 공통 생명주기·중복 제출 방지")
+    && rulesDoc.includes("모바일 터치 판정·타깃 실측 기준")
+    && rulesDoc.includes("모바일 문구·필터·시트 가독성")
+    && rulesDoc.includes("회귀 테스트 가드"));
 }
 
 finish();

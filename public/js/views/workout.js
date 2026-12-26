@@ -5,7 +5,7 @@ import { $, api, apiWrite, esc, iso, todayIso, addDaysIso, DOW, friendlyErrorMes
 import { pageHead, progressBar, statBlock, openGenericModal, showConfirm, showPrompt, segTabs, emptyState, skeletonHtml, filterChips } from "../components.js";
 import { BODY_FRONT, BODY_BACK } from "../body-map.js";
 import { syncIndicatorNow } from "../motion.js";
-import { barChart, bindTips, sparkline } from "../ui.js";
+import { barChart, bindTips, sparkline, flashAndFocus } from "../ui.js";
 import {
   WORKOUT_RULES, BODY_SHAPE_GROUPS, MAX_WORKOUT_REST_DAYS, MIN_WORKOUT_CYCLE_DAYS, MAX_WORKOUT_CYCLE_DAYS,
   FATIGUE_TYPE_I, fatigueRecoveryOf, bodyweightLoadFactor, isAssistedExercise,
@@ -133,6 +133,24 @@ function updateSetRowVisual(el, payload) {
   const failureInput = row.querySelector('[data-field="to_failure"]');
   if (doneInput) doneInput.checked = !!payload.done;
   if (failureInput) failureInput.checked = !!payload.to_failure;
+  // 완료 체크 직후 상단/카드 카운터가 뒤처져 보이지 않도록 같은 프레임에 부분 갱신한다.
+  const isCountedDone = (r) => r.classList.contains("done")
+    && Number(r.querySelector('[data-field="reps"]')?.value) > 0;
+  const card = row.closest(".workout-ex-card");
+  if (card) {
+    const setRows = [...card.querySelectorAll(".workout-set:not(.workout-set-routine)")];
+    const cardDone = setRows.filter(isCountedDone).length;
+    const countEl = card.querySelector(".workout-ex-count");
+    if (countEl && setRows.length && /^\d+\/\d+$/.test(countEl.textContent.trim())) {
+      countEl.textContent = `${cardDone}/${setRows.length}`;
+    }
+  }
+  const donePill = el.querySelector(".workout-routine-done");
+  if (donePill && /^완료\s+\d+\s*\/\s*\d+\s*세트$/.test(donePill.textContent.trim())) {
+    const allSetRows = [...el.querySelectorAll(".workout-set:not(.workout-set-routine)")];
+    const allDone = allSetRows.filter(isCountedDone).length;
+    donePill.textContent = `완료 ${allDone} / ${allSetRows.length} 세트`;
+  }
 }
 // 입력·저장 중에는 화면 전체를 다시 그리지 않는다 (입력 중인 칸이
 // 사라지거나 옛 행 타이머가 옛 값을 다시 쓰는 경합 차단). 요약 갱신은
@@ -142,9 +160,13 @@ function maybeRefreshSummary(el, monday, message) {
       || el.classList.contains("workout-switching")
       || !el.querySelector("[data-workout-tab]")) return;
   const active = document.activeElement;
-  const typing = active && el.contains(active)
-    && active.closest?.(".workout-set") && active.type === "number";
-  if (saveTimers.size || setSaveQueue.hasPending() || typing) {
+  const isTextControl = active && el.contains(active) && (
+    active.isContentEditable
+    || active.tagName === "TEXTAREA"
+    || active.tagName === "SELECT"
+    || (active.tagName === "INPUT" && !/^(checkbox|radio|button|submit|file)$/i.test(active.type))
+  );
+  if (saveTimers.size || setSaveQueue.hasPending() || isTextControl) {
     deferredSummaryRefresh = { el, monday, message };
     return;
   }
@@ -162,11 +184,12 @@ function enqueueSetSave(el, monday, rawPayload) {
   if (!isWorkoutSetRecorded(rawPayload) && !hadRecord) {
     // 횟수가 없으면 DB에 기록하지 않되, 입력한 무게·체크는 초안으로
     // 화면에 남긴다 (강제로 꺼지거나 사라지지 않게).
+    // 초안 변경만으로 draw()가 돌면 weight→reps 이동 중 입력칸이
+    // 교체돼 방금 누른 탭·입력이 사라지므로 부분 갱신만 수행한다.
     draftSetPayloads.set(key, rawPayload);
     applySetPayloadToLogs(rawPayload, { committed: false });
     updateSetRowVisual(el, rawPayload);
     setSaveState(el, "횟수를 입력해야 기록됩니다.");
-    maybeRefreshSummary(el, monday, "횟수를 입력해야 기록됩니다.");
     return;
   }
   const payload = isWorkoutSetRecorded(rawPayload) ? rawPayload
@@ -1285,7 +1308,7 @@ function routineTabHtml() {
       <div class="card workout-routine-list-card">
         <div class="workout-ex-head"><div class="workout-ex-main">
           <h3 class="card-title">루틴</h3>
-          <p class="card-desc">루틴은 일주일 사이클 하나입니다. 보기 버튼으로 오른쪽에서 확인하고, 값을 고치면 수정완료로 저장합니다.</p>
+          <p class="card-desc">루틴은 일주일 사이클 하나입니다. 보기 버튼으로 열어서 확인하고, 값을 고치면 수정완료로 저장합니다.</p>
         </div>
         <div class="workout-routine-add-actions">
           <button type="button" class="btn" data-workout-routine-add-empty>+ 빈 루틴 추가</button>
@@ -1728,16 +1751,19 @@ function bind(el, monday) {
       else clearRoutineEdit();
       draw(el, monday);
       setSaveState(el, nextTarget ? `“${nextTarget.name}” 루틴을 열었습니다.` : "루틴 보기를 닫았습니다.");
+      const btn = el.querySelector(`[data-workout-routine-edit="${CSS.escape(nextTarget?.id || saved.id)}"]`);
+      if (btn) flashAndFocus(btn, { scroll: !nextTarget });
       return true;
     }
     if (savingRoutineEdit) return false;
     savingRoutineEdit = true;
+    const savedId = saved.id;
     const { id: _id, ...patch } = normalized;
     const message = nextTarget
       ? `“${name}” 루틴 수정사항을 저장하고 “${nextTarget.name}” 루틴을 열었습니다.`
       : `“${name}” 루틴 수정사항을 저장했습니다.`;
     try {
-      return await savePlan(el, monday, workoutPlanWithRoutine(plan, saved.id, patch), message, {
+      const ok = await savePlan(el, monday, workoutPlanWithRoutine(plan, saved.id, patch), message, {
         onCommit: () => {
           if (nextTarget) {
             const latest = normalizeWorkoutPlan(plan).routines.find((r) => r.id === nextTarget.id) || nextTarget;
@@ -1747,6 +1773,12 @@ function bind(el, monday) {
           }
         },
       });
+      if (ok) {
+        const focusId = nextTarget?.id || savedId;
+        const btn = el.querySelector(`[data-workout-routine-edit="${CSS.escape(focusId)}"]`);
+        if (btn) flashAndFocus(btn, { scroll: !nextTarget });
+      }
+      return ok;
     } finally {
       savingRoutineEdit = false;
     }

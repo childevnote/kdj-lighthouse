@@ -15,7 +15,7 @@ button.badge-filter.active { border-color: currentColor; box-shadow: inset 0 0 0
   color: var(--muted-foreground); font-size: 13px; line-height: 1.55; margin-top: 3px;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-.search-results button { align-items: flex-start; }
+.search-results button:not(.sr-kind-chip) { align-items: flex-start; }
 .search-results .sr-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .search-results .sr-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-results .sr-snippet {
@@ -61,6 +61,10 @@ html.dark {
   border-radius: 6px; cursor: pointer; min-height: 32px;
 }
 .seg button.active { background: var(--primary); color: var(--primary-foreground); }
+@media (max-width: 768px) {
+  .seg button { min-height: 40px; }
+  .seg-mini button { min-height: 40px; padding: 4px 10px; font-size: 12px; }
+}
 .kb-board {
   display: grid; grid-template-columns: repeat(4, minmax(240px, 1fr));
   gap: 16px; align-items: start; overflow-x: auto; padding-bottom: 8px;
@@ -212,7 +216,7 @@ html.dark .storage-warn { background: #5e2f2b; color: #eda49d; }
 /* ---------- 필터 영역 (거래내역 날짜 범위 래퍼는 데스크톱에서 투명) ---------- */
 .date-range, .filter-row { display: contents; }
 .date-field { display: contents; }
-.date-field > span { display: none; }
+.date-field > span:not(.csel) { display: none; }
 .date-sep { align-self: center; }
 
 @media (max-width: 768px) {
@@ -233,24 +237,20 @@ html.dark .storage-warn { background: #5e2f2b; color: #eda49d; }
   .filters .btn { height: 42px; min-height: 42px; padding: 0 14px; flex-shrink: 0; }
   .filters .muted { flex: 1 1 100%; font-size: 12.5px; }
   .filters .seg { flex-shrink: 0; }
-  .filters .seg button { min-height: 36px; padding: 6px 12px; }
+  .filters .seg button { min-height: 40px; padding: 6px 12px; }
 
   /* 거래내역: 검색 / 날짜 범위 / 구분·버튼 3줄 그리드 */
   .filters-tx { display: grid; grid-template-columns: 1fr; }
   .filters-tx .date-range {
-    display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center;
   }
   .filters-tx .date-field { display: block; position: relative; min-width: 0; }
-  .filters-tx .date-field > span {
-    display: block; position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
-    color: var(--faint); font-size: 14px; font-weight: 500; pointer-events: none;
-  }
-  .filters-tx .date-field:has(input:valid) > span { display: none; }
+  .filters-tx .date-field > span:not(.csel) { display: none; }
+  .filters-tx .date-field .csel { width: 100%; min-width: 0; }
+  .filters-tx .date-field .csel-btn { width: 100%; min-height: 42px; height: 42px; font-size: 15px; }
   .filters-tx .date-field input {
     width: 100%; min-width: 0; -webkit-appearance: none; appearance: none;
   }
-  .filters-tx .date-field input:invalid { color: transparent; }
-  .filters-tx .date-field input:focus { color: var(--foreground); }
   .filters-tx .filter-row {
     display: grid; grid-template-columns: 1.4fr 1fr 0.8fr; gap: 8px;
   }
@@ -281,6 +281,16 @@ html.dark .storage-warn { background: #5e2f2b; color: #eda49d; }
 }
 @media (max-width: 768px) {
   .filters .muted:empty { display: none; }
+  .hist-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hist-filters .search-input { grid-column: 1 / -1; }
+  .hist-filters .hist-date-range {
+    grid-column: 1 / -1;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 8px; align-items: center;
+  }
+  .hist-filters .hist-date-range .csel { width: 100%; min-width: 0; }
+  .hist-filters .hist-date-range .csel-btn { width: 100%; min-height: 42px; height: 42px; }
+  .hist-actions .btn { min-height: 40px; }
 }
 
 /* 변경 기록 */
@@ -295,6 +305,7 @@ html.dark .storage-warn { background: #5e2f2b; color: #eda49d; }
   .hist-item { flex-direction: column; align-items: stretch; flex-wrap: nowrap; }
   .hist-item .event-main { width: 100%; }
   .hist-actions { justify-content: flex-start; }
+  .hist-actions .btn { min-height: 40px; }
 }
 
 /* 파일명: 본문만 말줄임, 확장자는 항상 표시 (공통 컴포넌트 fileName) */

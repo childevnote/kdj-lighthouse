@@ -10,7 +10,7 @@ import {
 } from "../core.js";
 import {
   card, statCard, lineChart, mountLineCharts, donutChart, barChart,
-  bindTips, openGenericModal, openInfoModal, closeInfoModal, showAlert, viewShellHtml, skeletonHtml,
+  bindTips, openGenericModal, openInfoModal, closeInfoModal, showAlert, viewShellHtml, skeletonHtml, flashAndFocus,
 } from "../ui.js";
 import { detailRow, detailList, pageHead, cardPerfExportButton } from "../components.js";
 import { computeMonthBudgetStats } from "../domain/finance-math.js";
@@ -610,6 +610,7 @@ export async function renderExpenses() {
 function openExpenseEditor(e, anchorRow = null) {
   const scrollAnchor = captureExpenseScrollAnchor(e, anchorRow);
   const isNew = !e;
+  let savedExpenseId = e?.id ?? null;
   const now = new Date();
   const localNow = `${iso(now)}T${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
   const catOpts = Object.keys(EXPENSE_CATEGORIES).map((c) =>
@@ -637,6 +638,10 @@ function openExpenseEditor(e, anchorRow = null) {
           <option ${e?.io === "수익" ? "selected" : ""}>수익</option></select></label>
       </div>
       <label class="field"><span>메모 (최대 100자)</span><input id="ex-memo" type="text" maxlength="100" value="${esc(e?.memo || "")}"></label>`,
+    resolveFocus: () => {
+      const id = savedExpenseId;
+      return id != null ? $(`[data-expense="${id}"]`, $("#view-expenses")) : null;
+    },
     onSave: async () => {
       const amount = $("#ex-amount").value === "" ? null : Number($("#ex-amount").value);
       const body = {
@@ -654,6 +659,7 @@ function openExpenseEditor(e, anchorRow = null) {
         memo: $("#ex-memo").value.trim() || null,
       };
       if (!body.name) throw new Error("이름을 입력해주세요.");
+      const prevMonth = isNew ? expenseMonth : (expMonthOf(e) || expenseMonth);
       const targetMonth = body.paid_at ? body.paid_at.slice(0, 7) : expenseMonth;
       const monthData = await loadExpensesMonth(targetMonth, { includeSummary: true });
       const all = monthData.expenses;
@@ -663,12 +669,17 @@ function openExpenseEditor(e, anchorRow = null) {
       }
       expenseScrollAnchor = isNew ? null : scrollAnchor;
       if (isNew) {
-        const temp = { id: -Date.now(), notion_url: null, source: "수동입력", ...body };
+        const temp = { id: -Date.now(), notion_url: null, source: "수동입력", version: 1, ...body };
+        savedExpenseId = temp.id;
         all.push(temp);
         expensePage = 1; setPageUrl(1); // 새 행이 보이는 첫 페이지로
         renderExpenses();
         apiWrite("/api/expenses", "POST", body, { silent: true }).then((r) => {
-          if (r?.id) temp.id = r.id;
+          if (r?.id) {
+            temp.id = r.id;
+            savedExpenseId = r.id;
+          }
+          if (r?.version != null) temp.version = r.version;
           invalidateExpenses();
           renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회
         }).catch((err) => {
@@ -679,16 +690,35 @@ function openExpenseEditor(e, anchorRow = null) {
         });
       } else {
         // 캐시가 교체된 뒤에는 e가 낡은 객체일 수 있어 현재 목록에서 다시 찾는다
-        const target = all.find((x) => x.id === e.id) || e;
+        const prevMonthData = prevMonth !== targetMonth
+          ? await loadExpensesMonth(prevMonth, { includeSummary: false }).catch(() => null)
+          : null;
+        const oldList = prevMonthData?.expenses || null;
+        const oldIdx = oldList ? oldList.findIndex((x) => x.id === e.id) : -1;
+        const foundInTarget = all.find((x) => x.id === e.id);
+        const target = foundInTarget || e;
         const prev = { ...target };
         Object.assign(target, body);
+        if (!foundInTarget && oldList) {
+          if (oldIdx >= 0) oldList.splice(oldIdx, 1);
+          all.push(target);
+        }
+        savedExpenseId = e.id;
         renderExpenses();
         apiWrite(`/api/expenses/${e.id}`, "PUT",
-          { ...body, ...(e.version != null ? { expected_version: e.version } : {}) }, { silent: true }).then(async () => {
+          { ...body, ...(e.version != null ? { expected_version: e.version } : {}) }, { silent: true }).then(async (r) => {
+          if (r?.version != null) target.version = r.version;
           invalidateExpenses();
           await renderExpensesAndSettleAnchor(scrollAnchor); // 서버 값으로 목록·통계 즉시 재조회
+          const updatedRow = $(`[data-expense="${e.id}"]`, $("#view-expenses"));
+          if (updatedRow) flashAndFocus(updatedRow, { scroll: false });
         }, async (err) => {
           Object.assign(target, prev);
+          if (!foundInTarget && oldList) {
+            const ni = all.indexOf(target);
+            if (ni >= 0) all.splice(ni, 1);
+            if (oldIdx >= 0) oldList.splice(oldIdx, 0, target);
+          }
           await renderExpensesAndSettleAnchor(scrollAnchor);
           showAlert("지출 저장 실패: " + friendlyErrorMessage(err));
         });

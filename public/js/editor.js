@@ -203,7 +203,7 @@ export function createBlockEditor(container, initialBody,
   container.addEventListener("pointermove", (e) => {
     const g = touchGuard;
     if (!g || e.pointerId !== g.id || g.scrolling) return;
-    if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 6) {
+    if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12) {
       g.scrolling = true;
       if (g.timer) clearTimeout(g.timer);
       window.getSelection()?.removeAllRanges();
