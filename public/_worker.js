@@ -649,6 +649,37 @@ function fileRefSyncDescs(userId, entity, entityId, body, { useLastInsertId = fa
   }
   return descs;
 }
+var REGISTRY_DDL = `CREATE TABLE IF NOT EXISTS registry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  menu TEXT NOT NULL,
+  name TEXT NOT NULL,
+  data_desc TEXT,
+  add_method TEXT,
+  skill TEXT,
+  skill_path TEXT,
+  schedule TEXT,
+  cron_id TEXT,
+  content TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  applied_at TEXT
+)`;
+var registryReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureRegistry(db) {
+  return ensureOnce(registryReadyByDb, db, async () => {
+    await db.prepare(REGISTRY_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_registry_user_menu ON registry(user_id, menu, id)").run();
+    await db.prepare(
+      `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, skill_path, schedule, cron_id, status, created_at, updated_at, applied_at)
+       SELECT ?, '\uAD00\uB9AC', '\uBB38\uC11C md (\uC8FC\uAC04 \uC810\uAC80)', '\uC804\uCCB4 \uCEE8\uB514\uC158\xB7\uC778\uD504\uB77C \uAD6C\uC131\uB3C4 \uC0C1\uD0DC\xB7\uC131\uB2A5 \uC2E4\uCE21 \uAC1C\uC120\uCE58\uB97C \uC8FC\uAC04 \uC810\uAC80 \uBB38\uC11C\uB85C \uC313\uC74C',
+              '\uC2A4\uD0AC \uC790\uB3D9', 'md', '~/workspace/custom-skills/local-admin-doc-md/SKILL.md', '\uC6D4 08:24', 'skill-md',
+              'applied', datetime('now'), datetime('now'), datetime('now')
+       WHERE NOT EXISTS (SELECT 1 FROM registry WHERE user_id = ? AND skill = 'md')`
+    ).bind(uidOf(db), uidOf(db)).run();
+  });
+}
 
 // src/worker/lib/history.js
 var HISTORY_DDL = `CREATE TABLE IF NOT EXISTS history (
@@ -3249,6 +3280,377 @@ async function handleEvents(request, db, url, segs, actor) {
         return json({ error: "\uB2E4\uB978 \uACF3\uC5D0\uC11C \uBA3C\uC800 \uC218\uC815\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.", code: "version_conflict" }, 409);
       }
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
+    }
+  }
+  return null;
+}
+
+// src/worker/domains/assets.js
+var ASSETS_DDL = `CREATE TABLE IF NOT EXISTS assets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT '\uAE30\uD0C0',
+  balance REAL NOT NULL DEFAULT 0,
+  monthly REAL NOT NULL DEFAULT 0,
+  base_date TEXT,
+  maturity TEXT,
+  memo TEXT,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`;
+var ASSET_SNAPSHOTS_DDL = `CREATE TABLE IF NOT EXISTS asset_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  total_krw REAL NOT NULL,
+  cash_krw REAL NOT NULL,
+  stock_krw REAL NOT NULL,
+  detail_json TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, date)
+)`;
+var ASSET_KINDS = /* @__PURE__ */ new Set(["\uC801\uAE08", "\uCCAD\uC57D", "\uC608\uAE08", "\uD604\uAE08", "\uAE30\uD0C0"]);
+var ASSET_CASH_KINDS = /* @__PURE__ */ new Set(["\uC801\uAE08", "\uCCAD\uC57D", "\uC608\uAE08", "\uD604\uAE08"]);
+var ASSET_SEEDS = [];
+var ASSET_SETTING_DEFAULTS = {
+  asset_goal_name: "",
+  asset_goal_amount: 0,
+  asset_goal_date: "",
+  asset_salary: 0,
+  asset_fixed_cost: 0,
+  asset_isa_sp500_monthly: 0,
+  asset_isa_world_monthly: 0,
+  asset_sim_months: 36,
+  asset_sim_stock_return: 0.07,
+  asset_future_maturity_amount: 0,
+  asset_free_rate_after_tax: 0,
+  asset_cheongyak_rate: 0
+};
+var ASSET_PRESCRIPTION_DEFAULTS = {};
+var ASSET_CHECKLIST_DEFAULTS = [];
+var assetsReadyByDb = /* @__PURE__ */ new WeakSet();
+function ensureAssets(db) {
+  return ensureOnce(assetsReadyByDb, db, async () => {
+    await db.prepare(ASSETS_DDL).run();
+    await db.prepare(ASSET_SNAPSHOTS_DDL).run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id)").run();
+    const seeded = await db.prepare(
+      "SELECT value FROM settings WHERE user_id = ? AND key = 'assets_seeded'"
+    ).bind(uidOf(db)).first();
+    if (!seeded) {
+      const today = kstToday();
+      for (const a of ASSET_SEEDS) {
+        await db.prepare(
+          `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(uidOf(db), a.name, a.kind, a.balance, a.monthly, today, a.maturity, a.memo, a.sort).run();
+      }
+      await db.prepare(
+        "INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, 'assets_seeded', '1')"
+      ).bind(uidOf(db)).run();
+    }
+    await ensureRegistry(db);
+    const reg = await db.prepare(
+      "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('\uC790\uC0B0', '\uC790\uC0B0\uAD00\uB9AC')"
+    ).bind(uidOf(db)).first();
+    if (reg && (reg.menu !== "\uC790\uC0B0" || /^자산관리/.test(String(reg.name || "")))) {
+      await db.prepare("UPDATE registry SET menu = '\uC790\uC0B0', name = '\uC790\uC0B0' WHERE user_id = ? AND id = ?").bind(uidOf(db), reg.id).run();
+    }
+    if (!reg) {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      await db.prepare(
+        `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, schedule, status, created_at, updated_at, applied_at)
+           VALUES (?, '\uC790\uC0B0', '\uC790\uC0B0', 'assets\xB7asset_snapshots + holdings \uCD1D\uD3C9\uAC00 \uC5F0\uB3D9 + settings \uAC00\uC815\uAC12',
+                   '\uC218\uB3D9 \uC218\uC815 + \uC8FC\uC2DD \uC790\uB3D9 \uC5F0\uB3D9', NULL, NULL, 'applied', ?, ?, ?)`
+      ).bind(uidOf(db), now, now, now).run();
+    }
+  });
+}
+function fullMonthsBetween(fromIso, toIso) {
+  if (!fromIso || !toIso) return 0;
+  const [fy, fm, fd] = fromIso.split("-").map(Number);
+  const [ty, tm, td] = toIso.split("-").map(Number);
+  let months = (ty - fy) * 12 + (tm - fm);
+  if (td < fd) months -= 1;
+  return months;
+}
+function assetEstBalance(a, today) {
+  const cap = a.maturity && a.maturity < today ? a.maturity : today;
+  const months = Math.max(0, fullMonthsBetween(a.base_date, cap));
+  return Math.round((a.balance || 0) + months * (a.monthly || 0));
+}
+function signedMonthsBetween(fromIso, toIso) {
+  if (!fromIso || !toIso) return 0;
+  return toIso >= fromIso ? fullMonthsBetween(fromIso, toIso) : -fullMonthsBetween(toIso, fromIso);
+}
+function assetBalanceAt(a, date) {
+  const months = signedMonthsBetween(a.base_date, date);
+  return Math.max(0, Math.round((a.balance || 0) + months * (a.monthly || 0)));
+}
+function assetMaturityEst(a) {
+  if (!a.maturity) return null;
+  const months = Math.max(0, fullMonthsBetween(a.base_date, a.maturity));
+  return Math.round((a.balance || 0) + months * (a.monthly || 0));
+}
+function validateAsset(b) {
+  if (!b || !String(b.name || "").trim()) return "\uACC4\uC88C\uBA85\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
+  if (!ASSET_KINDS.has(b.kind)) return "\uC885\uB958\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  for (const f of ["balance", "monthly"]) {
+    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && (!Number.isFinite(Number(b[f])) || Number(b[f]) < 0)) {
+      return `${f === "balance" ? "\uC794\uC561" : "\uC6D4 \uB0A9\uC785\uC561"}\uC740 0 \uC774\uC0C1\uC758 \uC22B\uC790\uC5EC\uC57C \uD569\uB2C8\uB2E4.`;
+    }
+  }
+  for (const f of ["base_date", "maturity"]) {
+    if (b[f] && !isValidDateStr(b[f])) return "\uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
+  }
+  return null;
+}
+async function assetSettings(db) {
+  const rows = (await db.prepare(
+    "SELECT key, value FROM settings WHERE user_id = ? AND key LIKE 'asset_%'"
+  ).bind(uidOf(db)).all()).results;
+  const stored = {};
+  for (const r of rows) {
+    if (r.key.startsWith("asset_ref_")) continue;
+    try {
+      stored[r.key] = JSON.parse(r.value);
+    } catch {
+      stored[r.key] = r.value;
+    }
+  }
+  return {
+    ...ASSET_SETTING_DEFAULTS,
+    ...stored,
+    asset_prescriptions: stored.asset_prescriptions || ASSET_PRESCRIPTION_DEFAULTS,
+    asset_checklist: Array.isArray(stored.asset_checklist) ? stored.asset_checklist : ASSET_CHECKLIST_DEFAULTS
+  };
+}
+async function assetPayload(db) {
+  const today = kstToday();
+  const [assetRows, holdingsRes, latest, snapshotsRes, reportRows, settings] = await Promise.all([
+    db.prepare("SELECT * FROM assets WHERE user_id = ? ORDER BY sort, id").bind(uidOf(db)).all().then((r) => r.results),
+    db.prepare("SELECT * FROM holdings WHERE user_id = ? AND qty > 0 ORDER BY eval_krw DESC").bind(uidOf(db)).all().then((r) => r.results),
+    db.prepare(
+      "SELECT date, total_eval_krw FROM reports WHERE user_id = ? AND kind = '\uCD1D\uC218\uC775\uB960' ORDER BY date DESC LIMIT 1"
+    ).bind(uidOf(db)).first(),
+    db.prepare(
+      "SELECT date, total_krw, cash_krw, stock_krw FROM asset_snapshots WHERE user_id = ? ORDER BY date"
+    ).bind(uidOf(db)).all().then((r) => r.results),
+    db.prepare(
+      `SELECT date, total_eval_krw FROM reports
+       WHERE user_id = ? AND kind = '\uCD1D\uC218\uC775\uB960' AND total_eval_krw IS NOT NULL ORDER BY date`
+    ).bind(uidOf(db)).all().then((r) => r.results),
+    assetSettings(db)
+  ]);
+  const assets = assetRows.map((a) => ({
+    ...a,
+    est_balance: assetEstBalance(a, today),
+    maturity_est: assetMaturityEst(a)
+  }));
+  const stockTotal = Math.round(holdingsRes.reduce((s, h) => s + (h.eval_krw || 0), 0));
+  const sgov = holdingsRes.find((h) => h.ticker === "SGOV" || String(h.name).includes("SGOV"));
+  const cashTotal = assets.filter((a) => ASSET_CASH_KINDS.has(a.kind)).reduce((s, a) => s + a.est_balance, 0);
+  const otherTotal = assets.filter((a) => !ASSET_CASH_KINDS.has(a.kind)).reduce((s, a) => s + a.est_balance, 0);
+  const byKind = { "\uC8FC\uC2DD": stockTotal };
+  for (const a of assets) byKind[a.kind] = (byKind[a.kind] || 0) + a.est_balance;
+  const netWorth = stockTotal + cashTotal + otherTotal;
+  const historyByDate = /* @__PURE__ */ new Map();
+  for (const r of reportRows) {
+    const stock = Math.round(r.total_eval_krw);
+    const cash = assetRows.reduce((s, a) => s + assetBalanceAt(a, r.date), 0);
+    historyByDate.set(r.date, {
+      date: r.date,
+      stock_krw: stock,
+      cash_krw: cash,
+      total_krw: stock + cash
+    });
+  }
+  for (const snap of snapshotsRes) {
+    historyByDate.set(snap.date, {
+      date: snap.date,
+      stock_krw: Math.round(snap.stock_krw),
+      cash_krw: Math.round(snap.total_krw - snap.stock_krw),
+      total_krw: Math.round(snap.total_krw)
+    });
+  }
+  historyByDate.set(today, {
+    date: today,
+    stock_krw: stockTotal,
+    cash_krw: cashTotal + otherTotal,
+    total_krw: netWorth
+  });
+  const history = [...historyByDate.values()].sort((a, b) => a.date < b.date ? -1 : 1);
+  return {
+    today,
+    assets,
+    holdings: holdingsRes,
+    stock: {
+      total_eval_krw: stockTotal,
+      holdings_count: holdingsRes.length,
+      sgov_eval_krw: sgov ? Math.round(sgov.eval_krw || 0) : 0,
+      latest_report_date: latest?.date ?? null
+    },
+    totals: {
+      net_worth: netWorth,
+      cash: cashTotal,
+      other: otherTotal,
+      monthly_total: assets.reduce((s, a) => s + (a.monthly || 0), 0),
+      by_kind: byKind
+    },
+    settings,
+    snapshots: snapshotsRes,
+    history
+  };
+}
+async function recordAssetSnapshot(db) {
+  const p = await assetPayload(db);
+  await db.prepare(
+    `INSERT INTO asset_snapshots (user_id, date, total_krw, cash_krw, stock_krw, detail_json)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, date) DO UPDATE SET
+       total_krw = excluded.total_krw, cash_krw = excluded.cash_krw,
+       stock_krw = excluded.stock_krw, detail_json = excluded.detail_json`
+  ).bind(
+    uidOf(db),
+    p.today,
+    p.totals.net_worth,
+    p.totals.cash,
+    p.stock.total_eval_krw,
+    JSON.stringify({ by_kind: p.totals.by_kind })
+  ).run();
+  return p;
+}
+async function handleAssets(request, db, segs, actor) {
+  if (request.method !== "GET") {
+    await Promise.all([ensureVersionColumns(db), ensureAssets(db)]);
+  } else {
+    try {
+      await ensureAssets(db);
+    } catch (e) {
+      console.error("[assets] ensure failed", e);
+    }
+  }
+  if (request.method === "GET" && segs.length === 1) {
+    try {
+      return json(await assetPayload(db));
+    } catch (e) {
+      console.error("[assets] payload failed, retrying", e);
+      return json(await assetPayload(db));
+    }
+  }
+  if (request.method === "POST" && segs.length === 2 && segs[1] === "snapshot") {
+    const p = await recordAssetSnapshot(db);
+    return json({ ok: true, date: p.today, total_krw: p.totals.net_worth });
+  }
+  if (request.method === "POST" && segs.length === 1) {
+    const b = await parseJsonBody(request);
+    const bad = validateAsset(b);
+    if (bad) return json({ error: bad }, 400);
+    const idemKey = idempotencyKeyOf(request, b);
+    const dup = await findIdempotent(db, idemKey);
+    if (dup) {
+      const item = await fetchRowById(db, "assets", Number(dup.entity_id));
+      return json({ ok: true, id: Number(dup.entity_id), item, duplicate: true });
+    }
+    const created = {
+      id: null,
+      user_id: uidOf(db),
+      name: String(b.name).trim(),
+      kind: b.kind,
+      balance: numOrNull(b.balance) ?? 0,
+      monthly: numOrNull(b.monthly) ?? 0,
+      base_date: b.base_date || kstToday(),
+      maturity: b.maturity || null,
+      memo: b.memo || null,
+      sort: numOrNull(b.sort) ?? 99,
+      version: 1
+    };
+    const results = await atomicWrite(db, [{
+      sql: `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      binds: [
+        uidOf(db),
+        created.name,
+        created.kind,
+        created.balance,
+        created.monthly,
+        created.base_date,
+        created.maturity,
+        created.memo,
+        created.sort
+      ]
+    }], [
+      rowChangeDesc(actor, "assets", null, created, null, false, true),
+      idempotencyDesc(idemKey, "assets", null, { fromHistoryLastId: true, userId: uidOf(db) })
+    ]);
+    const rowId = Number(results[0]?.meta?.last_row_id);
+    created.id = rowId;
+    await recordAssetSnapshot(db);
+    return json({ ok: true, id: rowId, item: created });
+  }
+  if (segs.length === 2) {
+    const id = parsePositiveInt(segs[1]);
+    if (!id) return json({ error: "bad id" }, 400);
+    if (request.method === "DELETE") {
+      const before = await fetchRowById(db, "assets", id);
+      if (!before) return json({ error: "not found" }, 404);
+      await atomicWrite(db, [{
+        sql: "DELETE FROM assets WHERE user_id = ? AND id = ?",
+        binds: [uidOf(db), id]
+      }], [rowChangeDesc(actor, "assets", before, null, null, true)]);
+      await recordAssetSnapshot(db);
+      return json({ ok: true });
+    }
+    if (request.method === "PUT") {
+      const raw = await parseJsonBody(request);
+      const before = await fetchRowById(db, "assets", id);
+      if (!before) return json({ error: "not found" }, 404);
+      const conflict = versionConflict(before, raw);
+      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      const b = {};
+      for (const f of ["name", "kind", "balance", "monthly", "base_date", "maturity", "memo", "sort"]) {
+        b[f] = f in raw ? raw[f] : before[f];
+      }
+      const bad = validateAsset(b);
+      if (bad) return json({ error: bad }, 400);
+      const binds = [
+        String(b.name).trim(),
+        b.kind,
+        numOrNull(b.balance) ?? 0,
+        numOrNull(b.monthly) ?? 0,
+        b.base_date || before.base_date || kstToday(),
+        b.maturity || null,
+        b.memo || null,
+        numOrNull(b.sort) ?? before.sort ?? 99,
+        uidOf(db),
+        id
+      ];
+      if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
+      const after = {
+        ...before,
+        name: String(b.name).trim(),
+        kind: b.kind,
+        balance: numOrNull(b.balance) ?? 0,
+        monthly: numOrNull(b.monthly) ?? 0,
+        base_date: b.base_date || before.base_date || kstToday(),
+        maturity: b.maturity || null,
+        memo: b.memo || null,
+        sort: numOrNull(b.sort) ?? before.sort ?? 99,
+        version: (before.version ?? 1) + 1
+      };
+      const results = await atomicWrite(db, [{
+        sql: `UPDATE assets SET name = ?, kind = ?, balance = ?, monthly = ?, base_date = ?,
+           maturity = ?, memo = ?, sort = ?, version = version + 1, updated_at = datetime('now')
+         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
+        binds
+      }], [rowChangeDesc(actor, "assets", before, after, null, true)]);
+      if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
+        return json({ error: "\uB2E4\uB978 \uACF3\uC5D0\uC11C \uBA3C\uC800 \uC218\uC815\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.", code: "version_conflict" }, 409);
+      }
+      await recordAssetSnapshot(db);
+      return json({ ok: true, item: after, version: after.version });
     }
   }
   return null;
@@ -7162,375 +7564,6 @@ async function handleGlobalSearch(request, db, url) {
     kind_counts: kindCounts
   });
 }
-var ASSETS_DDL = `CREATE TABLE IF NOT EXISTS assets (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  name TEXT NOT NULL,
-  kind TEXT NOT NULL DEFAULT '\uAE30\uD0C0',
-  balance REAL NOT NULL DEFAULT 0,
-  monthly REAL NOT NULL DEFAULT 0,
-  base_date TEXT,
-  maturity TEXT,
-  memo TEXT,
-  sort INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-)`;
-var ASSET_SNAPSHOTS_DDL = `CREATE TABLE IF NOT EXISTS asset_snapshots (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  date TEXT NOT NULL,
-  total_krw REAL NOT NULL,
-  cash_krw REAL NOT NULL,
-  stock_krw REAL NOT NULL,
-  detail_json TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (user_id, date)
-)`;
-var ASSET_KINDS = /* @__PURE__ */ new Set(["\uC801\uAE08", "\uCCAD\uC57D", "\uC608\uAE08", "\uD604\uAE08", "\uAE30\uD0C0"]);
-var ASSET_CASH_KINDS = /* @__PURE__ */ new Set(["\uC801\uAE08", "\uCCAD\uC57D", "\uC608\uAE08", "\uD604\uAE08"]);
-var ASSET_SEEDS = [];
-var ASSET_SETTING_DEFAULTS = {
-  asset_goal_name: "",
-  asset_goal_amount: 0,
-  asset_goal_date: "",
-  asset_salary: 0,
-  asset_fixed_cost: 0,
-  asset_isa_sp500_monthly: 0,
-  asset_isa_world_monthly: 0,
-  asset_sim_months: 36,
-  asset_sim_stock_return: 0.07,
-  asset_future_maturity_amount: 0,
-  asset_free_rate_after_tax: 0,
-  asset_cheongyak_rate: 0
-};
-var ASSET_PRESCRIPTION_DEFAULTS = {};
-var ASSET_CHECKLIST_DEFAULTS = [];
-var assetsReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureAssets(db) {
-  return ensureOnce(assetsReadyByDb, db, async () => {
-    await db.prepare(ASSETS_DDL).run();
-    await db.prepare(ASSET_SNAPSHOTS_DDL).run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_assets_user_sort ON assets(user_id, sort, id)").run();
-    const seeded = await db.prepare(
-      "SELECT value FROM settings WHERE user_id = ? AND key = 'assets_seeded'"
-    ).bind(uidOf(db)).first();
-    if (!seeded) {
-      const today = kstToday();
-      for (const a of ASSET_SEEDS) {
-        await db.prepare(
-          `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(uidOf(db), a.name, a.kind, a.balance, a.monthly, today, a.maturity, a.memo, a.sort).run();
-      }
-      await db.prepare(
-        "INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, 'assets_seeded', '1')"
-      ).bind(uidOf(db)).run();
-    }
-    await ensureRegistry(db);
-    const reg = await db.prepare(
-      "SELECT id, name, menu FROM registry WHERE user_id = ? AND menu IN ('\uC790\uC0B0', '\uC790\uC0B0\uAD00\uB9AC')"
-    ).bind(uidOf(db)).first();
-    if (reg && (reg.menu !== "\uC790\uC0B0" || /^자산관리/.test(String(reg.name || "")))) {
-      await db.prepare("UPDATE registry SET menu = '\uC790\uC0B0', name = '\uC790\uC0B0' WHERE user_id = ? AND id = ?").bind(uidOf(db), reg.id).run();
-    }
-    if (!reg) {
-      const now = (/* @__PURE__ */ new Date()).toISOString();
-      await db.prepare(
-        `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, schedule, status, created_at, updated_at, applied_at)
-           VALUES (?, '\uC790\uC0B0', '\uC790\uC0B0', 'assets\xB7asset_snapshots + holdings \uCD1D\uD3C9\uAC00 \uC5F0\uB3D9 + settings \uAC00\uC815\uAC12',
-                   '\uC218\uB3D9 \uC218\uC815 + \uC8FC\uC2DD \uC790\uB3D9 \uC5F0\uB3D9', NULL, NULL, 'applied', ?, ?, ?)`
-      ).bind(uidOf(db), now, now, now).run();
-    }
-  });
-}
-function fullMonthsBetween(fromIso, toIso) {
-  if (!fromIso || !toIso) return 0;
-  const [fy, fm, fd] = fromIso.split("-").map(Number);
-  const [ty, tm, td] = toIso.split("-").map(Number);
-  let months = (ty - fy) * 12 + (tm - fm);
-  if (td < fd) months -= 1;
-  return months;
-}
-function assetEstBalance(a, today) {
-  const cap = a.maturity && a.maturity < today ? a.maturity : today;
-  const months = Math.max(0, fullMonthsBetween(a.base_date, cap));
-  return Math.round((a.balance || 0) + months * (a.monthly || 0));
-}
-function signedMonthsBetween(fromIso, toIso) {
-  if (!fromIso || !toIso) return 0;
-  return toIso >= fromIso ? fullMonthsBetween(fromIso, toIso) : -fullMonthsBetween(toIso, fromIso);
-}
-function assetBalanceAt(a, date) {
-  const months = signedMonthsBetween(a.base_date, date);
-  return Math.max(0, Math.round((a.balance || 0) + months * (a.monthly || 0)));
-}
-function assetMaturityEst(a) {
-  if (!a.maturity) return null;
-  const months = Math.max(0, fullMonthsBetween(a.base_date, a.maturity));
-  return Math.round((a.balance || 0) + months * (a.monthly || 0));
-}
-function validateAsset(b) {
-  if (!b || !String(b.name || "").trim()) return "\uACC4\uC88C\uBA85\uC744 \uC785\uB825\uD574\uC8FC\uC138\uC694.";
-  if (!ASSET_KINDS.has(b.kind)) return "\uC885\uB958\uAC00 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  for (const f of ["balance", "monthly"]) {
-    if (b[f] !== null && b[f] !== void 0 && b[f] !== "" && (!Number.isFinite(Number(b[f])) || Number(b[f]) < 0)) {
-      return `${f === "balance" ? "\uC794\uC561" : "\uC6D4 \uB0A9\uC785\uC561"}\uC740 0 \uC774\uC0C1\uC758 \uC22B\uC790\uC5EC\uC57C \uD569\uB2C8\uB2E4.`;
-    }
-  }
-  for (const f of ["base_date", "maturity"]) {
-    if (b[f] && !isValidDateStr(b[f])) return "\uB0A0\uC9DC \uD615\uC2DD\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";
-  }
-  return null;
-}
-async function assetSettings(db) {
-  const rows = (await db.prepare(
-    "SELECT key, value FROM settings WHERE user_id = ? AND key LIKE 'asset_%'"
-  ).bind(uidOf(db)).all()).results;
-  const stored = {};
-  for (const r of rows) {
-    if (r.key.startsWith("asset_ref_")) continue;
-    try {
-      stored[r.key] = JSON.parse(r.value);
-    } catch {
-      stored[r.key] = r.value;
-    }
-  }
-  return {
-    ...ASSET_SETTING_DEFAULTS,
-    ...stored,
-    asset_prescriptions: stored.asset_prescriptions || ASSET_PRESCRIPTION_DEFAULTS,
-    asset_checklist: Array.isArray(stored.asset_checklist) ? stored.asset_checklist : ASSET_CHECKLIST_DEFAULTS
-  };
-}
-async function assetPayload(db) {
-  const today = kstToday();
-  const [assetRows, holdingsRes, latest, snapshotsRes, reportRows, settings] = await Promise.all([
-    db.prepare("SELECT * FROM assets WHERE user_id = ? ORDER BY sort, id").bind(uidOf(db)).all().then((r) => r.results),
-    db.prepare("SELECT * FROM holdings WHERE user_id = ? AND qty > 0 ORDER BY eval_krw DESC").bind(uidOf(db)).all().then((r) => r.results),
-    db.prepare(
-      "SELECT date, total_eval_krw FROM reports WHERE user_id = ? AND kind = '\uCD1D\uC218\uC775\uB960' ORDER BY date DESC LIMIT 1"
-    ).bind(uidOf(db)).first(),
-    db.prepare(
-      "SELECT date, total_krw, cash_krw, stock_krw FROM asset_snapshots WHERE user_id = ? ORDER BY date"
-    ).bind(uidOf(db)).all().then((r) => r.results),
-    db.prepare(
-      `SELECT date, total_eval_krw FROM reports
-       WHERE user_id = ? AND kind = '\uCD1D\uC218\uC775\uB960' AND total_eval_krw IS NOT NULL ORDER BY date`
-    ).bind(uidOf(db)).all().then((r) => r.results),
-    assetSettings(db)
-  ]);
-  const assets = assetRows.map((a) => ({
-    ...a,
-    est_balance: assetEstBalance(a, today),
-    maturity_est: assetMaturityEst(a)
-  }));
-  const stockTotal = Math.round(holdingsRes.reduce((s, h) => s + (h.eval_krw || 0), 0));
-  const sgov = holdingsRes.find((h) => h.ticker === "SGOV" || String(h.name).includes("SGOV"));
-  const cashTotal = assets.filter((a) => ASSET_CASH_KINDS.has(a.kind)).reduce((s, a) => s + a.est_balance, 0);
-  const otherTotal = assets.filter((a) => !ASSET_CASH_KINDS.has(a.kind)).reduce((s, a) => s + a.est_balance, 0);
-  const byKind = { "\uC8FC\uC2DD": stockTotal };
-  for (const a of assets) byKind[a.kind] = (byKind[a.kind] || 0) + a.est_balance;
-  const netWorth = stockTotal + cashTotal + otherTotal;
-  const historyByDate = /* @__PURE__ */ new Map();
-  for (const r of reportRows) {
-    const stock = Math.round(r.total_eval_krw);
-    const cash = assetRows.reduce((s, a) => s + assetBalanceAt(a, r.date), 0);
-    historyByDate.set(r.date, {
-      date: r.date,
-      stock_krw: stock,
-      cash_krw: cash,
-      total_krw: stock + cash
-    });
-  }
-  for (const snap of snapshotsRes) {
-    historyByDate.set(snap.date, {
-      date: snap.date,
-      stock_krw: Math.round(snap.stock_krw),
-      cash_krw: Math.round(snap.total_krw - snap.stock_krw),
-      total_krw: Math.round(snap.total_krw)
-    });
-  }
-  historyByDate.set(today, {
-    date: today,
-    stock_krw: stockTotal,
-    cash_krw: cashTotal + otherTotal,
-    total_krw: netWorth
-  });
-  const history = [...historyByDate.values()].sort((a, b) => a.date < b.date ? -1 : 1);
-  return {
-    today,
-    assets,
-    holdings: holdingsRes,
-    stock: {
-      total_eval_krw: stockTotal,
-      holdings_count: holdingsRes.length,
-      sgov_eval_krw: sgov ? Math.round(sgov.eval_krw || 0) : 0,
-      latest_report_date: latest?.date ?? null
-    },
-    totals: {
-      net_worth: netWorth,
-      cash: cashTotal,
-      other: otherTotal,
-      monthly_total: assets.reduce((s, a) => s + (a.monthly || 0), 0),
-      by_kind: byKind
-    },
-    settings,
-    snapshots: snapshotsRes,
-    history
-  };
-}
-async function recordAssetSnapshot(db) {
-  const p = await assetPayload(db);
-  await db.prepare(
-    `INSERT INTO asset_snapshots (user_id, date, total_krw, cash_krw, stock_krw, detail_json)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id, date) DO UPDATE SET
-       total_krw = excluded.total_krw, cash_krw = excluded.cash_krw,
-       stock_krw = excluded.stock_krw, detail_json = excluded.detail_json`
-  ).bind(
-    uidOf(db),
-    p.today,
-    p.totals.net_worth,
-    p.totals.cash,
-    p.stock.total_eval_krw,
-    JSON.stringify({ by_kind: p.totals.by_kind })
-  ).run();
-  return p;
-}
-async function handleAssets(request, db, segs, actor) {
-  if (request.method !== "GET") {
-    await Promise.all([ensureVersionColumns(db), ensureAssets(db)]);
-  } else {
-    try {
-      await ensureAssets(db);
-    } catch (e) {
-      console.error("[assets] ensure failed", e);
-    }
-  }
-  if (request.method === "GET" && segs.length === 1) {
-    try {
-      return json(await assetPayload(db));
-    } catch (e) {
-      console.error("[assets] payload failed, retrying", e);
-      return json(await assetPayload(db));
-    }
-  }
-  if (request.method === "POST" && segs.length === 2 && segs[1] === "snapshot") {
-    const p = await recordAssetSnapshot(db);
-    return json({ ok: true, date: p.today, total_krw: p.totals.net_worth });
-  }
-  if (request.method === "POST" && segs.length === 1) {
-    const b = await parseJsonBody(request);
-    const bad = validateAsset(b);
-    if (bad) return json({ error: bad }, 400);
-    const idemKey = idempotencyKeyOf(request, b);
-    const dup = await findIdempotent(db, idemKey);
-    if (dup) {
-      const item = await fetchRowById(db, "assets", Number(dup.entity_id));
-      return json({ ok: true, id: Number(dup.entity_id), item, duplicate: true });
-    }
-    const created = {
-      id: null,
-      user_id: uidOf(db),
-      name: String(b.name).trim(),
-      kind: b.kind,
-      balance: numOrNull(b.balance) ?? 0,
-      monthly: numOrNull(b.monthly) ?? 0,
-      base_date: b.base_date || kstToday(),
-      maturity: b.maturity || null,
-      memo: b.memo || null,
-      sort: numOrNull(b.sort) ?? 99,
-      version: 1
-    };
-    const results = await atomicWrite(db, [{
-      sql: `INSERT INTO assets (user_id, name, kind, balance, monthly, base_date, maturity, memo, sort)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      binds: [
-        uidOf(db),
-        created.name,
-        created.kind,
-        created.balance,
-        created.monthly,
-        created.base_date,
-        created.maturity,
-        created.memo,
-        created.sort
-      ]
-    }], [
-      rowChangeDesc(actor, "assets", null, created, null, false, true),
-      idempotencyDesc(idemKey, "assets", null, { fromHistoryLastId: true, userId: uidOf(db) })
-    ]);
-    const rowId = Number(results[0]?.meta?.last_row_id);
-    created.id = rowId;
-    await recordAssetSnapshot(db);
-    return json({ ok: true, id: rowId, item: created });
-  }
-  if (segs.length === 2) {
-    const id = parsePositiveInt(segs[1]);
-    if (!id) return json({ error: "bad id" }, 400);
-    if (request.method === "DELETE") {
-      const before = await fetchRowById(db, "assets", id);
-      if (!before) return json({ error: "not found" }, 404);
-      await atomicWrite(db, [{
-        sql: "DELETE FROM assets WHERE user_id = ? AND id = ?",
-        binds: [uidOf(db), id]
-      }], [rowChangeDesc(actor, "assets", before, null, null, true)]);
-      await recordAssetSnapshot(db);
-      return json({ ok: true });
-    }
-    if (request.method === "PUT") {
-      const raw = await parseJsonBody(request);
-      const before = await fetchRowById(db, "assets", id);
-      if (!before) return json({ error: "not found" }, 404);
-      const conflict = versionConflict(before, raw);
-      if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
-      const b = {};
-      for (const f of ["name", "kind", "balance", "monthly", "base_date", "maturity", "memo", "sort"]) {
-        b[f] = f in raw ? raw[f] : before[f];
-      }
-      const bad = validateAsset(b);
-      if (bad) return json({ error: bad }, 400);
-      const binds = [
-        String(b.name).trim(),
-        b.kind,
-        numOrNull(b.balance) ?? 0,
-        numOrNull(b.monthly) ?? 0,
-        b.base_date || before.base_date || kstToday(),
-        b.maturity || null,
-        b.memo || null,
-        numOrNull(b.sort) ?? before.sort ?? 99,
-        uidOf(db),
-        id
-      ];
-      if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
-      const after = {
-        ...before,
-        name: String(b.name).trim(),
-        kind: b.kind,
-        balance: numOrNull(b.balance) ?? 0,
-        monthly: numOrNull(b.monthly) ?? 0,
-        base_date: b.base_date || before.base_date || kstToday(),
-        maturity: b.maturity || null,
-        memo: b.memo || null,
-        sort: numOrNull(b.sort) ?? before.sort ?? 99,
-        version: (before.version ?? 1) + 1
-      };
-      const results = await atomicWrite(db, [{
-        sql: `UPDATE assets SET name = ?, kind = ?, balance = ?, monthly = ?, base_date = ?,
-           maturity = ?, memo = ?, sort = ?, version = version + 1, updated_at = datetime('now')
-         WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
-        binds
-      }], [rowChangeDesc(actor, "assets", before, after, null, true)]);
-      if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
-        return json({ error: "\uB2E4\uB978 \uACF3\uC5D0\uC11C \uBA3C\uC800 \uC218\uC815\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.", code: "version_conflict" }, 409);
-      }
-      await recordAssetSnapshot(db);
-      return json({ ok: true, item: after, version: after.version });
-    }
-  }
-  return null;
-}
 var isPlainObj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
 var numIn = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
 var SETTING_VALIDATORS = {
@@ -7671,37 +7704,6 @@ async function handleSettings(request, db, segs, actor) {
     return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
   }
   return null;
-}
-var REGISTRY_DDL = `CREATE TABLE IF NOT EXISTS registry (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  menu TEXT NOT NULL,
-  name TEXT NOT NULL,
-  data_desc TEXT,
-  add_method TEXT,
-  skill TEXT,
-  skill_path TEXT,
-  schedule TEXT,
-  cron_id TEXT,
-  content TEXT,
-  status TEXT NOT NULL DEFAULT 'pending',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  applied_at TEXT
-)`;
-var registryReadyByDb = /* @__PURE__ */ new WeakSet();
-function ensureRegistry(db) {
-  return ensureOnce(registryReadyByDb, db, async () => {
-    await db.prepare(REGISTRY_DDL).run();
-    await db.prepare("CREATE INDEX IF NOT EXISTS idx_registry_user_menu ON registry(user_id, menu, id)").run();
-    await db.prepare(
-      `INSERT INTO registry (user_id, menu, name, data_desc, add_method, skill, skill_path, schedule, cron_id, status, created_at, updated_at, applied_at)
-       SELECT ?, '\uAD00\uB9AC', '\uBB38\uC11C md (\uC8FC\uAC04 \uC810\uAC80)', '\uC804\uCCB4 \uCEE8\uB514\uC158\xB7\uC778\uD504\uB77C \uAD6C\uC131\uB3C4 \uC0C1\uD0DC\xB7\uC131\uB2A5 \uC2E4\uCE21 \uAC1C\uC120\uCE58\uB97C \uC8FC\uAC04 \uC810\uAC80 \uBB38\uC11C\uB85C \uC313\uC74C',
-              '\uC2A4\uD0AC \uC790\uB3D9', 'md', '~/workspace/custom-skills/local-admin-doc-md/SKILL.md', '\uC6D4 08:24', 'skill-md',
-              'applied', datetime('now'), datetime('now'), datetime('now')
-       WHERE NOT EXISTS (SELECT 1 FROM registry WHERE user_id = ? AND skill = 'md')`
-    ).bind(uidOf(db), uidOf(db)).run();
-  });
 }
 var REGISTRY_FIELDS = [
   "menu",
