@@ -769,7 +769,7 @@ export function skeletonHtml(view, opts = {}) {
         <div class="exp-list-controls-skel" aria-hidden="true">${skelBtn(120).repeat(4)}</div>
         ${skelTableCard(9)}`;
     case "admin": {
-      // 탭별 실제 배치: 현황(구성도→3:1→grid-4→성능→grid-2) /
+      // 탭별 실제 배치: 현황(구성도→3:1→요약 3카드→성능→grid-2) /
       // 데이터(용량→grid-2) / 보안(보안→단축어→grid-2 에러) / 성능(4카드→측정 기록) /
       // 변경(기록 카드) / 스킬(실행 상태→레지스트리)
       const adminHead = head(skelSeg(340));
@@ -800,7 +800,7 @@ export function skeletonHtml(view, opts = {}) {
         <div style="margin-bottom:20px">${skelChartCard(320)}</div>
         <div class="grid grid-3-1">${skeletonCard(`<div class="tx-chart-head"><div style="min-width:0">${skelLine("90px", 16)}${skelLine("160px", 12, "margin-top:6px")}</div>${skelSeg(200)}</div>
           <div class="skel skel-chart" style="height:200px"></div>`)}${skelRowsCard(6)}</div>
-        <div style="margin-top:20px">${skeletonStats(4, "grid-4")}</div>
+        <div style="margin-top:20px">${skeletonStats(3, "grid-summary")}</div>
         <div class="stack"><div class="perf-cards">${Array.from({ length: 4 }, () =>
           `<div class="skel-card skel-stat-card">${skelLine("45%", 12)}${skelLine("65%", 26, "margin-top:8px")}${skelLine("80%", 12, "margin-top:8px")}<div class="skel skel-chart" style="height:26px;margin-top:12px"></div></div>`).join("")}</div></div>
         <div class="grid grid-2 stack admin-quota-grid">${skelRowsCard(4)}<div class="admin-health-col">${skelRowsCard(8)}<div class="stack">${skelRowsCard(4)}</div></div></div>`;

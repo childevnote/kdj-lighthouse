@@ -1029,12 +1029,11 @@ export async function renderAdmin() {
     </div>
     ${pathsHtml}
     </div>
-    <div class="grid grid-4">
+    <div class="grid grid-summary">
       ${statCard("오늘 요청", num(r.today, 0) + "건", r.counting_since ? "카운팅 시작 " + esc(r.counting_since) : "카운팅 시작 전")}
       ${statCard("최근 7일 요청", num(r.d7, 0) + "건", "최근 30일 " + num(r.d30, 0) + "건")}
       ${statCard("전체 데이터", num(menuRows.reduce((s, m) => s + (m.count || 0), 0), 0) + "건",
         `노트 ${num(totalNotes, 0)}건 · 본문 ${num(totalChars, 0)}자 · 파일 ${fmtBytes(fileMenu?.bytes)}`)}
-      ${statCard("응답 지연", `<span data-role="api-ping-value">${pingMs == null ? "-" : pingMs}</span>ms`, "최근 성능 측정 기준")}
     </div>
     <div class="stack" aria-label="성능 실측">${perfCardsWrapHtml}</div>
     <div class="grid grid-2 stack admin-quota-grid">${quotaHtml}<div class="admin-health-col">${healthHtml}<div class="stack">${statusHtml}</div></div></div>
@@ -1142,9 +1141,6 @@ export async function renderAdmin() {
         if (rowsEl) rowsEl.innerHTML = perfRowsHtml(rec.history);
         bindTips(el);
       }
-      el.querySelectorAll('[data-role="api-ping-value"]').forEach((node) => {
-        node.textContent = pingMs == null ? "-" : String(pingMs);
-      });
       const healthNode = el.querySelector('[data-role="api-ping-health"]');
       if (healthNode) {
         healthNode.innerHTML = pingMs == null
@@ -1178,9 +1174,6 @@ export async function renderAdmin() {
     const ping2 = await measureApiPingMedian();
     ping = ping2.ok ? ping2 : null;
     pingMs = ping2.ms;
-    el.querySelectorAll('[data-role="api-ping-value"]').forEach((node) => {
-      node.textContent = pingMs == null ? "-" : String(pingMs);
-    });
     const healthNode = el.querySelector('[data-role="api-ping-health"]');
     if (healthNode) {
       healthNode.innerHTML = pingMs == null

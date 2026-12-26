@@ -71,7 +71,7 @@ check("segTabs mini 옵션", components.includes("segTabs") && readFileSync(new 
 // 스켈레톤이 새 배치(현황 탭)와 동일
 const skel = skeletonHtml("admin");
 check("스켈레톤: seg 자리 + 현황 카드 배치",
-  skel.includes("skel-seg") && skel.includes("grid-4") && skel.includes("grid grid-2 stack"));
+  skel.includes("skel-seg") && skel.includes("grid-summary") && skel.includes("grid grid-2 stack"));
 check("카드 이름: 변경 탭 + Cloudflare 한도 (무료 표기 없음)",
   admin.includes('label: "변경"') && !admin.includes('label: "변경기록"') &&
   admin.includes('"Cloudflare 한도"') && !admin.includes("Cloudflare 무료 한도"));

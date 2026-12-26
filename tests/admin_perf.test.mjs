@@ -41,6 +41,10 @@ check("perf 이력에 최근 샘플 행 목록 포함 (daily_limit 제거)",
   !("daily_limit" in d.perf.history));
 
 // ---- 4카드: 라벨·큰 값(최신)·보조 설명(최근 3일 평균·변화)·스파크라인 ----
+check("현황 응답 지연 카드 없음 · API 핑 표시는 성능 카드/헬스체크/인프라 유지",
+  !admin.includes("응답 지연") && !admin.includes("api-ping-value") &&
+  admin.includes('data-role="api-ping-health"') &&
+  admin.includes('class="grid grid-summary"'));
 check("카드 항목 4개 고정 (폰트 제외)",
   PERF_METRICS.map((m) => m.label).join() === "문서 TTFB,API 핑,DB 응답,통계 집계" &&
   !perfJs.includes("폰트"));
@@ -153,7 +157,6 @@ check("API 핑은 통계와 분리해 3회 순차 중앙값 + 신선한 통계 �
   && admin.includes("fresh.perf?.current?.db_ms")
   && admin.includes("fresh.perf?.current?.stats_ms")
   && admin.includes("ttfb_ms: navTtfb")
-  && admin.includes("최근 성능 측정 기준")
   && !admin.includes("통계 + 핑 합산"));
 check("측정 후 카드·행 목록 부분 갱신 (최신 행 맨 위)",
   admin.includes('querySelectorAll("[data-perf-cards-wrap]")') &&
