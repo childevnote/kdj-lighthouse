@@ -76,6 +76,18 @@ check("측정 기록 행 목록: 측정 시각 + 4개 값, 최신순",
   rowsHtml.includes("측정 시각") && rowsHtml.includes("문서 TTFB") &&
   rowsHtml.indexOf("165ms") < rowsHtml.indexOf("100ms") &&
   !rowsHtml.includes("onclick") && !rowsHtml.includes("<button"));
+const manySamples = Array.from({ length: 100 }, (_, i) => ({
+  created_at: `2026-12-26T${String(23 - Math.floor(i / 60)).padStart(2, "0")}:${String(59 - (i % 60)).padStart(2, "0")}:00Z`,
+  ttfb_ms: 100 + i, api_ms: 10, db_ms: 10, stats_ms: 10,
+}));
+const foldedRows = perfRowsHtml({ samples: manySamples });
+const expandedRows = perfRowsHtml({ samples: manySamples }, true);
+check("측정 기록 기본 30건 + 펼치기 버튼, 펼치면 전체 100건",
+  (foldedRows.match(/<tr>/g) || []).length === 31 &&
+  foldedRows.includes("펼치기 · 전체 100건 보기") &&
+  foldedRows.includes('aria-expanded="false"') &&
+  (expandedRows.match(/<tr>/g) || []).length === 101 &&
+  expandedRows.includes("접기") && expandedRows.includes('aria-expanded="true"'));
 
 check("현황·성능 탭 모두 같은 4카드 자리",
   (admin.match(/\$\{perfCardsWrapHtml\}/g) || []).length === 2 &&
@@ -160,7 +172,8 @@ check("API 핑은 통계와 분리해 3회 순차 중앙값 + 신선한 통계 �
   && !admin.includes("통계 + 핑 합산"));
 check("측정 후 카드·행 목록 부분 갱신 (최신 행 맨 위)",
   admin.includes('querySelectorAll("[data-perf-cards-wrap]")') &&
-  admin.includes("rowsEl.innerHTML = perfRowsHtml(rec.history)"));
+  admin.includes("rowsEl.innerHTML = perfRowsHtml(rec.history, foldState.perfRows)") &&
+  admin.includes("bindPerfRowsFold"));
 
 // ts 주말 오탐: 금요일 근거가 오래됐어도 월요일 16:00 전까지 정상,
 // 월요일 유예(2시간)가 지나면 지연 판정 재개. k는 KST 벽시계 Date(UTC 필드).

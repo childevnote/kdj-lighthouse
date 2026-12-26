@@ -65,19 +65,26 @@ function perfSampleTime(v) {
   });
 }
 
-// 측정 기록 행 목록 (최신순, 행 클릭 동작 없음)
-export function perfRowsHtml(history) {
+// 측정 기록 행 목록 (최신순, 행 클릭 동작 없음).
+// 기본 30건만 보여주고 펼치면 서버가 내려준 전체(최대 100건)를 표시합니다.
+export const PERF_ROWS_SHOWN = 30;
+export function perfRowsHtml(history, expanded = false) {
   const samples = history?.samples || [];
   if (!samples.length) {
     return '<p class="empty">측정 기록이 없습니다. 성능 탭을 열면 자동으로 측정합니다.</p>';
   }
+  const shown = expanded ? samples : samples.slice(0, PERF_ROWS_SHOWN);
   const head = ["측정 시각", ...PERF_METRICS.map((m) => m.label)];
+  const foldBtn = samples.length > PERF_ROWS_SHOWN
+    ? `<button type="button" class="btn fold-toggle" data-perf-fold aria-expanded="${expanded}">${
+        expanded ? "접기" : `펼치기 · 전체 ${num(samples.length, 0)}건 보기`}</button>`
+    : "";
   return `<div class="table-wrap resp-table perf-rows"><table>
     <thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
-    <tbody>${samples.map((s) => `<tr>
+    <tbody>${shown.map((s) => `<tr>
       <td data-label="측정 시각">${perfSampleTime(s.created_at)}</td>
       ${PERF_METRICS.map((m) =>
         `<td data-label="${esc(m.label)}">${fmtMs(s[m.key] ?? null)}</td>`).join("")}
     </tr>`).join("")}</tbody>
-  </table></div>`;
+  </table></div>${foldBtn}`;
 }

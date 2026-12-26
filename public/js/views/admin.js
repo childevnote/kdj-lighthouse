@@ -122,7 +122,7 @@ function bindAdminTabs(el, onTab) {
 
 // ---------- 긴 목록 접기 (기본 5건만, 펼치기 버튼) ----------
 const FOLD_SHOWN = 5;
-const foldState = { hist: false, registry: false, files: false, err: false, paths: false };
+const foldState = { hist: false, registry: false, files: false, err: false, paths: false, perfRows: false };
 const foldCls = (key) => `fold-list${foldState[key] ? "" : " folded"}`;
 const foldBtnHtml = (key, total, label, shown = FOLD_SHOWN) => total > shown
   ? `<button type="button" class="btn fold-toggle" data-fold="${key}" aria-expanded="${foldState[key]}">${
@@ -1075,7 +1075,7 @@ export async function renderAdmin() {
     <div class="stack">${card("측정 기록",
       "성능 탭을 열 때마다 자동으로 측정해 1건씩 쌓습니다. API 핑은 3회 측정 중앙값입니다",
       `<p class="muted" data-role="perf-measure-status" role="status" aria-live="polite"></p>
-       <div data-perf-rows>${perfRowsHtml(perfHist)}</div>`)}</div>
+       <div data-perf-rows>${perfRowsHtml(perfHist, foldState.perfRows)}</div>`)}</div>
     `)}`;
   const paintReqChart = () => {
     const box = $("#req-chart", el);
@@ -1109,6 +1109,17 @@ export async function renderAdmin() {
   // 신선한 통계 조회값(DB 응답·통계 집계)을 1건 적재하고, 최신 행이 맨 위에
   // 보이도록 카드와 측정 기록 목록만 부분 갱신합니다. 연속 클릭도 진입마다
   // 1건씩 빠짐없이 적재되도록 측정을 순차 큐로 실행합니다.
+  // 측정 기록 목록 펼치기/접기 (기본 30건, 펼치면 전체 최대 100건)
+  let perfHistCurrent = perfHist;
+  function bindPerfRowsFold() {
+    el.querySelector("[data-perf-fold]")?.addEventListener("click", () => {
+      foldState.perfRows = !foldState.perfRows;
+      const rowsEl = $("[data-perf-rows]", el);
+      if (rowsEl) rowsEl.innerHTML = perfRowsHtml(perfHistCurrent, foldState.perfRows);
+      bindPerfRowsFold();
+    });
+  }
+  bindPerfRowsFold();
   let perfMeasureChain = Promise.resolve();
   function queuePerfMeasure() {
     perfMeasureChain = perfMeasureChain.then(measurePerfOnce).catch(() => {});
@@ -1137,8 +1148,10 @@ export async function renderAdmin() {
         el.querySelectorAll("[data-perf-cards-wrap]").forEach((node) => {
           node.innerHTML = perfCardsHtml(rec.history);
         });
+        perfHistCurrent = rec.history;
         const rowsEl = $("[data-perf-rows]", el);
-        if (rowsEl) rowsEl.innerHTML = perfRowsHtml(rec.history);
+        if (rowsEl) rowsEl.innerHTML = perfRowsHtml(rec.history, foldState.perfRows);
+        bindPerfRowsFold();
         bindTips(el);
       }
       const healthNode = el.querySelector('[data-role="api-ping-health"]');
