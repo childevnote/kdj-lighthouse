@@ -12,7 +12,7 @@ import { showAlert, showPrompt } from "./ui.js";
 
 import {
   MEDIA_LINE_RE, CUSTOM_TAGS, isTableSep, LIST_RE, TODO_RE, TODO_OPEN_RE,
-  mkBlock, parseBlocks, serializeBlock, joinBlocks,
+  mkBlock, parseBlocks, serializeBlock, joinBlocks, markDirty,
   SLASH_COMMANDS, SLASH_ACTIONS, filterSlashCommands, inlineToMd,
 } from "./editor/parse.js";
 export { parseBlocks, joinBlocks, SLASH_COMMANDS, SLASH_ACTIONS, filterSlashCommands };

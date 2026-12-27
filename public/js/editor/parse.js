@@ -180,7 +180,7 @@ export function serializeBlock(b) {
   return b.raw;
 }
 
-function markDirty(b) {
+export function markDirty(b) {
   b.dirty = true;
 }
 

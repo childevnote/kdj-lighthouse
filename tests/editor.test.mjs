@@ -294,4 +294,159 @@ check("코드 밖 마크다운·수식은 정상 동작",
     html.includes("md-date-mention") && html.includes("☑ 할일") && html.includes('<video src="/api/files/1"'), html);
 }
 
+// 블록 편집 시 markDirty 누락(ReferenceError) 회귀 방지: input/blur 후 onChange·isDirty·getBody 반영 검증
+{
+  const makeNode = (tag = "div", attrs = {}) => {
+    const listeners = new Map();
+    let _html = "";
+    const classSet = new Set();
+    const node = {
+      tagName: tag.toUpperCase(),
+      nodeType: 1,
+      dataset: { ...attrs },
+      style: {},
+      isConnected: true,
+      parentElement: null,
+      children: [],
+      childNodes: [],
+      attributes: {},
+      get className() { return [...classSet].join(" "); },
+      set className(v) {
+        classSet.clear();
+        for (const c of String(v || "").split(/\s+/).filter(Boolean)) classSet.add(c);
+      },
+      classList: {
+        add(...cs) { cs.forEach((c) => classSet.add(c)); },
+        remove(...cs) { cs.forEach((c) => classSet.delete(c)); },
+        toggle(c, f) { const on = f === undefined ? !classSet.has(c) : !!f; on ? classSet.add(c) : classSet.delete(c); },
+        contains(c) { return classSet.has(c); },
+      },
+      setAttribute(k, v) {
+        this.attributes[k] = String(v);
+        if (k === "class") node.className = v;
+      },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const arr = listeners.get(type);
+        if (arr) listeners.set(type, arr.filter((f) => f !== fn));
+      },
+      dispatch(type) {
+        for (const fn of (listeners.get(type) || [])) fn({ target: node, preventDefault() {}, stopPropagation() {} });
+      },
+      appendChild(child) {
+        child.parentElement = node;
+        node.children.push(child);
+        node.childNodes.push(child);
+        return child;
+      },
+      remove() {},
+      contains() { return false; },
+      get innerHTML() { return _html; },
+      set innerHTML(v) {
+        _html = String(v || "");
+        node.children = [];
+        node.childNodes = [];
+        // 테스트 대상 블록 구조만 최소 파싱 (blk-add, blk-handle, blk-main, blk-children, contenteditable)
+        if (_html.includes('class="blk-main"')) {
+          const addBtn = makeNode("button"); addBtn.classList.add("blk-add");
+          const handle = makeNode("button"); handle.classList.add("blk-handle");
+          const main = makeNode("div"); main.classList.add("blk-main");
+          main.innerHTML = _html.slice(_html.indexOf('<div class="blk-main">') + '<div class="blk-main">'.length);
+          node.appendChild(addBtn);
+          node.appendChild(handle);
+          node.appendChild(main);
+        } else if (_html.includes('class="md-callout"')) {
+          const box = makeNode("div");
+          box.classList.add("blk-children");
+          node.appendChild(box);
+        } else if (_html.includes('class="md-p blk-editable"') || _html.includes('contenteditable="')) {
+          const ed = makeNode("p");
+          ed.classList.add("blk-editable");
+          ed.attributes.contenteditable = "true";
+          const m = _html.match(/>([^<]*)<\/(?:p|h[1-6]|blockquote)>/);
+          const txt = m ? m[1] : "";
+          ed.childNodes = txt ? [{ nodeType: 3, textContent: txt }] : [];
+          node.appendChild(ed);
+        }
+      },
+      get textContent() { return node.childNodes.map((c) => c.textContent ?? "").join(""); },
+      set textContent(v) { node.childNodes = v ? [{ nodeType: 3, textContent: String(v) }] : []; },
+      querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const match = (el) => {
+          if (sel === ".blk") return el.classList.contains("blk");
+          if (sel === ".blk-add") return el.classList.contains("blk-add");
+          if (sel === ".blk-handle") return el.classList.contains("blk-handle");
+          if (sel === ".blk-main") return el.classList.contains("blk-main");
+          if (sel === ".blk-children") return el.classList.contains("blk-children");
+          if (sel === "[contenteditable]") return el.attributes.contenteditable !== undefined;
+          return false;
+        };
+        const walk = (el) => {
+          for (const ch of el.children) {
+            if (match(ch)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return out;
+      },
+    };
+    return node;
+  };
+  const prevWin = globalThis.window, prevDoc = globalThis.document;
+  globalThis.window = {
+    addEventListener() {}, removeEventListener() {},
+    matchMedia: () => ({ matches: false }),
+    getSelection: () => ({ rangeCount: 0 }),
+    requestAnimationFrame: () => 0,
+  };
+  globalThis.document = {
+    body: makeNode("body"),
+    activeElement: null,
+    addEventListener() {}, removeEventListener() {},
+    createElement: (tag) => makeNode(tag),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  try {
+    // 1) 일반 문단 편집
+    let changes = 0;
+    const c1 = makeNode("div");
+    const ed1 = createBlockEditor(c1, "원본 본문", { onChange: () => { changes++; } });
+    const editEl1 = c1.querySelector("[contenteditable]");
+    check("편집기 문단 editable 생성", !!editEl1);
+    editEl1.textContent = "수정한 본문";
+    let err1 = null;
+    try { editEl1.dispatch("input"); editEl1.dispatch("blur"); } catch (e) { err1 = e; }
+    check("문단 input/blur 예외 없음(markDirty 동작)", err1 === null, String(err1));
+    check("문단 편집 시 onChange 호출·isDirty true", changes >= 1 && ed1.isDirty(), `changes=${changes},dirty=${ed1.isDirty()}`);
+    check("문단 편집 후 getBody()가 수정 본문 반환", ed1.getBody() === "수정한 본문", JSON.stringify(ed1.getBody()));
+    ed1.destroy();
+
+    // 2) 콜아웃(커스텀 래퍼) 내부 문단 편집 — markDirty 미호출 시 래퍼가 옛 raw를 반환하는 회귀 방지
+    let changes2 = 0;
+    const c2 = makeNode("div");
+    const ed2 = createBlockEditor(c2, "<callout>\n콜아웃 원본\n</callout>", { onChange: () => { changes2++; } });
+    const editEl2 = c2.querySelector("[contenteditable]");
+    check("콜아웃 내부 문단 editable 생성", !!editEl2);
+    editEl2.textContent = "콜아웃 수정됨";
+    let err2 = null;
+    try { editEl2.dispatch("input"); editEl2.dispatch("blur"); } catch (e) { err2 = e; }
+    check("콜아웃 내부 input/blur 예외 없음", err2 === null, String(err2));
+    check("콜아웃 내부 편집 후 getBody() 반영",
+      changes2 >= 1 && ed2.getBody().includes("콜아웃 수정됨") && !ed2.getBody().includes("콜아웃 원본"),
+      JSON.stringify(ed2.getBody()));
+    ed2.destroy();
+  } finally {
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+  }
+}
+
 finish();
