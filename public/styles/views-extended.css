@@ -700,6 +700,14 @@ body.scroll-locked { overflow: hidden; overscroll-behavior: none; }
 .workout-body-figure { position: relative; }
 .workout-body-svg path[data-body-part] { cursor: pointer; transition: fill .12s ease, fill-opacity .12s ease; }
 /* 피로도는 진홍 단일색·피로도 우선 (회복 중이면 오늘 부위 연두 대신 진홍, workout.js fillOf) */
+/* 다크모드는 투명 합성이 어두운 카드(#1a1a1a)에 섞여 저피로가 고피로보다 어두워지므로,
+   중립 회색(#c8c4c0)에서 진홍(#991b1b)으로 불투명 혼합해 피로도가 높을수록 진하고 어둡게 유지한다. */
+html.dark .workout-body-svg path[data-body-part]:not([data-body-fatigued="1"]):not([data-body-today="1"]):not(.is-hovered) {
+  fill: #c8c4c0; fill-opacity: 1;
+}
+html.dark .workout-body-svg path[data-body-part][data-body-fatigued="1"]:not(.is-hovered) {
+  fill: color-mix(in srgb, #991b1b var(--fatigue-mix, 50%), #c8c4c0); fill-opacity: 1;
+}
 /* 호버한 근육은 피로도 색과 다른 진한 파랑으로 칠한다 (같은 부위 구획 전부) */
 .workout-body-svg path[data-body-part].is-hovered { fill: var(--down); fill-opacity: 1;
   stroke: var(--card); stroke-width: 2.5; }

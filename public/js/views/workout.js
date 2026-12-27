@@ -466,9 +466,12 @@ function fatigueHtml() {
     // 피로도는 무조건 진홍 한 색으로만 표시하고, 회복될수록 옅어진다.
     // 피로도가 우선이라 오늘 루틴 부위라도 회복 중(피로도 > 0)이면
     // 연두를 지우고 진홍을 보여준다. 연두는 피로도 없는 오늘 부위만 쓴다.
+    // 다크모드는 카드 배경(#1a1a1a)과 fill-opacity 합성 시 저피로가 더 어두워지므로
+    // --fatigue-mix를 내려 CSS(color-mix)로 밝은 회색→진홍 순서를 유지한다.
     if (row && row.daysAgo != null && row.fatigue > 0) {
       const done = todayHit && row.daysAgo === 0 ? ' data-body-done="1"' : "";
-      return `fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}"${done}`;
+      const mixPct = Math.round(Number(opacityOf(row.fatigue)) * 100);
+      return `fill="#991b1b" fill-opacity="${opacityOf(row.fatigue)}"${done} data-body-fatigued="1" style="--fatigue-mix:${mixPct}%"`;
     }
     if (todayHit) return 'fill="#a3e635" fill-opacity=".9"';
     return 'fill="#d6d3d1" fill-opacity=".55"';

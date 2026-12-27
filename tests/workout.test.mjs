@@ -190,6 +190,12 @@ check("신체도 피로도 진홍 단일색·피로도 우선(회복 중 오늘 
 check("호버 근육 다른 색·카드 스타일", styleCss.includes("path[data-body-part].is-hovered")
   && styleCss.includes("fill: var(--down)")
   && styleCss.includes(".workout-body-tip-name"));
+check("다크모드 신체도 피로도 불투명 혼합(고피로일수록 진하고 어둡게)",
+  workoutSrc.includes('data-body-fatigued="1"')
+  && workoutSrc.includes('--fatigue-mix:${mixPct}%')
+  && styleCss.includes('html.dark .workout-body-svg path[data-body-part]:not([data-body-fatigued="1"]):not([data-body-today="1"]):not(.is-hovered)')
+  && styleCss.includes('html.dark .workout-body-svg path[data-body-part][data-body-fatigued="1"]:not(.is-hovered)')
+  && styleCss.includes('color-mix(in srgb, #991b1b var(--fatigue-mix, 50%), #c8c4c0)'));
 check("종목 교체 순서·세트 유지",
   (() => { const list = exercisesOfPlan(WORKOUT_DAYS[0],
       { sets: { 1: { "바벨 벤치프레스": 5 } },
