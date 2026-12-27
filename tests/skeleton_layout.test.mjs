@@ -14,9 +14,9 @@ check("홈: pageHead+날씨 1:3+grid-main 2행+grid-2",
   count(home, "skel-day") === 7 && count(home, "skel-news-row") === 7);
 
 const stocks = skeletonHtml("stocks");
-check("주식: 요약 6카드+grid-2+grid-3 도넛 3개+표",
+check("주식: 요약 6카드+grid-2+도넛 3개(stock-donuts 전폭 비중+시장·계좌 2열)+표",
   count(stocks, "skel-stat-card") === 6 && stocks.includes("grid-summary") &&
-  stocks.includes("grid-2") && stocks.includes("grid-3") &&
+  stocks.includes("grid-2") && stocks.includes("stock-donuts") &&
   count(stocks, "skel-donut\"") === 3 && stocks.includes("skel-trow"));
 
 const calendar = skeletonHtml("calendar");

@@ -30,12 +30,12 @@ var h=(t,e=document)=>e.querySelector(t),J=(t,e=document)=>[...e.querySelectorAl
       <span class="name">${E(p.label)}</span>
       <span class="amt">${E(o(p.value))}</span>
       <span class="pct">${(p.value/i*100).toFixed(1)}%</span>
-    </div>`).join("");return`<div class="donut-flex">
+    </div>`).join("");return`<div class="donut-wrap"><div class="donut-flex">
     <div class="donut-box"><svg viewBox="0 0 148 148" style="width:100%;height:auto">${$}
       <text x="${d}" y="${v-4}" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">${E(e)}</text>
       <text x="${d}" y="${v+15}" text-anchor="middle" fill="var(--foreground)" font-size="15" font-weight="700">${E(s)}</text>
     </svg></div>
-    <div class="legend">${M}</div></div>`}var Jt=["#1e40af","#166534","#111827","#92400e","#5b21b6","#155e75"];function Ws(t,{height:e=200,colorFn:s=d=>Jt[d%Jt.length],labelStep:n=null,tipFn:a=d=>[d.label+"\uC77C",Z(d.value)],clickKey:o="",selectedValue:r="",onBarClick:i=null,ariaLabelFn:c=null}={}){if(!t.length)return'<p class="empty">\uC544\uC9C1 \uB370\uC774\uD130\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4</p>';let d="bc"+ ++Ft,v=Math.max(...t.map(m=>m.value),1),k=e,l=24,f=10,g=typeof r=="function",$=String(g?r():r||""),M=()=>g?String(r()||""):$;return _t(d,(m,L)=>{let y=L/t.length,S=Math.max(1,Math.ceil(28/y)),N=n??(t.length>20?5:t.length>16?4:t.length>8?2:1),H=Math.max(N,S),D=t.map((x,w)=>{let b=Math.max(x.value/v*(k-l-f),x.value>0?2:0),F=Math.min(y*.64,44),q=w*y+(y-F)/2,gt=k-l-b,R=Math.floor((t.length-1)/H)*H,P=w%H===0||w===t.length-1&&(w-R)*y>=30?`<text class="chart-axis" x="${q+F/2}" y="${k-8}" text-anchor="middle">${E(x.label)}</text>`:"",G=o?String(x[o]??""):"",wt=!!G&&G===M(),Pt=ft(a(x));return`${G?`<rect class="bar-hit${wt?" selected":""}"
+    <div class="legend">${M}</div></div></div>`}var Jt=["#1e40af","#166534","#111827","#92400e","#5b21b6","#155e75"];function Ws(t,{height:e=200,colorFn:s=d=>Jt[d%Jt.length],labelStep:n=null,tipFn:a=d=>[d.label+"\uC77C",Z(d.value)],clickKey:o="",selectedValue:r="",onBarClick:i=null,ariaLabelFn:c=null}={}){if(!t.length)return'<p class="empty">\uC544\uC9C1 \uB370\uC774\uD130\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4</p>';let d="bc"+ ++Ft,v=Math.max(...t.map(m=>m.value),1),k=e,l=24,f=10,g=typeof r=="function",$=String(g?r():r||""),M=()=>g?String(r()||""):$;return _t(d,(m,L)=>{let y=L/t.length,S=Math.max(1,Math.ceil(28/y)),N=n??(t.length>20?5:t.length>16?4:t.length>8?2:1),H=Math.max(N,S),D=t.map((x,w)=>{let b=Math.max(x.value/v*(k-l-f),x.value>0?2:0),F=Math.min(y*.64,44),q=w*y+(y-F)/2,gt=k-l-b,R=Math.floor((t.length-1)/H)*H,P=w%H===0||w===t.length-1&&(w-R)*y>=30?`<text class="chart-axis" x="${q+F/2}" y="${k-8}" text-anchor="middle">${E(x.label)}</text>`:"",G=o?String(x[o]??""):"",wt=!!G&&G===M(),Pt=ft(a(x));return`${G?`<rect class="bar-hit${wt?" selected":""}"
         x="${(w*y).toFixed(1)}" y="0" width="${y.toFixed(1)}" height="${k-l}"
         data-tip="${Pt}" data-bar-hit="${E(G)}" role="button" tabindex="0"
         aria-pressed="${wt}" aria-label="${E(c?c(x):x.label)}"/>`:""}<rect class="bar-rect${wt?" selected":""}" x="${q.toFixed(1)}" y="${gt.toFixed(1)}" width="${F.toFixed(1)}" height="${b.toFixed(1)}"
@@ -71,10 +71,10 @@ var h=(t,e=document)=>e.querySelector(t),J=(t,e=document)=>[...e.querySelectorAl
     ${s?`<div class="page-head-right">${s}</div>`:""}
   </div>`}function Ct(t,e,{dataAttr:s="tab",id:n="",label:a="",mini:o=!0,cls:r=""}={}){return`<div class="seg${o?" seg-mini":""}${r?" "+r:""}" ${n?`id="${n}"`:""} data-slide-key="${E(s)}" role="tablist" ${a?`aria-label="${E(a)}"`:""}>
     ${t.map(i=>`<button type="button" role="tab" aria-selected="${i.id===e}" data-${s}="${E(i.id)}" class="${i.id===e?"active":""}">${E(i.label)}</button>`).join("")}
-  </div>`}var zs=(t=5)=>`<div class="skel-card">${Array.from({length:t},()=>'<div class="skel skel-row"></div>').join("")}</div>`,u=(t,e=14,s="")=>`<div class="skel skel-line" style="width:${t};height:${e}px;${s}"></div>`,tt=(t=4,e="grid-4",{actionIndex:s=-1}={})=>`<div class="grid ${e}">${Array.from({length:t},(n,a)=>`<div class="skel-card skel-stat-card">${a===s?`<div class="stat-head">${u("45%",12)}<div class="skel skel-export-btn"></div></div>`:u("45%",12)}${u("70%",26,"margin-top:8px")}${u("55%",12,"margin-top:8px")}</div>`).join("")}</div>`,C=(t,e="")=>`<div class="skel-card ${e}">${t}</div>`,B=(t="38%")=>`<div class="card-head">${u(t,16)}${u("55%",12,"margin-top:6px")}</div>`,K=(t=220)=>C(`${B()}<div class="skel skel-chart" style="height:${t}px"></div>`),z=()=>C(`${B()}<div class="skel-donut-flex">
+  </div>`}var zs=(t=5)=>`<div class="skel-card">${Array.from({length:t},()=>'<div class="skel skel-row"></div>').join("")}</div>`,u=(t,e=14,s="")=>`<div class="skel skel-line" style="width:${t};height:${e}px;${s}"></div>`,tt=(t=4,e="grid-4",{actionIndex:s=-1}={})=>`<div class="grid ${e}">${Array.from({length:t},(n,a)=>`<div class="skel-card skel-stat-card">${a===s?`<div class="stat-head">${u("45%",12)}<div class="skel skel-export-btn"></div></div>`:u("45%",12)}${u("70%",26,"margin-top:8px")}${u("55%",12,"margin-top:8px")}</div>`).join("")}</div>`,C=(t,e="")=>`<div class="skel-card ${e}">${t}</div>`,B=(t="38%")=>`<div class="card-head">${u(t,16)}${u("55%",12,"margin-top:6px")}</div>`,K=(t=220)=>C(`${B()}<div class="skel skel-chart" style="height:${t}px"></div>`),z=()=>C(`${B()}<div class="skel-donut-wrap"><div class="skel-donut-flex">
     <div class="skel skel-donut"></div>
     <div class="skel-legend">${fe(5,["80%","65%","72%","58%","68%"])}</div>
-  </div>`),A=(t,e=!0)=>C(`${e?B():""}${Array.from({length:t},()=>'<div class="skel skel-row"></div>').join("")}`),et=(t=8)=>C(`${u("100%",16,"margin-bottom:14px")}${Array.from({length:t},()=>'<div class="skel skel-trow"></div>').join("")}`),ee=()=>`<div class="list-controls list-controls-skel" aria-hidden="true">
+  </div></div>`),A=(t,e=!0)=>C(`${e?B():""}${Array.from({length:t},()=>'<div class="skel skel-row"></div>').join("")}`),et=(t=8)=>C(`${u("100%",16,"margin-bottom:14px")}${Array.from({length:t},()=>'<div class="skel skel-trow"></div>').join("")}`),ee=()=>`<div class="list-controls list-controls-skel" aria-hidden="true">
     <div class="skel skel-input" style="width:150px"></div>
     <div class="skel skel-input" style="width:150px"></div>
     <div class="skel skel-input list-sort-select" style="width:auto"></div>
@@ -108,7 +108,7 @@ var h=(t,e=document)=>e.querySelector(t),J=(t,e=document)=>[...e.querySelectorAl
         ${u("72%",12,"margin-top:8px")}
         ${U()}${K(200)}
         <div class="grid grid-2 stack">${K()}${K()}</div>
-        <div class="grid grid-3 stack">${z()}${z()}${z()}</div>
+        <div class="grid grid-2 stack stock-donuts">${z()}${z()}${z()}</div>
         ${U()}${A(8,!1)}
         ${U()}${ee()}${et(8)}`;case"workout":{let o=e.workoutTab||(()=>{try{return new URLSearchParams(location.search).get("tab")||"home"}catch{return"home"}})(),r=o==="settings"?"routine":o,i=a(W(340));if(r==="today")return`${i}<div class="stack">${u("45%",18)}</div>
           <div class="workout-exercises cols-${(()=>{try{return localStorage.getItem("workout-exercise-cols")==="4"?4:2}catch{return 2}})()}">${A(3).repeat(7)}</div>`;if(r==="exercises")return`${i}<div class="stack">${C(`${B("120px")}

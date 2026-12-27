@@ -218,12 +218,12 @@ export function donutChart(items, {
       <span class="pct">${((d.value / total) * 100).toFixed(1)}%</span>
     </div>`;
   }).join("");
-  return `<div class="donut-flex">
+  return `<div class="donut-wrap"><div class="donut-flex">
     <div class="donut-box"><svg viewBox="0 0 148 148" style="width:100%;height:auto">${segs}
       <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">${esc(centerLabel)}</text>
       <text x="${cx}" y="${cy + 15}" text-anchor="middle" fill="var(--foreground)" font-size="15" font-weight="700">${esc(centerValue)}</text>
     </svg></div>
-    <div class="legend">${legend}</div></div>`;
+    <div class="legend">${legend}</div></div></div>`;
 }
 
 // ---------- 막대 차트 (지출 일별 · 관리 통계 공용) ----------
@@ -566,10 +566,10 @@ const skelHead = (titleW = "38%") =>
 const skelChartCard = (h = 220) =>
   skeletonCard(`${skelHead()}<div class="skel skel-chart" style="height:${h}px"></div>`);
 const skelDonutCard = () =>
-  skeletonCard(`${skelHead()}<div class="skel-donut-flex">
+  skeletonCard(`${skelHead()}<div class="skel-donut-wrap"><div class="skel-donut-flex">
     <div class="skel skel-donut"></div>
     <div class="skel-legend">${skelLines(5, ["80%", "65%", "72%", "58%", "68%"])}</div>
-  </div>`);
+  </div></div>`);
 const skelRowsCard = (n, head = true) =>
   skeletonCard(`${head ? skelHead() : ""}${Array.from({ length: n }, () => '<div class="skel skel-row"></div>').join("")}`);
 const skelTableCard = (n = 8) =>
@@ -644,12 +644,12 @@ export function skeletonHtml(view, opts = {}) {
         </div>
         <div class="grid grid-2 stack">${skelChartCard()}${skelChartCard()}</div>`;
     case "stocks":
-      // pageHead+탭 → 요약 6카드 → 환율 노트 → USD/KRW 차트 → grid-2 → grid-3 도넛 → 비중 → 보유 표
+      // pageHead+탭 → 요약 6카드 → 환율 노트 → USD/KRW 차트 → grid-2 → 도넛 3카드(비중 전폭 + 시장·계좌 2열) → 비중 → 보유 표
       return `${head(stockTabsHtml("stocks"))}${skeletonStats(6, "grid-summary")}
         ${skelLine("72%", 12, "margin-top:8px")}
         ${skelSection()}${skelChartCard(200)}
         <div class="grid grid-2 stack">${skelChartCard()}${skelChartCard()}</div>
-        <div class="grid grid-3 stack">${skelDonutCard()}${skelDonutCard()}${skelDonutCard()}</div>
+        <div class="grid grid-2 stack stock-donuts">${skelDonutCard()}${skelDonutCard()}${skelDonutCard()}</div>
         ${skelSection()}${skelRowsCard(8, false)}
         ${skelSection()}${skelListControls()}${skelTableCard(8)}`;
     case "workout": {

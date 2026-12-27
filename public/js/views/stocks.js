@@ -139,7 +139,7 @@ export async function renderStocks() {
       ${card("총평가금", "총수익률 리포트 기준", '<div id="stock-chart-eval"><div class="skel skel-chart" style="height:220px"></div></div>')}
       ${card("총수익률", "환율 고려", '<div id="stock-chart-rate"><div class="skel skel-chart" style="height:220px"></div></div>')}
     </div>
-    <div class="grid grid-3 stack" id="stock-donuts">
+    <div class="grid grid-2 stack stock-donuts" id="stock-donuts">
       ${card("비중", "종목별 평가 비중", '<div class="skel skel-chart" style="height:220px"></div>')}
       ${card("시장별", "시장별 평가 비중", '<div class="skel skel-chart" style="height:220px"></div>')}
       ${card("계좌별", "계좌별 평가 비중", '<div class="skel skel-chart" style="height:220px"></div>')}

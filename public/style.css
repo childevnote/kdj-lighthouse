@@ -486,14 +486,29 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 }
 .tooltip .tt-sub { opacity: .65; font-weight: 500; }
 
+.donut-wrap { container-type: inline-size; min-width: 0; }
 .donut-flex { display: flex; align-items: center; gap: 24px; }
 .donut-box { width: 160px; flex-shrink: 0; }
 .legend { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
-.legend-row { display: flex; align-items: center; gap: 9px; font-size: 14px; }
+.legend-row { display: flex; align-items: center; gap: 9px; font-size: 14px; min-width: 0; }
 .legend-row .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .legend-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.legend-row .pct { font-variant-numeric: tabular-nums; font-weight: 700; }
-.legend-row .amt { color: var(--muted-foreground); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.legend-row .pct { flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 700; }
+.legend-row .amt { flex-shrink: 0; white-space: nowrap; color: var(--muted-foreground); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+/* 카드 폭이 좁아지면(2열 중간 폭·3열 등) 도넛 아래로 범례를 내려 이름 잘림·금액 줄바꿈·비율 넘침을 막는다 */
+@container (max-width: 440px) {
+  .donut-flex { flex-direction: column; align-items: stretch; gap: 16px; }
+  .donut-box { width: 150px; margin: 0 auto; }
+  .legend { width: 100%; }
+}
+/* 주식 평가 비중 3카드: 종목 수 많은 비중 카드는 전폭(넓으면 범례 2열), 시장별·계좌별은 아래 2열 */
+.stock-donuts > :first-child { grid-column: 1 / -1; }
+@container (min-width: 640px) {
+  .stock-donuts > :first-child .legend {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 28px; row-gap: 9px;
+  }
+}
 /* 자동 스킬 실행 상태: 좁은 화면에서는 이름이 잘리지 않게 두 줄로 접는다 */
 @media (max-width: 640px) {
   .skill-row { flex-wrap: wrap; row-gap: 4px; }
@@ -1688,9 +1703,15 @@ html.dark .skel::after {
 .skel-day { height: 128px; border-radius: 8px; }
 .skel-news-row { height: 20px; border-radius: 6px; margin: 9px 0; }
 .skel-bar { height: 10px; border-radius: 999px; margin-top: 12px; }
+.skel-donut-wrap { container-type: inline-size; min-width: 0; }
 .skel-donut-flex { display: flex; align-items: center; gap: 24px; }
 .skel-donut { width: 160px; height: 160px; border-radius: 50%; flex-shrink: 0; }
 .skel-legend { flex: 1; min-width: 0; }
+@container (max-width: 440px) {
+  .skel-donut-flex { flex-direction: column; gap: 16px; }
+  .skel-donut { width: 150px; height: 150px; }
+  .skel-legend { width: 100%; }
+}
 .skel-trow { height: 40px; border-radius: 8px; margin-bottom: 8px; }
 .skel-note-row { height: 72px; border-radius: 8px; margin-bottom: 8px; }
 @media (prefers-reduced-motion: reduce) {

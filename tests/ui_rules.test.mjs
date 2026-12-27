@@ -643,6 +643,12 @@ const readText = (relPath) => {
 
   // 스타일
   check("범례 클릭 hover", css.includes(".legend-row[data-donut-click]:hover"));
+  check("도넛 카드 좁은 폭 자동 적층·금액/비율 줄바꿈 차단·주식 3카드 균형 배치",
+    css.includes(".donut-wrap { container-type: inline-size;")
+    && css.includes(".legend-row .amt { flex-shrink: 0; white-space: nowrap;")
+    && css.includes(".legend-row .pct { flex-shrink: 0; white-space: nowrap;")
+    && css.includes("@container (max-width: 440px)")
+    && css.includes(".stock-donuts > :first-child { grid-column: 1 / -1; }"));
   check("상세 목록 스크롤 상한", css.includes(".detail-list { max-height: 55dvh"));
 
   // 저장 후 목록·통계 즉시 갱신: 낙관적 렌더 + 성공 후 캐시 무효화·재조회 렌더

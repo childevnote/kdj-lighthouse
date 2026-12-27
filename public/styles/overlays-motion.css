@@ -133,9 +133,15 @@ html.dark .skel::after {
 .skel-day { height: 128px; border-radius: 8px; }
 .skel-news-row { height: 20px; border-radius: 6px; margin: 9px 0; }
 .skel-bar { height: 10px; border-radius: 999px; margin-top: 12px; }
+.skel-donut-wrap { container-type: inline-size; min-width: 0; }
 .skel-donut-flex { display: flex; align-items: center; gap: 24px; }
 .skel-donut { width: 160px; height: 160px; border-radius: 50%; flex-shrink: 0; }
 .skel-legend { flex: 1; min-width: 0; }
+@container (max-width: 440px) {
+  .skel-donut-flex { flex-direction: column; gap: 16px; }
+  .skel-donut { width: 150px; height: 150px; }
+  .skel-legend { width: 100%; }
+}
 .skel-trow { height: 40px; border-radius: 8px; margin-bottom: 8px; }
 .skel-note-row { height: 72px; border-radius: 8px; margin-bottom: 8px; }
 @media (prefers-reduced-motion: reduce) {
