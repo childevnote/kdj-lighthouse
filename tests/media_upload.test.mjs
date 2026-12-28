@@ -163,7 +163,9 @@ check("이미지 상한 초과 413", r.status === 413, String(r.status));
 // 클라이언트 정적 검증: 변환 라이브러리 지연 로딩, 원본 유지, 붙여넣기/드롭
 const media = readFileSync(new URL("../public/js/media-upload.js", import.meta.url), "utf8");
 const editor = readFileSync(new URL("../public/js/editor.js", import.meta.url), "utf8")
-  + "\n" + readFileSync(new URL("../public/js/editor/parse.js", import.meta.url), "utf8");
+  + "\n" + readFileSync(new URL("../public/js/editor/parse.js", import.meta.url), "utf8")
+  + "\n" + readFileSync(new URL("../public/js/editor-bn/menus.jsx", import.meta.url), "utf8")
+  + "\n" + readFileSync(new URL("../public/js/editor-bn/mount.jsx", import.meta.url), "utf8");
 const md = readFileSync(new URL("../public/js/markdown.js", import.meta.url), "utf8");
 check("heic2any 지연 로딩(자체 호스팅)", media.includes("/vendor/heic2any.min.js"));
 check("UTIF 지연 로딩(자체 호스팅)", media.includes("/vendor/UTIF.js"));
@@ -192,18 +194,19 @@ check("작고 가벼운 영상은 원본 유지", !shouldOptimizeVideo(
   { playable: true, width: 640, height: 360, duration: 60, size: 5 * 1024 * 1024 }));
 check("재생 불가 형식은 최적화 안 함", !shouldOptimizeVideo(
   { playable: false, width: 3840, height: 2160, duration: 60, size: 50 * 1024 * 1024 }));
-check("드롭 삽입 지점 표시", editor.includes("file-drop-line")
-  && editor.includes("이 블록 앞에 삽입") && editor.includes("file-drop-badge"));
-check("파일별 업로드 상태 카드", editor.includes("blk-upload")
-  && editor.includes("업로드 대기 중") && editor.includes("업로드 완료"));
+check("BlockNote 업로드 어댑터(HEIC·720p·PDF 연결)",
+  editor.includes("createMediaUploader")
+  && editor.includes("uploadMediaFile")
+  && editor.includes("uploadFile,")
+  && editor.includes("uploadAndInsert"));
+check("BlockNote 업로드 상태 배너",
+  editor.includes("kdj-bn-upload-status") && editor.includes("onUploadStatus"));
 const appJs = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
 check("편집기 밖 파일 드롭 기본 동작 방지",
   appJs.includes('"dragover", "drop"') && appJs.includes('includes("Files")'));
 const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
-check("드롭·업로드 카드 스타일", css.includes(".file-drop-line")
-  && css.includes(".blk-upload-bar"));
-check("붙여넣기/드롭 핸들러", editor.includes('"paste"') && editor.includes('"drop"'));
-check("슬래시 이미지/동영상", editor.includes('action: "image"') && editor.includes('action: "video"'));
+check("드롭·업로드 카드 스타일", css.includes(".kdj-bn-upload-status") && css.includes(".blk-upload-bar"));
+check("슬래시 이미지/동영상/PDF", editor.includes('action: "image"') && editor.includes('action: "video"') && editor.includes('key: "pdf"'));
 check("동영상 마크다운 렌더링", md.includes("<video src="));
 const { renderMarkdown } = await import("../public/js/markdown.js");
 const vidHtml = renderMarkdown('앞\n\n<video src="/api/files/230" controls preload="metadata"></video>\n\n뒤');

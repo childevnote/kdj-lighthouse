@@ -554,8 +554,10 @@ const readText = (relPath) => {
     !existsSync("../public/vendor/tiptap.js") &&
     !existsSync("../public/js/tiptap-convert.js") &&
     !existsSync("../editor-src"));
-  check("BlockNote CSS 잔존 없음", !css.includes("blocknote-host"));
-  check("UI_RULES 자체 편집기 현행", rules.includes("노트 편집기는 자체 편집기") && !rules.includes("노트 편집기는 BlockNote"));
+  check("BlockNote 지연 로딩·구 vendor 번들 잔존 없음",
+    !existsSync("../public/vendor/blocknote.js") && !css.includes("blocknote-host"));
+  check("UI_RULES BlockNote 현행",
+    rules.includes("노트 편집기는 BlockNote 0.59") && !rules.includes("BlockNote/Tiptap 교체는 보류 상태"));
   check("달 위상 이름 표시 유지", rules.includes("위상 이름은 아이콘 옆에 작게 표시한다"));
   check("아이콘 워커 내장 현행", rules.includes("워커에 base64로 내장해 직접 서빙") &&
     !(routes.exclude || []).some((p) => /favicon|apple-touch|icon-|logo/.test(p)));
@@ -902,73 +904,25 @@ const readText = (relPath) => {
 
 // ---------- touch_scroll_select ----------
 {
-  // 모바일 편집기 드래그 텍스트 선택 차단 회귀 체크
-  // iOS Safari는 contenteditable 안에서 user-select:none을 무시하므로,
-  // 모바일에서는 기본 읽기 전용(contenteditable=false)으로 렌더하고
-  // 짧은 탭으로 닿은 블록 하나만 true로 여는 구조가 정본이다.
+  // 모바일 편집기 스크롤 선택 원천 차단:
+  // BlockNote(ProseMirror)는 단일 contenteditable 구조라 모바일에서는
+  // 기본 보기 모드(순수 HTML 렌더)로 열고, '편집' 버튼 탭 시에만 편집 모드로 전환한다.
+  const notesSrc = readText('../public/js/views/notes.js', 'utf8');
+  const css = readText('../public/style.css', 'utf8');
+  const app = readText('../public/app.js', 'utf8');
+  const sw = readText('../public/sw.js', 'utf8');
 
-  const read = (p) => readText(p, 'utf8');
-  const editor = read('../public/js/editor.js');
-  const css = read('../public/style.css');
-  const app = read('../public/app.js');
-  const sw = read('../public/sw.js');
-
-  // 구조: 모바일 렌더는 전부 contenteditable=false, PC만 true
-  check('editableAttr가 coarse에서 false',
-    editor.includes('const editableAttr = () => (readOnly || coarsePointer() ? "false" : "true");'));
-  check('모바일 판정 blk-touch 클래스',
-    editor.includes('container.classList.toggle("blk-touch", coarsePointer())'));
-  check('블록 드래그 선택 마우스 전용(터치 스크롤 선택 방지)',
-    editor.includes('if (readOnly || e.pointerType !== "mouse" || e.button !== 0 || coarsePointer()) return;'));
-  check('모든 편집 템플릿이 editableAttr 사용',
-    (editor.match(/contenteditable="\$\{editableAttr\(\)\}"/g) || []).length >= 9 &&
-    !editor.includes('contenteditable="true"'));
-  // 탭한 블록 하나만 열고, 이전 블록은 닫는다
-  check('activateEditable 단일 활성',
-    editor.includes('if (activeEditable && activeEditable !== ed) deactivateEditable(activeEditable);') &&
-    editor.includes('ed.contentEditable = "true";'));
-  check('deactivateEditable 읽기 전용 복귀',
-    editor.includes('ed.contentEditable = "false";'));
-  // 스크롤·길게 누름·포커스 이탈 시 닫힘
-  check('스크롤 이동 시 편집 닫기',
-    editor.includes('Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12') &&
-    editor.includes('deactivateEditable(); // 스크롤은 스크롤만'));
-  check('길게 누름 시 편집 닫기 (400ms)',
-    editor.includes('}, 400);') && editor.includes('performance.now() - g.t > 500'));
-  check('포커스 이탈 시 읽기 전용 복귀',
-    editor.includes('container.addEventListener("focusout"'));
-  // 선택 시작 자체 차단 + 최후 가드
-  check('selectstart·contextmenu 차단',
-    editor.includes('container.addEventListener("selectstart"') &&
-    editor.includes('container.addEventListener("contextmenu"'));
-  check('selectionchange 범위 접기',
-    editor.includes('sel.collapse(sel.anchorNode, sel.anchorOffset)') &&
-    editor.includes('coarsePointer()'));
-  // 탭 커서 배치, 직접 focus는 activateEditable 경유 (원문 textarea 제외)
-  check('탭 지점 커서 배치', editor.includes('document.caretRangeFromPoint'));
-  check('편집 요소 직접 focus 없음',
-    !/querySelector\("\[contenteditable\]"\)\?\.focus\(\)/.test(editor) &&
-    (editor.match(/activateEditable\(/g) || []).length >= 6);
-  // CSS 보조: 터치 기기에서만 선택 끔 (PC 마우스 선택 유지)
-  check('coarse 포인터 전용 CSS(클래스 기반, MQ4 중첩 not 없음)',
-    css.includes('.block-editor.blk-touch') && !css.includes('(not (pointer: fine))'));
-  check('편집기 user-select none',
-    css.includes('.block-editor.blk-touch .blk-editable {') &&
-    css.includes('-webkit-user-select: none !important;') &&
-    css.includes('-webkit-touch-callout: none;'));
-  check('편집 영역 touch-action pan-y',
-    css.includes('.block-editor.blk-touch .blk-editable { touch-action: pan-x pan-y; }'));
-  check('편집기 안 입력칸은 선택 유지',
-    css.includes('.block-editor.blk-touch input, .block-editor.blk-touch textarea'));
-  // 배포 후 옛 JS 잔류 방지: SW 교체 시 새로고침
+  check('모바일 터치 기기 기본 보기 모드(contenteditable 미마운트)',
+    notesSrc.includes('let mobileEditing = !readOnly && (!touchDevice || !n);') &&
+    notesSrc.includes('if (readOnly || (touchDevice && !mobileEditing)) {\n    renderReadOnlyBody();'));
+  check('모바일 편집/완료 토글 버튼 및 원문 버튼 제거',
+    notesSrc.includes('data-role="nt-edit-toggle"') &&
+    !notesSrc.includes('nt-raw-toggle') &&
+    !notesSrc.includes('data-role="nt-body"'));
+  check('MQ4 중첩 not 미디어쿼리 없음', !css.includes('(not (pointer: fine))'));
   check('SW 업데이트 시 새로고침',
     app.includes('navigator.serviceWorker.addEventListener("controllerchange"') &&
     /kdj-static-v\d+/.test(sw));
-
-  check("표 툴바는 편집 중인 표에서만 (coarse CSS)",
-    css.includes(".block-editor.blk-touch .blk.blk-active:has(.blk-editing) .blk-table-tools"));
-  check("스크롤·pointercancel 시 활성 블록 해제",
-    editor.includes("setActiveBlk(null); // 표 툴바"));
 }
 
 // ---------- history_back ----------
@@ -1158,8 +1112,13 @@ const readText = (relPath) => {
   check("workout.js bind()가 data-routine-day-add와 data-routine-day-delete 클릭을 바인딩",
     workoutSrc.includes('querySelector("[data-routine-day-add]")?.addEventListener("click"') &&
     workoutSrc.includes('querySelector("[data-routine-day-delete]")?.addEventListener("click"'));
-  check("editor.js 링크 삽입이 안전 프로토콜만 허용",
-    editorSrc.includes("/^(https?:\\/\\/|mailto:|\\/|#)/i.test(url)"));
+  const menusSrc = readText("../public/js/editor-bn/menus.jsx");
+  const mountSrc = readText("../public/js/editor-bn/mount.jsx");
+  const convertSrc = readText("../public/js/editor-bn/convert.js");
+  check("BlockNote 링크 삽입·클릭·직렬화가 안전 프로토콜만 허용",
+    menusSrc.includes("export const VALID_LINK_URL_RE = /^(https?:\\/\\/|mailto:|\\/|#)/i;") &&
+    mountSrc.includes("!VALID_LINK_URL_RE.test(href)") &&
+    convertSrc.includes("VALID_LINK_RE.test(c.href"));
   check("calendar.js 칸반 드롭이 PATCH 응답 version을 반영하고 도넛에 건 단위 전달",
     calSrc.includes("if (r?.version != null)") && calSrc.includes("fmt: (v) => `${v}건`"));
   check("admin.js admindoc 파일 참조 링크가 /admin?tab=docs/${id} 형태를 만들지 않음",

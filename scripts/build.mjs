@@ -24,9 +24,30 @@ async function buildWorker() {
   return statSync(outfile).size;
 }
 
+async function buildBlockNoteCss() {
+  const bnCssSrc = path.join(ROOT, "node_modules", "@blocknote", "mantine", "src", "style.css");
+  if (!existsSync(bnCssSrc)) return { cssPublicPath: "", cssBytes: 0 };
+  const res = await build({
+    entryPoints: { blocknote: bnCssSrc },
+    outdir: ASSETS_DIR,
+    bundle: true,
+    minify: true,
+    metafile: true,
+    entryNames: "[name]-[hash]",
+  });
+  const out = Object.keys(res.metafile.outputs).find((p) =>
+    path.basename(p).startsWith("blocknote-") && p.endsWith(".css"));
+  if (!out) throw new Error("Failed to locate hashed BlockNote CSS bundle");
+  const cssPublicPath = "/" + path.relative(PUBLIC_DIR, path.resolve(ROOT, out)).replace(/\\/g, "/");
+  return { cssPublicPath, cssBytes: statSync(path.resolve(ROOT, out)).size };
+}
+
 async function buildFrontend() {
   rmSync(ASSETS_DIR, { recursive: true, force: true });
   mkdirSync(ASSETS_DIR, { recursive: true });
+
+  // 0. Lazy-loaded BlockNote CSS bundle (fetched only when note detail opens)
+  const bnCss = await buildBlockNoteCss();
 
   // 1. JS bundle with ESM code-splitting & content hashes
   const jsRes = await build({
@@ -38,6 +59,11 @@ async function buildFrontend() {
     target: ["es2022"],
     minify: true,
     legalComments: "none",
+    jsx: "automatic",
+    define: {
+      __BLOCKNOTE_CSS__: JSON.stringify(bnCss.cssPublicPath),
+      "process.env.NODE_ENV": '"production"',
+    },
     metafile: true,
     entryNames: "[name]-[hash]",
     chunkNames: "chunks/[name]-[hash]",
@@ -104,6 +130,7 @@ async function buildFrontend() {
     jsBytes: statSync(path.resolve(ROOT, jsEntryOut)).size,
     cssPublicPath,
     cssBytes: statSync(path.resolve(ROOT, cssEntryOut)).size,
+    bnCssBytes: bnCss.cssBytes,
     chunkCount: Object.keys(jsRes.metafile.outputs).filter((p) => p.endsWith(".js")).length,
   };
 }
@@ -114,5 +141,6 @@ const ms = Date.now() - t0;
 console.log(
   `[build] ${ms}ms | _worker.js ${(workerBytes / 1024).toFixed(1)}KB | `
   + `${fe.jsPublicPath} ${(fe.jsBytes / 1024).toFixed(1)}KB (${fe.chunkCount} JS chunks) | `
-  + `${fe.cssPublicPath} ${(fe.cssBytes / 1024).toFixed(1)}KB`,
+  + `${fe.cssPublicPath} ${(fe.cssBytes / 1024).toFixed(1)}KB`
+  + (fe.bnCssBytes ? ` | blocknote.css ${(fe.bnCssBytes / 1024).toFixed(1)}KB` : ""),
 );

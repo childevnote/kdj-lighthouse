@@ -1,7 +1,9 @@
-// 블록 편집기 파싱/왕복 + 슬래시 명령 필터 검증
+// 블록 편집기 마크다운 파싱/왕복 + 슬래시 명령 필터 + BlockNote 변환기/스키마 검증
 // 실행: node tests/editor.test.mjs
 import { readFileSync } from "node:fs";
-import { parseBlocks, joinBlocks, filterSlashCommands, SLASH_COMMANDS, createBlockEditor } from "../public/js/editor.js";
+import { build } from "esbuild";
+import { parseBlocks, joinBlocks, filterSlashCommands, SLASH_COMMANDS } from "../public/js/editor/parse.js";
+import { mdToBlocks, blocksToMd, parseInline, serializeInline } from "../public/js/editor-bn/convert.js";
 import { renderMarkdown, mdInline, nextMarker, parseTableMeta } from "../public/js/markdown.js";
 import { embedSrc, blockAnchorId } from "../public/js/rich.js";
 import { createChecker } from "./helpers/test_env.mjs";
@@ -94,7 +96,7 @@ for (const c of SLASH_COMMANDS.filter((c) => !c.action)) {
   check(`템플릿 파싱 ${c.key}`, parsed.length >= 1 && norm(joinBlocks(parsed)) === norm(c.template));
 }
 
-// 여러 줄 <todo> 블록 (업무 일지 실제 형태) — 편집기/읽기 모두 태그 노출 없어야 함
+// 여러 줄 <todo> 블록
 const TODO_SAMPLE = `- [ ] 개발 배포 관련 담당자 피드백
   <todo checked="true">
   소스 주석 관련, 안쓰는 코드 정리하기,
@@ -147,7 +149,6 @@ check("유튜브 임베드", renderMarkdown('<embed url="https://www.youtube.com
 check("슬래시 액션 삭제", filterSlashCommands("삭제").some((c) => c.action === "delete"));
 check("슬래시 색상", filterSlashCommands("빨강").some((c) => c.action === "color"));
 
-
 // ---- 패리티 2차 ----
 const tableMetaSample = '<!-- table:{"headerRow":false,"headerCol":true,"cells":{"0,1":{"bg":"#ffe9e9","colspan":2},"0,2":{"hidden":true}}} -->\n| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |';
 const tmHtml = renderMarkdown(tableMetaSample);
@@ -188,7 +189,7 @@ check("임의 URL 임베드 차단", embedSrc("https://evil.example/embed") === 
   && renderMarkdown("https://evil.example/embed").includes("md-bookmark"));
 check("URL 문단 임베드", renderMarkdown("https://open.spotify.com/track/abc").includes("open.spotify.com/embed/track/abc"));
 
-// 인라인 코드 스팬 보호: 태그·수식·마크다운 기호가 코드 안에서 손상되지 않아야 함
+// 인라인 코드 스팬 보호
 check("인라인 코드 안 HTML 태그 보존",
   mdInline("`<div>hello</div>`") === "<code>&lt;div&gt;hello&lt;/div&gt;</code>",
   mdInline("`<div>hello</div>`"));
@@ -215,70 +216,7 @@ check("코드 밖 마크다운·수식은 정상 동작",
     === '<code>&lt;div&gt;</code> <strong>굵게</strong> <span class="md-math-inline" data-tex="a+b">a+b</span>',
   mdInline("`<div>` **굵게** $a+b$"));
 
-// 편집기 전역 리스너 누수 방지: createBlockEditor의 모든 document/window 리스너가 destroy()로 일괄 해제
-{
-  const activeGlobal = new Set();
-  const makeTarget = (name) => ({
-    addEventListener(type, fn, opts) {
-      const entry = { name, type, fn };
-      activeGlobal.add(entry);
-      const sig = typeof opts === "object" ? opts?.signal : null;
-      if (sig) {
-        if (sig.aborted) activeGlobal.delete(entry);
-        else sig.addEventListener("abort", () => activeGlobal.delete(entry), { once: true });
-      }
-    },
-    removeEventListener(type, fn) {
-      for (const e of activeGlobal) if (e.name === name && e.type === type && e.fn === fn) activeGlobal.delete(e);
-    },
-  });
-  const makeEl = () => {
-    const el = {
-      dataset: {}, style: {}, isConnected: true, innerHTML: "", children: [],
-      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
-      addEventListener() {}, removeEventListener() {},
-      querySelector(sel) { return sel.includes("blk-") ? makeEl() : null; },
-      querySelectorAll() { return []; },
-      appendChild() {}, remove() {}, setAttribute() {}, contains() { return false; },
-    };
-    return el;
-  };
-  const prevWin = globalThis.window, prevDoc = globalThis.document;
-  globalThis.window = {
-    ...makeTarget("window"),
-    matchMedia: () => ({ matches: false }),
-    getSelection: () => null,
-    requestAnimationFrame: () => 0,
-  };
-  globalThis.document = {
-    ...makeTarget("document"),
-    body: makeEl(),
-    activeElement: null,
-    createElement: () => makeEl(),
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  };
-  try {
-    const ed1 = createBlockEditor(makeEl(), "첫 번째 노트");
-    const countAfter1 = activeGlobal.size;
-    check("편집기 마운트 시 전역 리스너 등록", countAfter1 >= 15, `count=${countAfter1}`);
-    check("destroy() 메서드 제공", typeof ed1.destroy === "function");
-    ed1.destroy();
-    check("destroy() 호출 후 전역 리스너 0개", activeGlobal.size === 0, `remain=${activeGlobal.size}`);
-    const ed2 = createBlockEditor(makeEl(), "두 번째 노트");
-    ed2.destroy();
-    check("반복 마운트/해제 후에도 전역 리스너 0개", activeGlobal.size === 0, `remain=${activeGlobal.size}`);
-  } finally {
-    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
-    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
-  }
-  const notesSrc = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
-  check("notes.js에서 이탈·전환 시 destroyActiveEditor 호출",
-    notesSrc.includes("function destroyActiveEditor()") &&
-    (notesSrc.match(/destroyActiveEditor\(\)/g) || []).length >= 7);
-}
-
-// mdInline 인라인 수식 보호 + URL 특수문자/태그 파싱 (p0_fixes·audit_fixes 병합)
+// mdInline 인라인 수식 보호 + URL 특수문자/태그 파싱
 {
   const mathHtml = mdInline("$a * b * c$ 그리고 $x__1__$ **굵게**");
   check("인라인 수식 안 * 가 <em>으로 깨지지 않음",
@@ -287,166 +225,80 @@ check("코드 밖 마크다운·수식은 정상 동작",
     mathHtml.includes('data-tex="x__1__">x__1__</span>') && mathHtml.includes("<strong>굵게</strong>"), mathHtml);
 
   const md = '[링크](https://example.com/a__b*c*$x$) <date start="2026-12-23"/> <todo checked="true">할일</todo> <video src="/api/files/1" controls></video>';
-  const html = renderMarkdown(md);
+  const html2 = renderMarkdown(md);
   check("mdInline URL 특수문자 보존",
-    html.includes('href="https://example.com/a__b*c*$x$"'), html);
+    html2.includes('href="https://example.com/a__b*c*$x$"'), html2);
   check("mdInline date/todo/video 태그 렌더링",
-    html.includes("md-date-mention") && html.includes("☑ 할일") && html.includes('<video src="/api/files/1"'), html);
+    html2.includes("md-date-mention") && html2.includes("☑ 할일") && html2.includes('<video src="/api/files/1"'), html2);
 }
 
-// 블록 편집 시 markDirty 누락(ReferenceError) 회귀 방지: input/blur 후 onChange·isDirty·getBody 반영 검증
+// BlockNote 0.59 변환기 무손실 왕복 + 직렬화 재왕복 검증 (전 커스텀 블록)
 {
-  const makeNode = (tag = "div", attrs = {}) => {
-    const listeners = new Map();
-    let _html = "";
-    const classSet = new Set();
-    const node = {
-      tagName: tag.toUpperCase(),
-      nodeType: 1,
-      dataset: { ...attrs },
-      style: {},
-      isConnected: true,
-      parentElement: null,
-      children: [],
-      childNodes: [],
-      attributes: {},
-      get className() { return [...classSet].join(" "); },
-      set className(v) {
-        classSet.clear();
-        for (const c of String(v || "").split(/\s+/).filter(Boolean)) classSet.add(c);
-      },
-      classList: {
-        add(...cs) { cs.forEach((c) => classSet.add(c)); },
-        remove(...cs) { cs.forEach((c) => classSet.delete(c)); },
-        toggle(c, f) { const on = f === undefined ? !classSet.has(c) : !!f; on ? classSet.add(c) : classSet.delete(c); },
-        contains(c) { return classSet.has(c); },
-      },
-      setAttribute(k, v) {
-        this.attributes[k] = String(v);
-        if (k === "class") node.className = v;
-      },
-      getAttribute(k) { return this.attributes[k] ?? null; },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type).push(fn);
-      },
-      removeEventListener(type, fn) {
-        const arr = listeners.get(type);
-        if (arr) listeners.set(type, arr.filter((f) => f !== fn));
-      },
-      dispatch(type) {
-        for (const fn of (listeners.get(type) || [])) fn({ target: node, preventDefault() {}, stopPropagation() {} });
-      },
-      appendChild(child) {
-        child.parentElement = node;
-        node.children.push(child);
-        node.childNodes.push(child);
-        return child;
-      },
-      remove() {},
-      contains() { return false; },
-      get innerHTML() { return _html; },
-      set innerHTML(v) {
-        _html = String(v || "");
-        node.children = [];
-        node.childNodes = [];
-        // 테스트 대상 블록 구조만 최소 파싱 (blk-add, blk-handle, blk-main, blk-children, contenteditable)
-        if (_html.includes('class="blk-main"')) {
-          const addBtn = makeNode("button"); addBtn.classList.add("blk-add");
-          const handle = makeNode("button"); handle.classList.add("blk-handle");
-          const main = makeNode("div"); main.classList.add("blk-main");
-          main.innerHTML = _html.slice(_html.indexOf('<div class="blk-main">') + '<div class="blk-main">'.length);
-          node.appendChild(addBtn);
-          node.appendChild(handle);
-          node.appendChild(main);
-        } else if (_html.includes('class="md-callout"')) {
-          const box = makeNode("div");
-          box.classList.add("blk-children");
-          node.appendChild(box);
-        } else if (_html.includes('class="md-p blk-editable"') || _html.includes('contenteditable="')) {
-          const ed = makeNode("p");
-          ed.classList.add("blk-editable");
-          ed.attributes.contenteditable = "true";
-          const m = _html.match(/>([^<]*)<\/(?:p|h[1-6]|blockquote)>/);
-          const txt = m ? m[1] : "";
-          ed.childNodes = txt ? [{ nodeType: 3, textContent: txt }] : [];
-          node.appendChild(ed);
-        }
-      },
-      get textContent() { return node.childNodes.map((c) => c.textContent ?? "").join(""); },
-      set textContent(v) { node.childNodes = v ? [{ nodeType: 3, textContent: String(v) }] : []; },
-      querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
-      querySelectorAll(sel) {
-        const out = [];
-        const match = (el) => {
-          if (sel === ".blk") return el.classList.contains("blk");
-          if (sel === ".blk-add") return el.classList.contains("blk-add");
-          if (sel === ".blk-handle") return el.classList.contains("blk-handle");
-          if (sel === ".blk-main") return el.classList.contains("blk-main");
-          if (sel === ".blk-children") return el.classList.contains("blk-children");
-          if (sel === "[contenteditable]") return el.attributes.contenteditable !== undefined;
-          return false;
-        };
-        const walk = (el) => {
-          for (const ch of el.children) {
-            if (match(ch)) out.push(ch);
-            walk(ch);
-          }
-        };
-        walk(node);
-        return out;
-      },
-    };
-    return node;
-  };
-  const prevWin = globalThis.window, prevDoc = globalThis.document;
-  globalThis.window = {
-    addEventListener() {}, removeEventListener() {},
-    matchMedia: () => ({ matches: false }),
-    getSelection: () => ({ rangeCount: 0 }),
-    requestAnimationFrame: () => 0,
-  };
-  globalThis.document = {
-    body: makeNode("body"),
-    activeElement: null,
-    addEventListener() {}, removeEventListener() {},
-    createElement: (tag) => makeNode(tag),
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  };
-  try {
-    // 1) 일반 문단 편집
-    let changes = 0;
-    const c1 = makeNode("div");
-    const ed1 = createBlockEditor(c1, "원본 본문", { onChange: () => { changes++; } });
-    const editEl1 = c1.querySelector("[contenteditable]");
-    check("편집기 문단 editable 생성", !!editEl1);
-    editEl1.textContent = "수정한 본문";
-    let err1 = null;
-    try { editEl1.dispatch("input"); editEl1.dispatch("blur"); } catch (e) { err1 = e; }
-    check("문단 input/blur 예외 없음(markDirty 동작)", err1 === null, String(err1));
-    check("문단 편집 시 onChange 호출·isDirty true", changes >= 1 && ed1.isDirty(), `changes=${changes},dirty=${ed1.isDirty()}`);
-    check("문단 편집 후 getBody()가 수정 본문 반환", ed1.getBody() === "수정한 본문", JSON.stringify(ed1.getBody()));
-    ed1.destroy();
-
-    // 2) 콜아웃(커스텀 래퍼) 내부 문단 편집 — markDirty 미호출 시 래퍼가 옛 raw를 반환하는 회귀 방지
-    let changes2 = 0;
-    const c2 = makeNode("div");
-    const ed2 = createBlockEditor(c2, "<callout>\n콜아웃 원본\n</callout>", { onChange: () => { changes2++; } });
-    const editEl2 = c2.querySelector("[contenteditable]");
-    check("콜아웃 내부 문단 editable 생성", !!editEl2);
-    editEl2.textContent = "콜아웃 수정됨";
-    let err2 = null;
-    try { editEl2.dispatch("input"); editEl2.dispatch("blur"); } catch (e) { err2 = e; }
-    check("콜아웃 내부 input/blur 예외 없음", err2 === null, String(err2));
-    check("콜아웃 내부 편집 후 getBody() 반영",
-      changes2 >= 1 && ed2.getBody().includes("콜아웃 수정됨") && !ed2.getBody().includes("콜아웃 원본"),
-      JSON.stringify(ed2.getBody()));
-    ed2.destroy();
-  } finally {
-    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
-    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+  const BN_SAMPLES = [
+    ["callout+toggle+nested", `<callout>\n## 주요 일정\n\n<toggle heading="h3">\n완료된 일정\n\n- [x] 회의 준비\n- [ ] 휴가 신청\n  - [x] 중첩 항목\n</toggle>\n</callout>`],
+    ["columns+tabs", `<columns>\n<column ratio="62.5">\n<tabs>\n<tab>\n개역개정\n\n본문 내용\n</tab>\n<tab>\n새한글\n\n새 본문\n</tab>\n</tabs>\n</column>\n<column ratio="37.5">\n<callout>\n키워드 메모\n</callout>\n</column>\n</columns>`],
+    ["table meta+merge+color", tableMetaSample],
+    ["math+mermaid", `$$\nE = mc^2\n$$\n\n\`\`\`mermaid\nflowchart TD\n  A-->B\n\`\`\``],
+    ["sync+template", `<sync-block id="s1">\n공통 내용\n</sync-block>\n\n<template-button label="양식">\n내용\n</template-button>`],
+    ["media+bookmark+embed+toc", `<image src="/api/files/1" width="50%" align="right" caption="설명" />\n\n<video src="/api/files/2" controls></video>\n\n<audio src="/api/files/3" controls></audio>\n\n<pdf src="/api/files/4" title="문서" />\n\n<bookmark url="https://example.com" title="예시" />\n\n<embed url="https://www.youtube.com/watch?v=abcdefghijk" />\n\n<toc />`],
+    ["inline+code protect", `일반 \`echo $HOME *a* __b__\` **굵게** *기울임* ~~취소~~ <u>밑줄</u> <span style="color:#d44c47">빨강</span> <date start="2026-12-27"/> $x^2+1$ [메모](#note/12)`],
+  ];
+  for (const [name, sample] of BN_SAMPLES) {
+    const { blocks: bnBlocks, rawMap } = mdToBlocks(sample);
+    check(`BlockNote 무손실 왕복(${name})`, norm(blocksToMd(bnBlocks, rawMap)) === norm(sample));
+    const dirty1 = blocksToMd(bnBlocks, null);
+    const { blocks: bn2 } = mdToBlocks(dirty1);
+    const dirty2 = blocksToMd(bn2, null);
+    check(`BlockNote 수정 재직렬화 일관성(${name})`, norm(dirty1) === norm(dirty2), dirty1);
   }
+
+  // 부분 수정: 1블록만 바꾸고 나머지는 원문 그대로
+  const { blocks: partBlocks, rawMap: partMap } = mdToBlocks(SAMPLE);
+  partBlocks[0] = { ...partBlocks[0], props: { bg: "#fbf3db" } };
+  const partOut = blocksToMd(partBlocks, partMap);
+  check("BlockNote 부분 수정 반영·타 블록 원문 보존",
+    partOut.includes('<callout color="#fbf3db">') && partOut.includes('<column ratio="62.5">'));
+
+  // 안전하지 않은 링크 직렬화 차단
+  check("BlockNote 위험 프로토콜 링크 차단",
+    !serializeInline([{ type: "link", href: "javascript:alert(1)", content: [{ type: "text", text: "클릭", styles: {} }] }]).includes("javascript:"));
+  check("BlockNote 인라인 parseInline 코드·날짜·수식 보존",
+    parseInline("`a*b` <date start=\"2026-12-27\"/> $x+1$").map((x) => x.type).join(",") === "text,text,dateMention,text,inlineMath");
 }
+
+// BlockNote 0.59 스키마 실제 런타임 생성 검증 (전 28종 블록 + 4종 인라인)
+{
+  const res = await build({
+    stdin: {
+      contents: `
+        import { buildKdjSchema, createEditorCallbacks } from "./public/js/editor-bn/schema.jsx";
+        const s = buildKdjSchema(createEditorCallbacks());
+        export const blockNames = Object.keys(s.blockSpecs);
+        export const inlineNames = Object.keys(s.inlineContentSpecs);
+      `,
+      resolveDir: new URL("..", import.meta.url).pathname,
+      loader: "jsx",
+    },
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    jsx: "automatic",
+    write: false,
+    external: ["node:*"],
+  });
+  const mod = await import("data:text/javascript;base64," + Buffer.from(res.outputFiles[0].text).toString("base64"));
+  const requiredBlocks = ["callout", "columns", "column", "tabs", "tab", "syncBlock", "templateButton",
+    "math", "mermaid", "bookmark", "embed", "pdf", "toc", "kdjRaw", "table", "heading", "image", "video", "audio", "file"];
+  check("BlockNote 스키마 전 커스텀 블록 등록",
+    requiredBlocks.every((k) => mod.blockNames.includes(k)), mod.blockNames.join(","));
+  check("BlockNote 스키마 인라인 멘션·수식 등록",
+    mod.inlineNames.includes("dateMention") && mod.inlineNames.includes("inlineMath"), mod.inlineNames.join(","));
+}
+
+// notes.js 수명 관리 확인
+const notesSrc = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
+check("notes.js에서 이탈·전환 시 destroyActiveEditor 호출",
+  notesSrc.includes("function destroyActiveEditor()") &&
+  (notesSrc.match(/destroyActiveEditor\(\)/g) || []).length >= 7);
 
 finish();

@@ -1258,6 +1258,132 @@ h5.md-h, h6.md-h { font-size: 15px; }
 #data-refresh.spinning svg { animation: refresh-spin .8s linear infinite; }
 @keyframes refresh-spin { to { transform: rotate(360deg); } }
 
+/* ---------- BlockNote 0.59 KDJ 테마 & 커스텀 블록 ---------- */
+.kdj-bn-host { min-width: 0; width: 100%; }
+.kdj-bn-root {
+  --bn-colors-editor-text: var(--foreground);
+  --bn-colors-editor-background: transparent;
+  --bn-colors-menu-text: var(--foreground);
+  --bn-colors-menu-background: var(--card);
+  --bn-colors-tooltip-text: var(--foreground);
+  --bn-colors-tooltip-background: var(--muted);
+  --bn-colors-hovered-text: var(--foreground);
+  --bn-colors-hovered-background: var(--accent);
+  --bn-colors-selected-text: var(--primary-foreground);
+  --bn-colors-selected-background: var(--primary);
+  --bn-colors-disabled-text: var(--faint);
+  --bn-colors-disabled-background: var(--muted);
+  --bn-colors-border: var(--border);
+  --bn-colors-side-menu: var(--faint);
+  --bn-font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --bn-border-radius: 8px;
+}
+.kdj-bn-root .bn-editor {
+  background: transparent;
+  color: var(--foreground);
+  padding-inline: 0;
+  font-family: var(--bn-font-family);
+  font-size: 16px;
+  line-height: 1.75;
+  min-height: 220px;
+}
+.kdj-bn-upload-status {
+  margin-bottom: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 8px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+.note-readonly-body { padding: 4px 0 24px; }
+.kdj-date-mention { cursor: pointer; }
+.kdj-inline-math { cursor: pointer; }
+
+/* 커스텀 레이아웃 블록 공통 툴바 */
+.kdj-frame-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-bottom: 8px; font-size: 12px; color: var(--muted-foreground);
+  user-select: none;
+}
+.kdj-frame-label { font-weight: 700; color: var(--muted-foreground); }
+.kdj-frame-btn {
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 600;
+  cursor: pointer; font-family: inherit; min-height: 26px;
+}
+.kdj-frame-btn:hover { background: var(--accent); }
+.kdj-swatch-row { display: inline-flex; align-items: center; gap: 4px; }
+.kdj-swatch {
+  width: 18px; height: 18px; border-radius: 999px;
+  border: 1px solid var(--border); cursor: pointer; padding: 0;
+}
+.kdj-swatch.active { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+/* 콜아웃 (아이콘 없는 회색 박스) */
+.kdj-callout { margin: 6px 0; border-radius: var(--radius); background: var(--muted); padding: 12px 14px; }
+.kdj-callout-slot { min-width: 0; }
+
+/* 컬럼 (2~5열) */
+.kdj-columns { margin: 8px 0; width: 100%; }
+.kdj-columns-slot { display: flex; gap: 16px; width: 100%; align-items: flex-start; }
+.kdj-columns-slot > * { flex: 1 1 0; min-width: 0; }
+.kdj-column {
+  border: 1px dashed var(--border); border-radius: 8px;
+  padding: 8px 10px; min-width: 0;
+}
+.kdj-column-slot { min-width: 0; }
+
+/* 탭 */
+.kdj-tabs { margin: 8px 0; border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--card); }
+.kdj-tabs-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
+.kdj-tabs-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
+.kdj-tab-btn {
+  border: 1px solid transparent; background: transparent; color: var(--muted-foreground);
+  border-radius: 6px; padding: 4px 10px; font-size: 13px; font-weight: 650;
+  cursor: pointer; font-family: inherit;
+}
+.kdj-tab-btn:hover { background: var(--accent); color: var(--foreground); }
+.kdj-tab-btn.active { background: var(--primary); color: var(--primary-foreground); }
+.kdj-tabs-actions { display: flex; gap: 4px; }
+.kdj-tabs-slot .kdj-tab { display: none; }
+.kdj-tabs-slot .kdj-tab.is-active-tab { display: block; }
+.kdj-tab-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; font-weight: 700; color: var(--muted-foreground); }
+.kdj-tab-slot { min-width: 0; }
+
+/* 동기화 블록 · 템플릿 버튼 */
+.kdj-sync { margin: 8px 0; border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--card); }
+.kdj-template { margin: 8px 0; border: 1px dashed var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--muted); }
+.kdj-template .md-template-body { margin-top: 8px; }
+
+/* 리프 커스텀 블록 (수식·Mermaid·북마크·임베드·PDF·목차·원문 폴백) */
+.kdj-leaf-block { position: relative; margin: 6px 0; width: 100%; }
+.kdj-leaf-edit-btn {
+  position: absolute; top: 6px; right: 6px;
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 600;
+  cursor: pointer; opacity: 0.85; font-family: inherit;
+}
+.kdj-leaf-edit-btn:hover { opacity: 1; background: var(--accent); }
+.kdj-source-editor { display: flex; flex-direction: column; gap: 8px; }
+.kdj-source-ta { width: 100%; font-size: 16px; min-height: 84px; }
+.kdj-leaf-bar { display: flex; gap: 6px; justify-content: flex-end; }
+.kdj-math-preview { min-height: 44px; padding: 10px 12px; border-radius: 8px; background: var(--muted); text-align: center; cursor: pointer; }
+.kdj-mermaid-preview { min-height: 56px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); overflow-x: auto; }
+.kdj-empty-leaf { padding: 12px; border-radius: 8px; border: 1px dashed var(--border); color: var(--muted-foreground); font-size: 13.5px; }
+.kdj-pdf-actions { display: inline-flex; align-items: center; gap: 8px; }
+.kdj-toc { padding: 10px 14px; border-radius: 8px; background: var(--muted); width: 100%; }
+
+/* BlockNote 이미지 블록 반응형 */
+.kdj-bn-root .bn-file-block-content-wrapper img { max-width: 100%; height: auto; border-radius: 8px; }
+
+/* 모바일: 컬럼 세로 적층 + 터치 타깃 40px */
+@media (max-width: 768px) {
+  .kdj-columns-slot { flex-direction: column; gap: 8px; }
+  .kdj-frame-btn, .kdj-tab-btn, .kdj-leaf-edit-btn { min-height: 36px; padding: 4px 10px; }
+  .kdj-bn-root .bn-editor { font-size: 16px; }
+}
+
 /* ---------- 반응형 ---------- */
 /* 중간 너비: 옆 열이 좁아져 글자가 세로로 쌓이기 전에 스택 전환 */
 @media (max-width: 1240px) {

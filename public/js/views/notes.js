@@ -8,7 +8,8 @@ import {
   friendlyErrorMessage,
 } from "../core.js";
 import { skeletonNoteDoc, showAlert, showConfirm, openGenericModal, closeGenericModal } from "../ui.js";
-import { scrollToBlockAnchor } from "../rich.js";
+import { renderMarkdown, bindToggleState } from "../markdown.js";
+import { hydrateRich, scrollToBlockAnchor } from "../rich.js";
 import { segTabs, filterChips, pageHead } from "../components.js";
 import { NOTE_CONFIG, noteState, initGlobalNotesSearch } from "../route-state.js";
 export { NOTE_CONFIG, noteState, initGlobalNotesSearch };
@@ -1030,15 +1031,20 @@ async function renderNoteDetail(kind, el, st, token) {
             <input data-role="nt-custom" data-column-id="${esc(c.id)}" type="text" maxlength="100"
               value="${esc(m.custom_columns?.[c.id] ?? "")}" placeholder="비워 둘 수 있음"></label>`).join("")}</div>`;
   }
+  const touchDevice = typeof window !== "undefined"
+    && window.matchMedia?.("(pointer: coarse)").matches
+    && !window.matchMedia?.("(pointer: fine)").matches;
+  let mobileEditing = !readOnly && (!touchDevice || !n);
+  let bodySnapshot = n?.body || "";
   document.title = (readOnly ? (n?.date || cfg.label) : (n?.title || defaultTitle || cfg.label)) + " · KDJ Lighthouse";
   el.innerHTML = `
     <div class="note-head">
       <button class="btn" data-role="note-back">← 목록</button>
-      <span class="note-save-status" data-role="nt-status" role="status">${readOnly ? "보기 전용" : ""}</span>
+      <span class="note-save-status" data-role="nt-status" role="status">${readOnly ? "보기 전용" : (touchDevice && !mobileEditing ? "보기 모드" : "")}</span>
       <span style="flex:1"></span>
       <button class="btn" data-role="nt-pin" aria-pressed="${n?.pinned_at ? "true" : "false"}"
         ${n ? "" : "hidden"}>${n?.pinned_at ? "고정 해제" : "고정"}</button>
-      ${readOnly ? "" : '<button class="btn" data-role="nt-raw-toggle">원문</button>'}
+      ${!readOnly && touchDevice ? `<button class="btn ${mobileEditing ? "btn-primary" : ""}" data-role="nt-edit-toggle">${mobileEditing ? "완료" : "편집"}</button>` : ""}
       ${readOnly ? "" : `<button class="btn" data-role="note-del" ${n ? "" : "hidden"}>삭제</button>`}
     </div>
     <div class="card note-doc">
@@ -1055,7 +1061,6 @@ async function renderNoteDetail(kind, el, st, token) {
       </div>
       ${metaFields}
       <div data-role="nt-editor"></div>
-      <textarea data-role="nt-body" class="md-editor hidden" spellcheck="false" ${readOnly ? "readonly disabled" : ""}></textarea>
       <p class="modal-msg" data-role="nt-msg"></p>
     </div>`;
   st.detailRenderedId = st.selectedId;
@@ -1076,7 +1081,6 @@ async function renderNoteDetail(kind, el, st, token) {
   let saving = null;
   let failed = false;
   let versionConflicted = false;
-  let rawMode = false;
   let editor = null; // 동적 로드 완료 후 할당 (로드 중 자동저장 가드)
   let timer = null;
   const statusEl = $('[data-role="nt-status"]', el);
@@ -1131,7 +1135,7 @@ async function renderNoteDetail(kind, el, st, token) {
       title: $('[data-role="nt-title"]', el).value.trim(),
       date: $('[data-role="nt-date"]', el).value || null,
       meta,
-      body: rawMode ? $('[data-role="nt-body"]', el).value : (!editor ? (n?.body || "") : editor.getBody()),
+      body: editor ? editor.getBody() : bodySnapshot,
     };
   };
   async function flush(opts = {}) {
@@ -1170,6 +1174,7 @@ async function renderNoteDetail(kind, el, st, token) {
         }
       }
       if (isActive) {
+        bodySnapshot = payload.body;
         st.current = { ...(n || {}), ...payload, id: noteId, pinned_at: pinnedAt };
         document.title = payload.title + " · KDJ Lighthouse";
       }
@@ -1240,18 +1245,52 @@ async function renderNoteDetail(kind, el, st, token) {
     if (failed) flush();
   });
 
-  const { createBlockEditor } = await prefetchEditor();
-  if (token !== st.renderSeq || !el.isConnected || activeNoteSaver !== saver) return;
-  destroyActiveEditor();
-  editor = createBlockEditor($('[data-role="nt-editor"]', el), n?.body || "",
-    { toggleScope: n ? "note-" + n.id : null, onChange: scheduleSave, readOnly,
-      searchNotes: searchNotesForLink, loadSyncBlocks, saveSyncBlock });
-  activeEditor = editor;
-  scrollToBlockAnchor(el);
+  const editorHost = $('[data-role="nt-editor"]', el);
+  const editToggleBtn = $('[data-role="nt-edit-toggle"]', el);
+  const syncMetaDisabled = () => {
+    const lock = readOnly || (touchDevice && !mobileEditing);
+    $$("[data-role^='nt-']", el).forEach((input) => {
+      if (["nt-editor", "nt-edit-toggle", "nt-status", "nt-msg", "nt-pin"].includes(input.dataset.role)) return;
+      if ("disabled" in input) input.disabled = lock;
+    });
+  };
+  const renderReadOnlyBody = () => {
+    destroyActiveEditor();
+    editor = null;
+    editorHost.className = "md-body note-readonly-body";
+    editorHost.innerHTML = bodySnapshot
+      ? renderMarkdown(bodySnapshot)
+      : '<p class="empty">내용이 없습니다</p>';
+    bindToggleState(editorHost, n ? "note-" + n.id : null);
+    hydrateRich(editorHost, { loadSyncBlocks, renderMarkdown, anchors: true });
+    scrollToBlockAnchor(el);
+    syncMetaDisabled();
+  };
+  const mountEditableBody = async () => {
+    const { createBlockEditor } = await prefetchEditor();
+    if (token !== st.renderSeq || !el.isConnected || activeNoteSaver !== saver) return;
+    if (touchDevice && !mobileEditing) return;
+    destroyActiveEditor();
+    editorHost.className = "";
+    editorHost.innerHTML = "";
+    editor = createBlockEditor(editorHost, bodySnapshot,
+      { toggleScope: n ? "note-" + n.id : null, onChange: scheduleSave, readOnly,
+        searchNotes: searchNotesForLink, loadSyncBlocks, saveSyncBlock });
+    activeEditor = editor;
+    scrollToBlockAnchor(el);
+    syncMetaDisabled();
+  };
+
+  if (readOnly || (touchDevice && !mobileEditing)) {
+    renderReadOnlyBody();
+  } else {
+    await mountEditableBody();
+    if (token !== st.renderSeq || !el.isConnected || activeNoteSaver !== saver) return;
+  }
 
   // 제목·날짜·메타 입력도 자동 저장 대상
   $$("[data-role^='nt-']", el).forEach((input) => {
-    if (["nt-editor", "nt-raw-toggle", "nt-status", "nt-msg", "nt-pin"].includes(input.dataset.role)) return;
+    if (["nt-editor", "nt-edit-toggle", "nt-status", "nt-msg", "nt-pin"].includes(input.dataset.role)) return;
     input.addEventListener("input", scheduleSave);
     input.addEventListener("change", scheduleSave);
   });
@@ -1284,7 +1323,6 @@ async function renderNoteDetail(kind, el, st, token) {
     });
   };
   for (const cid of Object.keys(detailFilterBadges)) bindDetailBadges(cid);
-  $('[data-role="nt-body"]', el).addEventListener("input", scheduleSave);
 
   pinBtn?.addEventListener("click", async () => {
     if (!noteId || pinBusy) return;
@@ -1319,22 +1357,22 @@ async function renderNoteDetail(kind, el, st, token) {
       if (el.isConnected) paintPinBtn();
     }
   });
-  $('[data-role="nt-raw-toggle"]', el)?.addEventListener("click", (e) => {
-    const ta = $('[data-role="nt-body"]', el);
-    const edBox = $('[data-role="nt-editor"]', el);
-    if (!rawMode) {
-      ta.value = editor ? editor.getBody() : n?.body || "";
-      ta.classList.remove("hidden");
-      edBox.classList.add("hidden");
-      e.target.textContent = "편집기";
-      rawMode = true;
+  editToggleBtn?.addEventListener("click", async () => {
+    if (readOnly) return;
+    if (mobileEditing) {
+      if (saver.isDirty() && !(await flush())) return;
+      if (editor) bodySnapshot = editor.getBody();
+      mobileEditing = false;
+      editToggleBtn.textContent = "편집";
+      editToggleBtn.classList.remove("btn-primary");
+      setStatus("보기 모드");
+      renderReadOnlyBody();
     } else {
-      editor?.setBody(ta.value);
-      ta.classList.add("hidden");
-      edBox.classList.remove("hidden");
-      e.target.textContent = "원문";
-      rawMode = false;
-      scheduleSave();
+      mobileEditing = true;
+      editToggleBtn.textContent = "완료";
+      editToggleBtn.classList.add("btn-primary");
+      setStatus("");
+      await mountEditableBody();
     }
   });
 

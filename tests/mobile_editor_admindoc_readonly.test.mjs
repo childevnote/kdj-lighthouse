@@ -20,39 +20,40 @@ const call = async (method, path, body) => {
   return { status: res.status, data: await res.json().catch(() => ({})) };
 };
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
-const editor = read("../public/js/editor.js");
+const mountJs = read("../public/js/editor-bn/mount.jsx");
 const notesJs = read("../public/js/views/notes.js");
 const css = read("../public/style.css");
 
-// ---- 모바일 스크롤 선택 차단 ----
-check("모바일 판정은 blk-touch 클래스로 CSS에 전달",
-  editor.includes('container.classList.toggle("blk-touch", coarsePointer())'));
+// ---- 모바일 기본 보기 모드 + 편집/완료 토글 (스크롤 선택 원천 차단) ----
+check("모바일 터치 판정은 마우스(pointer: fine) 부재 시만",
+  notesJs.includes('window.matchMedia?.("(pointer: coarse)").matches')
+  && notesJs.includes('!window.matchMedia?.("(pointer: fine)").matches'));
+check("모바일 기존 노트는 보기 모드로 시작 (편집기 미마운트)",
+  notesJs.includes("let mobileEditing = !readOnly && (!touchDevice || !n);")
+  && notesJs.includes("if (readOnly || (touchDevice && !mobileEditing)) {\n    renderReadOnlyBody();"));
+check("모바일 편집/완료 토글 버튼 제공",
+  notesJs.includes('data-role="nt-edit-toggle"')
+  && notesJs.includes('editToggleBtn.textContent = "편집"')
+  && notesJs.includes('editToggleBtn.textContent = "완료"'));
+check("원문 토글 버튼 및 숨김 textarea 제거",
+  !notesJs.includes("nt-raw-toggle") && !notesJs.includes('data-role="nt-body"'));
+check("모바일 보기 모드에서 메타 입력칸 잠금",
+  notesJs.includes("const lock = readOnly || (touchDevice && !mobileEditing);")
+  && notesJs.includes('if ("disabled" in input) input.disabled = lock;'));
+check("BlockNote 보기 전용 옵션·클래스",
+  mountJs.includes("readOnly = false")
+  && mountJs.includes("editable={!readOnly}")
+  && mountJs.includes('container.classList.toggle("kdj-bn-readonly", !!readOnly)')
+  && mountJs.includes('setAttribute("aria-readonly", "true")'));
+check("보기 전용에서 슬래시·멘션 메뉴와 업로드·저장 콜백 차단",
+  mountJs.includes("readOnly ? undefined : createMediaUploader(callbacks)")
+  && mountJs.includes("callbacks.saveSyncBlock = readOnly ? null : saveSyncBlock")
+  && mountJs.includes("{!readOnly && ("));
 check("MQ4 중첩 not 미디어쿼리 없음(iOS 무효 방지)",
-  !css.includes("(not (pointer: fine))") && css.includes(".block-editor.blk-touch"));
-check("블록 드래그 선택 사각형은 마우스 전용",
-  editor.includes('if (readOnly || e.pointerType !== "mouse" || e.button !== 0 || coarsePointer()) return;'));
-check("편집 중 블록만 user-select text, 나머지는 none",
-  css.includes(".block-editor.blk-touch .blk-editing")
-  && css.includes("-webkit-user-select: none !important;"));
-check("선택 하이라이트 끔", css.includes(".block-editor.blk-touch ::selection"));
-check("스크롤 이동 12px에서 편집 닫기",
-  editor.includes("Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12"));
-
-// ---- 편집기 보기 전용 모드 ----
-check("readOnly 옵션·클래스",
-  editor.includes("readOnly = false") && editor.includes('container.classList.toggle("blk-readonly", readOnly)'));
-check("보기 전용은 전부 contenteditable=false",
-  editor.includes('const editableAttr = () => (readOnly || coarsePointer() ? "false" : "true");'));
-check("보기 전용 활성화·삽입·알림 차단",
-  editor.includes("if (!ed || readOnly) return null;")
-  && editor.includes("if (readOnly) return; // 보기 전용: 탭으로 블록 삽입·편집 열기 없음")
-  && editor.includes("const notify = () => { if (readOnly) return;"));
-check("보기 전용 편집 어포던스 숨김 CSS",
-  css.includes(".block-editor.blk-readonly .blk-table-tools")
-  && css.includes(".block-editor.blk-readonly .blk-handle"));
+  !css.includes("(not (pointer: fine))") && css.includes(".kdj-bn-root"));
 
 // ---- 관리 문서 프런트 보기 전용 ----
-check("상세 보기 전용(원문·삭제·제목 없음, 날짜 텍스트)",
+check("상세 보기 전용(원문·삭제·제목·편집 버튼 없음, 날짜 텍스트)",
   notesJs.includes('const readOnly = kind === "admindoc";')
   && !notesJs.includes("note-title-readonly")
   && notesJs.includes("note-date-readonly")
@@ -69,22 +70,9 @@ check("목록 선택삭제 없음(순번만)",
   notesJs.includes("note-check--readonly")
   && notesJs.includes('if (kind === "admindoc") { st.selected.clear();'));
 check("편집기에 readOnly 전달", notesJs.includes("onChange: scheduleSave, readOnly,"));
-check("다중 선택 해제 후에도 보기 전용 contenteditable 복원 안 함",
-  editor.includes('if (!readOnly && !coarsePointer())')
-  && editor.includes('ed.contentEditable = "true"'));
-check("보기 전용 편집 어포던스 DOM 자체 없음(추가·핸들·표/이미지 도구·원문 편집)",
-  editor.includes('el.innerHTML = `${readOnly ? "" : `')
-  && editor.includes('const tableEl = blockShell(b, `${readOnly ? "" : `<div class="blk-table-tools">')
-  && editor.includes('${readOnly ? "" : `\n      <div class="blk-raw-bar">')
-  && editor.includes('aria-readonly", "true"'));
-check("보기 전용 체크박스·코드 언어·원문 textarea 비활성",
-  editor.includes('${readOnly ? "disabled" : ""} aria-label="완료"')
-  && editor.includes('<select class="blk-code-langsel" aria-label="코드 언어" ${readOnly ? "disabled" : ""}>')
-  && notesJs.includes('${readOnly ? "readonly disabled" : ""}'));
-check("보기 전용 템플릿·동기화·실행취소 저장 경로 차단",
-  editor.includes('if (readOnly || !saveSyncBlock')
-  && editor.includes('function insertTemplateContent(content, label) {\n    if (readOnly) return;')
-  && editor.includes('function undoRedo(delta) {\n    if (readOnly) return;'));
+check("보기 전용에서 BlockNote 마운트 건너뜀 (순수 HTML 렌더)",
+  notesJs.includes("renderReadOnlyBody();")
+  && notesJs.includes("renderMarkdown(bodySnapshot)"));
 check("관리 탭 이름 성능(내부 id·경로 유지)",
   read("../public/js/views/admin.js").includes('{ id: "docs", label: "성능" }')
   && read("../public/js/ui.js").includes('{ id: "docs", label: "성능" }')
