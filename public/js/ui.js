@@ -620,14 +620,17 @@ export function skeletonHtml(view, opts = {}) {
       // pageHead → 날씨 1:3 → grid-main(뉴스|남은 돈) → grid-main(달력|오늘+다가오는) → grid-2 추이
       return `${head()}
         <div class="grid weather-grid">
-          <div class="skel-card skel-weather">
+          <div class="skel-card skel-weather weather-now-card">
             <div class="fx-head">${skelLine("70px", 12)}${skelSeg(110)}</div>
             ${skelLine("45%", 40, "margin-top:16px")}
             ${skelLine("80%", 12, "margin-top:14px")}${skelLine("65%", 12, "margin-top:8px")}
           </div>
-          <div class="skel-card skel-weather">
+          <div class="skel-card skel-weather weather-week-card">
             ${skelLine("120px", 12)}
             <div class="skel-week">${'<div class="skel skel-day"></div>'.repeat(7)}</div>
+          </div>
+          <div class="skel-card skel-weather worklog-shortcut-skel" aria-hidden="true">
+            ${skelLine("36px", 12)}${skelLine("80%", 16, "margin-top:12px")}
           </div>
         </div>
         <div class="grid grid-main stack">

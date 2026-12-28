@@ -70,23 +70,31 @@ function weatherWeeklyHtml(loc) {
   }).join("")}</div>`;
 }
 
+const worklogShortcutHtml = `<button type="button" class="card worklog-shortcut" data-note-link="252"
+    aria-label="일일 업무 일지 바로가기">
+    <span class="stat-label">업무</span>
+    <span class="worklog-shortcut-title">일일 업무 일지</span>
+    <span class="worklog-shortcut-go">바로가기 <span aria-hidden="true">→</span></span>
+  </button>`;
+
 function weatherHtml(weather) {
   if (!weather?.locations?.length) {
     return `<div class="grid weather-grid">
-      <div class="card stat-card weather-card">
+      <div class="card stat-card weather-card weather-now-card">
         <div class="stat-label">현재 날씨</div>
         <div class="stat-value">-</div>
         <div class="stat-sub">날씨를 가져오지 못했습니다</div>
       </div>
-      <div class="card weather-card">
+      <div class="card weather-card weather-week-card">
         <div class="stat-label">주간 날씨</div>
         <div class="stat-sub" style="margin-top:12px">날씨를 가져오지 못했습니다</div>
       </div>
+      ${worklogShortcutHtml}
     </div>`;
   }
   const first = weather.locations[0];
   return `<div class="grid weather-grid">
-    <div class="card stat-card weather-card">
+    <div class="card stat-card weather-card weather-now-card">
       <div class="fx-head">
         <div class="stat-label">현재 날씨</div>
         <div class="seg seg-mini" id="weather-toggle" role="tablist" aria-label="날씨 지역 전환">
@@ -97,10 +105,11 @@ function weatherHtml(weather) {
       <div id="weather-now">${weatherCurrentHtml(first)}</div>
       <div class="weather-asof">${esc(weatherAsOfText(weather))}</div>
     </div>
-    <div class="card weather-card">
+    <div class="card weather-card weather-week-card">
       <div class="stat-label">주간 날씨 · <span id="weather-week-loc">${esc(first.name)}</span></div>
       <div id="weather-week">${weatherWeeklyHtml(first)}</div>
     </div>
+    ${worklogShortcutHtml}
   </div>`;
 }
 
@@ -294,15 +303,19 @@ export async function renderHome() {
   el.innerHTML = `
     ${pageHead("홈", "오늘 일정·날씨·뉴스와 자산 요약")}
     <div id="home-weather"><div class="grid weather-grid">
-      <div class="card stat-card weather-card">
+      <div class="card stat-card weather-card weather-now-card">
         <div class="stat-label">현재 날씨</div>
         <div class="skel skel-line" style="width:45%;height:40px;margin-top:16px"></div>
         <div class="skel skel-line" style="width:80%;height:12px;margin-top:14px"></div>
         <div class="skel skel-line" style="width:65%;height:12px;margin-top:8px"></div>
       </div>
-      <div class="card weather-card">
+      <div class="card weather-card weather-week-card">
         <div class="stat-label">주간 날씨</div>
         <div class="skel skel-chart" style="height:120px;margin-top:12px"></div>
+      </div>
+      <div class="card worklog-shortcut-skel" aria-hidden="true">
+        <div class="skel skel-line" style="width:36px;height:12px"></div>
+        <div class="skel skel-line" style="width:80%;height:16px;margin-top:12px"></div>
       </div>
     </div></div>
     <div class="grid grid-main stack">

@@ -279,9 +279,13 @@ globalThis.fetch = realFetch;
     stocks.includes("평균 환전 환율(보유분)") && stocks.includes("역산(LIFO)"));
   check("스켈레톤: 홈 날씨·주식 요약 카드",
     ui.includes("skel-weather") && ui.includes('skeletonStats(6, "grid-summary")'));
-  check("CSS: 날씨 1:3 + 모바일 스택",
-    css.includes(".weather-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); }") &&
-    css.includes(".weather-grid { grid-template-columns: minmax(0, 1fr); }"));
+  check("홈: 날씨 우측 업무 바로가기 카드(id 252)",
+    home.includes('data-note-link="252"') && home.includes("worklog-shortcut") &&
+    home.includes("일일 업무 일지") && ui.includes("worklog-shortcut-skel"));
+  check("CSS: 날씨 1:3 + 업무 바로가기 + 모바일 배치",
+    css.includes("grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) 132px;") &&
+    css.includes('grid-template-areas: "now shortcut" "week week";') &&
+    css.includes(".weather-grid { grid-template-columns: minmax(0, 1fr) 104px; }"));
 }
 
 finish();

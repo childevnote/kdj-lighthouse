@@ -9,7 +9,10 @@
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .grid-3-1 { grid-template-columns: minmax(0, 1fr); }
-  .weather-grid { grid-template-columns: minmax(0, 1fr); }
+  .weather-grid {
+    grid-template-columns: minmax(0, 1fr) 132px;
+    grid-template-areas: "now shortcut" "week week";
+  }
 }
 @media (max-width: 768px) {
   .sidebar {
@@ -102,7 +105,8 @@
   .stat-label { font-size: 13px; }
   .stat-sub { font-size: 12px; word-break: keep-all; }
   .fx-card .stat-sub { font-size: 11px; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-  .weather-grid { grid-template-columns: minmax(0, 1fr); }
+  .weather-grid { grid-template-columns: minmax(0, 1fr) 104px; }
+  .worklog-shortcut-title { font-size: 15px; }
   .weather-now-temp { font-size: 32px; }
   .weather-week { gap: 2px; }
   .weather-day { padding: 10px 2px; }

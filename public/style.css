@@ -315,8 +315,26 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
 .seg-mini { padding: 2px; border-radius: 7px; flex-shrink: 0; }
 .seg-mini button { font-size: 11.5px; padding: 2px 9px; min-height: 22px; border-radius: 5px; }
 .fx-note { color: var(--muted-foreground); font-size: 11.5px; font-weight: 500; margin: 8px 0 0; }
-/* ---------- 홈 날씨 (현재 1 : 주간 3) ---------- */
-.weather-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); }
+/* ---------- 홈 날씨 (현재 1 : 주간 3 + 업무 바로가기 작은 카드) ---------- */
+.weather-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) 132px;
+  grid-template-areas: "now week shortcut";
+}
+.weather-now-card { grid-area: now; }
+.weather-week-card { grid-area: week; }
+.worklog-shortcut {
+  grid-area: shortcut; display: flex; flex-direction: column; align-items: flex-start;
+  gap: var(--sp-2); min-width: 0; margin: 0; font: inherit; color: inherit;
+  text-align: left; cursor: pointer;
+}
+.worklog-shortcut-title {
+  font-size: 16px; font-weight: 750; letter-spacing: -0.015em; line-height: 1.35;
+  word-break: keep-all;
+}
+.worklog-shortcut-go { margin-top: auto; color: var(--muted-foreground); font-size: 13px; font-weight: 650; }
+@media (hover: hover) and (pointer: fine) {
+  .worklog-shortcut:hover { background: var(--accent); }
+}
 .weather-card { display: flex; flex-direction: column; }
 .weather-now-main { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
 .weather-now-icon { color: var(--muted-foreground); display: inline-flex; flex-shrink: 0; }
@@ -1549,7 +1567,10 @@ body.kdj-bn-is-dragging .kdj-callout > .kdj-frame-bar { opacity: 0 !important; p
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .grid-3-1 { grid-template-columns: minmax(0, 1fr); }
-  .weather-grid { grid-template-columns: minmax(0, 1fr); }
+  .weather-grid {
+    grid-template-columns: minmax(0, 1fr) 132px;
+    grid-template-areas: "now shortcut" "week week";
+  }
 }
 @media (max-width: 768px) {
   .sidebar {
@@ -1642,7 +1663,8 @@ body.kdj-bn-is-dragging .kdj-callout > .kdj-frame-bar { opacity: 0 !important; p
   .stat-label { font-size: 13px; }
   .stat-sub { font-size: 12px; word-break: keep-all; }
   .fx-card .stat-sub { font-size: 11px; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-  .weather-grid { grid-template-columns: minmax(0, 1fr); }
+  .weather-grid { grid-template-columns: minmax(0, 1fr) 104px; }
+  .worklog-shortcut-title { font-size: 15px; }
   .weather-now-temp { font-size: 32px; }
   .weather-week { gap: 2px; }
   .weather-day { padding: 10px 2px; }
@@ -1963,6 +1985,7 @@ html.dark .skel::after {
 .skel-line:last-child { margin-bottom: 0; }
 .skel-stat { height: 104px; border-radius: var(--radius); border: 1px solid var(--border); }
 .skel-weather { height: 196px; border-radius: var(--radius); border: 1px solid var(--border); }
+.worklog-shortcut-skel { grid-area: shortcut; }
 .skel-chart { height: 220px; border-radius: 8px; }
 .skel-row { height: 52px; border-radius: 8px; margin-bottom: 8px; }
 .skel-cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }

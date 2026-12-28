@@ -118,6 +118,7 @@ html.dark .skel::after {
 .skel-line:last-child { margin-bottom: 0; }
 .skel-stat { height: 104px; border-radius: var(--radius); border: 1px solid var(--border); }
 .skel-weather { height: 196px; border-radius: var(--radius); border: 1px solid var(--border); }
+.worklog-shortcut-skel { grid-area: shortcut; }
 .skel-chart { height: 220px; border-radius: 8px; }
 .skel-row { height: 52px; border-radius: 8px; margin-bottom: 8px; }
 .skel-cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
