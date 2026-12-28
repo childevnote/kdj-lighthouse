@@ -79,7 +79,7 @@ check("index.html 모든 role=button에 tabindex=0 부여",
 check("app.js 키보드 Enter/Space 위임([data-home], #crumb-mid)",
   appJs.includes("onActivateKey") && appJs.includes('e.key === "Enter" || e.key === " "'));
 check("CSS 키보드 :focus-visible 포커스 링 규칙",
-  css.includes(':is(button, a, [role="button"], [tabindex="0"]):focus-visible'));
+  css.includes(':is(button, a, [role="button"], [tabindex="0"]):not(.bn-editor, .ProseMirror, [contenteditable="true"]):focus-visible'));
 check("모든 모달 aria-labelledby + Tab 포커스 트랩 + 닫힘 시 포커스 복원",
   uiJs.includes('aria-labelledby="gm-title"')
   && uiJs.includes('aria-labelledby="im-title"')

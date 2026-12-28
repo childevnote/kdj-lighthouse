@@ -36,8 +36,8 @@ body {
   -webkit-font-smoothing: antialiased;
   overflow-x: clip;
 }
-/* 키보드 접근성 포커스 링 */
-:is(button, a, [role="button"], [tabindex="0"]):focus-visible {
+/* 키보드 접근성 포커스 링 (편집기 표면은 캐럿으로 표시하므로 제외) */
+:is(button, a, [role="button"], [tabindex="0"]):not(.bn-editor, .ProseMirror, [contenteditable="true"]):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }

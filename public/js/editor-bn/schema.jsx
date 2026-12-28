@@ -135,7 +135,7 @@ export const CalloutSpec = createReactBlockSpec(
           style={bg ? { backgroundColor: bg } : undefined}
         >
           {editor.isEditable && (
-            <div className="kdj-frame-bar" contentEditable={false}>
+            <div className={`kdj-frame-bar${showColors ? " is-open" : ""}`} contentEditable={false}>
               <button
                 type="button"
                 className="kdj-frame-btn"

@@ -10,6 +10,9 @@ const mount = read("../public/js/editor-bn/mount.jsx");
 const schema = read("../public/js/editor-bn/schema.jsx");
 const menus = read("../public/js/editor-bn/menus.jsx");
 const buildScript = read("../scripts/build.mjs");
+const layoutCss = read("../public/styles/layout.css");
+const editorCss = read("../public/styles/editor.css");
+const lasso = read("../public/js/editor-bn/lasso.js");
 const css = read("../public/style.css");
 
 check("BlockNote 파사드 export 유지",
@@ -41,6 +44,26 @@ check("빌드 스크립트 lazy BlockNote CSS + JSX 설정",
 check("KDJ BlockNote 테마 및 커스텀 블록 CSS",
   css.includes(".kdj-bn-root") && css.includes(".kdj-callout") && css.includes(".kdj-columns-slot")
   && css.includes(".kdj-tabs-slot") && css.includes(".kdj-math-preview"));
+check("편집기 입력 중 외곽 포커스 테두리 제외",
+  layoutCss.includes(":not(.bn-editor, .ProseMirror, [contenteditable=\"true\"]):focus-visible")
+  && editorCss.includes("outline: none !important")
+  && editorCss.includes("box-shadow: none !important"));
+check("콜아웃 세로 배치 및 좌측 거터 여백 확보",
+  editorCss.includes(".kdj-bn-root .kdj-callout")
+  && editorCss.includes("display: block")
+  && editorCss.includes("padding-inline-start: 56px")
+  && editorCss.includes(".kdj-callout > .kdj-frame-bar.is-open"));
+check("노션 방식 올가미 드래그 다중 블록 선택(layoutOnly 지원)",
+  mount.includes("attachLassoSelection")
+  && lasso.includes("getBlockBoxEl")
+  && lasso.includes("getTopBlockEls")
+  && lasso.includes(":scope > [data-node-view-wrapper] > [data-id]")
+  && lasso.includes("kdj-bn-lasso-rect")
+  && lasso.includes("kdj-bn-selected")
+  && editorCss.includes(".kdj-bn-lasso-rect")
+  && editorCss.includes(".kdj-bn-selected::after")
+  && editorCss.includes(".kdj-bn-root.kdj-bn-has-selection .bn-side-menu")
+  && editorCss.includes(".kdj-bn-root.kdj-bn-has-selection .kdj-callout:hover > .kdj-frame-bar:not(.is-open)"));
 check("구 editor-src·vendor 번들 잔존 없음",
   !existsSync(new URL("../editor-src", import.meta.url))
   && !existsSync(new URL("../public/vendor/blocknote.js", import.meta.url))

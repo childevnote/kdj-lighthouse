@@ -10,6 +10,7 @@ import {
 import { BlockNoteView } from "@blocknote/mantine";
 import { mdToBlocks, blocksToMd } from "./convert.js";
 import { buildKdjSchema, createEditorCallbacks } from "./schema.jsx";
+import { attachLassoSelection } from "./lasso.js";
 import {
   buildSlashItems,
   buildDateItems,
@@ -43,6 +44,7 @@ function KdjBlockNoteApp({
 }) {
   const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
   const [uploadMsg, setUploadMsg] = useState("");
+  const rootRef = useRef(null);
   const stateRef = useRef(null);
   const dirtyRef = useRef(false);
   const onChangeRef = useRef(onChange);
@@ -83,6 +85,12 @@ function KdjBlockNoteApp({
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => obs.disconnect();
   }, []);
+
+  // 노션 방식 마우스 드래그(올가미) 다중 블록 선택
+  useEffect(() => {
+    if (!rootRef.current) return undefined;
+    return attachLassoSelection({ rootEl: rootRef.current, editor, readOnly });
+  }, [editor, readOnly]);
 
   // 동기화 블록 최신본 초기 반영 (설정에 저장된 정본이 있을 때만)
   useEffect(() => {
@@ -149,7 +157,7 @@ function KdjBlockNoteApp({
   };
 
   return (
-    <div className="kdj-bn-root" data-kdj-bn-theme={dark ? "dark" : "light"}>
+    <div ref={rootRef} className="kdj-bn-root" data-kdj-bn-theme={dark ? "dark" : "light"}>
       {uploadMsg && (
         <div className="kdj-bn-upload-status" role="status" aria-live="polite">
           {uploadMsg}
