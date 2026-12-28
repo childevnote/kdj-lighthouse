@@ -151,7 +151,11 @@ check("PC 상단 폼 한 줄·추가 버튼 우측 끝",
 check("노트류 스크린샷 스타일 통일 (툴바 카드·라벨 내장 박스·값 라벨 중복 없음)",
   css.includes("border-radius: 16px;\n  padding: var(--sp-4); margin-bottom: var(--sp-4);")
   && css.includes(".note-filter-select {\n  display: inline-flex; align-items: center; gap: 8px; min-width: 0;\n  height: 48px;")
-  && css.includes(".note-item .event-title { font-size: 16.5px;")
+  && css.includes(".note-item .event-title { font-size: 15px;")
+  && css.includes(".note-item { padding: 10px 4px;")
+  && css.includes("white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }")
+  && css.includes(".note-list-head--nodate, .note-item--nodate { grid-template-columns: 52px minmax(0, 1fr); }")
+  && css.includes(".skel-note-row { height: 54px;")
   && notesJs.includes('`전체${st.totalAll != null ? ` (${num(st.totalAll, 0)}건)` : ""}`')
   && !notesJs.includes('"날짜 전체"') && !notesJs.includes('"설교자 전체"'));
 check("묵상 본문 필터 폼 없음(설교만 본문 필터)",

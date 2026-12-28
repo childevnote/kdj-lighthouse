@@ -213,10 +213,8 @@
   /* 인기 탭 순위·검색어 태그가 제목을 눌러버리지 않게 말줄임 */
   .news-tag-sub { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* 노트 목록: 제목 한 줄 말줄임, 태그는 아래 줄로 wrap (제목 세로 깨짐 방지) */
-  .note-item { flex-wrap: wrap; row-gap: 6px; }
-  .note-item .event-main { flex: 1 1 calc(100% - 84px); min-width: 0; }
-  .note-check { min-height: 40px; min-width: 40px; }
-  .note-check input { width: 20px; height: 20px; }
+  .note-check { min-height: 36px; }
+  .note-check input { width: 18px; height: 18px; }
   .note-selbar { gap: 6px; padding: 8px; }
   .note-selbar .btn { min-height: 40px; padding: 0 10px; }
   .note-selbar-count { white-space: nowrap; }
@@ -224,10 +222,7 @@
   .filter-chip { min-height: 40px; }
   button.badge-filter { min-height: 40px; padding: 4px 14px; }
   .note-filter-chip .btn { min-height: 40px; }
-  .note-item .event-title {
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .note-badges { flex: 1 1 100%; justify-content: flex-start; }
+  .note-badges { justify-content: flex-start; }
   /* 업무 일지 표: 좁은 화면에서는 열을 찌그러뜨리지 말고 가로 스크롤 (제목 열 고정) */
   .note-table { min-width: 680px; }
   .note-table-title { min-width: 180px; max-width: 240px; }

@@ -222,7 +222,7 @@ const noteGridStyle = (kind, st) => {
   const noDate = NOTE_NO_DATE_KINDS.has(kind);
   if (!cols.length && kind !== "project" && kind !== "admindoc" && !noDate) return "";
   const isAdminDoc = kind === "admindoc";
-  const parts = ["76px"];
+  const parts = ["64px"];
   if (!isAdminDoc) parts.push("minmax(160px, 1fr)");
   if (kind === "project") parts.push("132px");
   let colMinW = 0;
@@ -231,10 +231,10 @@ const noteGridStyle = (kind, st) => {
     parts.push(`${w}px`);
     colMinW += w;
   }
-  if (!noDate) parts.push("96px");
-  parts.push("96px", "96px", "84px");
-  const minW = 76 + (isAdminDoc ? 0 : 160) + (kind === "project" ? 132 : 0) + colMinW + 96 * (noDate ? 2 : 3) + 84
-    + (parts.length - 1) * 14;
+  if (!noDate) parts.push("92px");
+  parts.push("92px", "92px", "76px");
+  const minW = 64 + (isAdminDoc ? 0 : 160) + (kind === "project" ? 132 : 0) + colMinW + 92 * (noDate ? 2 : 3) + 76
+    + (parts.length - 1) * 10;
   return ` style="--note-grid:${parts.join(" ")};--note-minw:${minW}px"`;
 };
 

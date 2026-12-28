@@ -307,16 +307,16 @@ html.dark .tag-holiday { background: #5e2a24; color: #f0a8a0; }
 .note-table .search-snippet { font-weight: 400; }
 .note-badges { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 /* 노트 목록 순번+선택 체크박스, 선택 도구바 */
-.note-check { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; cursor: pointer; padding: 2px 2px; }
+.note-check { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; cursor: pointer; padding: 2px 0; }
 .note-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); cursor: pointer;
   opacity: 0; transition: opacity .12s ease; }
 /* 체크박스는 호버한 행에만, 하나라도 선택되면 전체 행에 표시 (자리는 항상 확보해 레이아웃 고정) */
 .note-item:hover .note-check input, .note-table tr:hover .note-check input,
 .note-check:focus-within input, .has-selection .note-check input { opacity: 1; }
 @media (hover: none) { .note-check input { opacity: 1; } }
-.note-seq { color: var(--muted-foreground); font-size: 13px; font-weight: 600; min-width: 30px; text-align: center; font-variant-numeric: tabular-nums; }
+.note-seq { color: var(--muted-foreground); font-size: 13px; font-weight: 600; min-width: 20px; text-align: center; font-variant-numeric: tabular-nums; }
 .note-item.selected, .note-table tr.selected td { background: rgb(37 99 235 / 0.09); }
-.note-table-check { width: 76px; white-space: nowrap; }
+.note-table-check { width: 64px; white-space: nowrap; }
 .note-selbar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 10px 12px; margin-bottom: 12px;
