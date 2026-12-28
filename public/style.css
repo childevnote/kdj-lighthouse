@@ -1036,12 +1036,15 @@ html.dark .tag-holiday { background: #5e2a24; color: #f0a8a0; }
 .note-title-input {
   width: 100%; border: 0; background: transparent; color: var(--foreground);
   font-size: 25px; font-weight: 800; letter-spacing: -0.02em;
-  padding: 0 0 6px; margin-bottom: 6px; font-family: inherit;
+  padding: 0 0 6px; margin-bottom: var(--sp-4); font-family: inherit;
 }
 .note-title-input:focus { outline: 0; }
 .note-title-input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
 .note-title-input::placeholder { color: var(--muted-foreground); opacity: .5; }
-.note-meta-row { max-width: 240px; margin-bottom: 10px; }
+.note-meta-row { max-width: 240px; }
+/* 상세 메타 필드(종류 칩·날짜 등): 제목 아래·본문 위 간격을 넉넉히, 필드끼리 같은 리듬 */
+.note-meta-fields { display: flex; flex-direction: column; gap: var(--sp-4); margin-bottom: var(--sp-5); }
+.note-meta-fields .field { margin-bottom: 0; }
 .note-title-readonly { overflow-wrap: anywhere; }
 .note-date-readonly { padding: 8px 0; font-size: 14px; }
 .note-check--readonly { cursor: default; }
@@ -1314,8 +1317,8 @@ h5.md-h, h6.md-h { font-size: 15px; }
 .kdj-bn-root .bn-editor {
   background: transparent;
   color: var(--foreground);
-  padding-inline-start: 56px;
-  padding-inline-end: 12px;
+  /* 좌우 대칭 여백 — 콜아웃 등 프레임 블록이 왼쪽으로 치우치지 않게 (사이드 메뉴는 카드 패딩 위에 뜬다) */
+  padding-inline: 12px;
   padding-bottom: 48px;
   font-family: var(--bn-font-family);
   font-size: 16px;

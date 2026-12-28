@@ -266,8 +266,8 @@ h5.md-h, h6.md-h { font-size: 15px; }
 .kdj-bn-root .bn-editor {
   background: transparent;
   color: var(--foreground);
-  padding-inline-start: 56px;
-  padding-inline-end: 12px;
+  /* 좌우 대칭 여백 — 콜아웃 등 프레임 블록이 왼쪽으로 치우치지 않게 (사이드 메뉴는 카드 패딩 위에 뜬다) */
+  padding-inline: 12px;
   padding-bottom: 48px;
   font-family: var(--bn-font-family);
   font-size: 16px;

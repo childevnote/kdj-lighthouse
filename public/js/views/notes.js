@@ -1067,6 +1067,7 @@ async function renderNoteDetail(kind, el, st, token) {
         : `<input data-role="nt-title" type="text" class="note-title-input"
         placeholder="제목" value="${esc(n?.title || defaultTitle)}">`}
       ${noteBadges(kind, n || { meta: m }) ? `<div class="note-meta">${noteBadges(kind, n || { meta: m })}</div>` : ""}
+      ${(!NOTE_NO_DATE_KINDS.has(kind) || metaFields) ? `<div class="note-meta-fields">
       ${NOTE_NO_DATE_KINDS.has(kind) ? "" : `<div class="field-row note-meta-row">
         ${readOnly
           ? `<div class="field"><span>날짜</span><div class="note-date-readonly">${esc(n?.date || defaultDate || "—")}</div></div>`
@@ -1074,6 +1075,7 @@ async function renderNoteDetail(kind, el, st, token) {
           <input data-role="nt-date" type="date" value="${esc(n?.date || defaultDate)}"></label>`}
       </div>`}
       ${metaFields}
+      </div>` : ""}
       <div data-role="nt-editor"></div>
       <p class="modal-msg" data-role="nt-msg"></p>
     </div>`;

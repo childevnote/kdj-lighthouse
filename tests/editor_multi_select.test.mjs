@@ -64,11 +64,14 @@ check("편집기 입력 중 외곽 포커스 테두리 제외",
   layoutCss.includes(":not(.bn-editor, .ProseMirror, [contenteditable=\"true\"]):focus-visible")
   && editorCss.includes("outline: none !important")
   && editorCss.includes("box-shadow: none !important"));
-check("콜아웃 세로 배치 및 좌측 거터 여백 확보",
+check("콜아웃 세로 배치 및 편집기 좌우 대칭 여백",
   editorCss.includes(".kdj-bn-root .kdj-callout")
   && editorCss.includes("display: block")
-  && editorCss.includes("padding-inline-start: 56px")
+  && editorCss.includes("padding-inline: 12px") && !editorCss.includes("padding-inline-start: 56px")
   && editorCss.includes(".kdj-callout > .kdj-frame-bar.is-open"));
+check("노트 상세 메타 필드 간격 (제목·본문 사이 넉넉히)",
+  notesView.includes('class="note-meta-fields"')
+  && css.includes(".note-meta-fields { display: flex; flex-direction: column; gap: var(--sp-4); margin-bottom: var(--sp-5); }"));
 check("노션 방식 올가미 드래그 다중 블록 선택(layoutOnly 지원)",
   mount.includes("attachLassoSelection")
   && lasso.includes("getBlockBoxEl")
