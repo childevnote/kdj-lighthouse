@@ -22,7 +22,7 @@ function caller(env) {
 const sqlite = createTestDb();
 const call = caller(createEnv(sqlite));
 const add = (kind, title, date = "2026-12-01", meta = {}, body = "본문") =>
-  call("POST", "/api/notes", { kind, title, date, meta, body });
+  call("POST", "/api/notes", { kind, title, meta: { ...meta, notion_created: date }, body });
 const titles = (r) => r.data.notes.map((n) => n.title);
 const pinnedTitles = (r) => (r.data.pinned_notes || []).map((n) => n.title);
 

@@ -49,7 +49,7 @@ async function searchNotesForLink(query) {
     const lists = await Promise.all(kinds.map((kind) =>
       api(`/api/notes?kind=${kind}&per_page=4&page=1`).catch(() => ({ notes: [] }))));
     return lists.flatMap((d) => d.notes || [])
-      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
       .slice(0, 8)
       .map((n) => ({ id: n.id, title: n.title,
         hint: NOTE_CONFIG[n.kind]?.label || n.kind || "" }));
@@ -689,7 +689,7 @@ function paintPinnedNotes(kind, el, st) {
       <button type="button" class="note-pinned-open" data-open-pinned="${p.id}"
         aria-label="${esc(label)} 열기"><span class="note-pinned-title">${esc(label)}</span></button>
       ${badges}
-      <span class="note-pinned-meta">${kind === "admindoc" ? "" : (p.date ? esc(p.date) : "")}${p.body_len != null ? `${kind === "admindoc" ? "" : " · "}${num(p.body_len, 0)}자` : ""}</span>
+      <span class="note-pinned-meta">${kind === "admindoc" ? "" : esc(NOTE_NO_DATE_KINDS.has(kind) ? noteCreated(p) : (p.date || ""))}${p.body_len != null ? `${kind === "admindoc" ? "" : " · "}${num(p.body_len, 0)}자` : ""}</span>
       <button type="button" class="btn note-unpin-btn" data-unpin-note="${p.id}">고정 해제</button>
     </div>`;
   }).join("");
@@ -971,7 +971,7 @@ async function renderNoteDetail(kind, el, st, token) {
   const defaultTitle = kind === "qt" ? todayIso() + "-DailyQT"
     : kind === "briefing" ? todayIso() + "-DailyBriefing"
     : kind === "mail" ? todayIso() + "-MailOptimizing" : "";
-  const defaultDate = ["qt", "sermon", "briefing", "mail", "admindoc"].includes(kind) ? todayIso() : "";
+  const defaultDate = ["mail", "admindoc"].includes(kind) ? todayIso() : "";
   let metaFields = "";
   // 상세 URL 직접 진입 시에도 사용자 컬럼 정의·필터 추천값을 확보한다
   if (!readOnly && (!st.columns || (kind === "worklog" && !st.tags))) {
@@ -1067,12 +1067,12 @@ async function renderNoteDetail(kind, el, st, token) {
         : `<input data-role="nt-title" type="text" class="note-title-input"
         placeholder="제목" value="${esc(n?.title || defaultTitle)}">`}
       ${noteBadges(kind, n || { meta: m }) ? `<div class="note-meta">${noteBadges(kind, n || { meta: m })}</div>` : ""}
-      <div class="field-row note-meta-row">
+      ${NOTE_NO_DATE_KINDS.has(kind) ? "" : `<div class="field-row note-meta-row">
         ${readOnly
           ? `<div class="field"><span>날짜</span><div class="note-date-readonly">${esc(n?.date || defaultDate || "—")}</div></div>`
           : `<label class="field"><span>날짜</span>
           <input data-role="nt-date" type="date" value="${esc(n?.date || defaultDate)}"></label>`}
-      </div>
+      </div>`}
       ${metaFields}
       <div data-role="nt-editor"></div>
       <p class="modal-msg" data-role="nt-msg"></p>
@@ -1147,7 +1147,7 @@ async function renderNoteDetail(kind, el, st, token) {
     return {
       kind,
       title: $('[data-role="nt-title"]', el).value.trim(),
-      date: $('[data-role="nt-date"]', el).value || null,
+      date: NOTE_NO_DATE_KINDS.has(kind) ? null : ($('[data-role="nt-date"]', el)?.value || null),
       meta,
       body: editor ? editor.getBody() : bodySnapshot,
     };

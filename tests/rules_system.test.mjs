@@ -52,8 +52,8 @@ check("노트 생성 version 1", r.data.version === 1);
 r = await call("PUT", `/api/notes/${noteId}`, { title: "제목2", expected_version: 1 });
 check("version 일치 수정 200·version 증가", r.status === 200 && r.data.version === 2);
 r = await call("GET", `/api/notes/${noteId}`);
-check("생략 필드 유지 (본문·메타·날짜)",
-  r.data.body === "본문" && r.data.date === "2026-12-22"
+check("생략 필드 유지 (본문·메타, qt 날짜는 저장 안 함)",
+  r.data.body === "본문" && r.data.date === null
   && JSON.parse(r.data.meta).passage === "눅 1장" && r.data.title === "제목2");
 r = await call("PUT", `/api/notes/${noteId}`, { title: "덮어쓰기", expected_version: 1 });
 check("낡은 version 409 충돌", r.status === 409 && r.data.code === "version_conflict");

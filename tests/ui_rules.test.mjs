@@ -770,6 +770,12 @@ const readText = (relPath) => {
     notes.includes('NOTE_NO_DATE_KINDS = new Set(["briefing", "qt", "sermon", "resume", "project", "worklog"])')
     && notes.includes("NOTE_NO_DATE_KINDS.has(kind) && st.sort === \"date\"")
     && css.includes(".note-item--nodate"));
+  check("날짜 필드 데이터 차원 제거 (상세 입력·서버 저장·DB 정리)",
+    notes.includes('${NOTE_NO_DATE_KINDS.has(kind) ? "" : `<div class="field-row note-meta-row">')
+    && worker.includes("NOTE_NO_DATE_KINDS.has(b.kind) ? null")
+    && worker.includes("NOTE_NO_DATE_KINDS.has(before.kind) ? null")
+    && read("../src/worker/lib/db.js").includes("UPDATE notes SET date = NULL")
+    && worker.includes("substr(${NOTE_CREATED_EXPR}, 1, 7) = ?"));
   check("정렬 순환 기본→오름→내림→기본", notes.includes('st.sort = key; st.sortDir = "asc"') && notes.includes('st.sortDir === "asc") st.sortDir = "desc"') && notes.includes("st.sort = null"));
   check("서버 정렬 화이트리스트", worker.includes("SORT_EXPR") && worker.includes('url.searchParams.get("sort")'));
   check("모바일 업무 등록/수정 열 숨김", css.includes(".note-table .col-date-meta { display: none; }"));

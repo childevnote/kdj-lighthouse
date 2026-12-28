@@ -19,8 +19,11 @@ async function call(method, path, body) {
   }), env, {});
   return { status: res.status, data: await res.json().catch(() => ({})) };
 }
+// 날짜 없는 종류는 date를 등록날짜(meta.notion_created)로 시드한다 (연월·기본 정렬 기준)
 const add = (kind, title, date, meta, body = "본문") =>
-  call("POST", "/api/notes", { kind, title, date, meta, body });
+  call("POST", "/api/notes", ["mail", "memo"].includes(kind)
+    ? { kind, title, date, meta, body }
+    : { kind, title, meta: { ...meta, ...(date ? { notion_created: date } : {}) }, body });
 const titles = (r) => r.data.notes.map((n) => n.title);
 
 // 설교: 설교자·본문·종류·연월
@@ -33,10 +36,10 @@ r = await call("GET", "/api/notes?kind=sermon&preacher=__none__");
 check("설교자 없음 필터", titles(r).join() === "설교C", JSON.stringify(titles(r)));
 r = await call("GET", "/api/notes?kind=sermon&passage=" + encodeURIComponent("요한복음 1장"));
 check("설교 본문 필터(배열)", titles(r).sort().join() === "설교A,설교B", JSON.stringify(titles(r)));
-r = await call("GET", "/api/notes?kind=sermon&month=2026-12");
-check("연월 필터", titles(r).join() === "설교B", JSON.stringify(titles(r)));
+r = await call("GET", "/api/notes?kind=sermon&month=2026-11");
+check("연월 필터(등록날짜 기준)", titles(r).join() === "설교A", JSON.stringify(titles(r)));
 r = await call("GET", "/api/notes?kind=sermon&date_state=none");
-check("날짜 없음 필터", titles(r).join() === "설교C", JSON.stringify(titles(r)));
+check("날짜 유무 필터 무시(날짜 없는 종류)", titles(r).length === 3, JSON.stringify(titles(r)));
 r = await call("GET", "/api/notes?kind=sermon");
 check("설교 facet(연월·설교자·본문·전체)",
   r.data.total_all === 3 && r.data.months.length === 2
@@ -88,8 +91,8 @@ check("검색해도 고정 문서 목록 제외", !titles(r).includes("일일 �
   && r.data.pinned_notes?.[0]?.title === "일일 업무 일지", JSON.stringify(titles(r)));
 
 // 등록날짜 정렬 = 표시값(meta 생성 일시) 기준
-await add("briefing", "보고옛날", "2026-12-10", { "생성 일시": "2024-01-01T00:00:00Z" });
-await add("briefing", "보고최근", "2026-12-01", { "생성 일시": "2026-01-01T00:00:00Z" });
+await add("briefing", "보고옛날", null, { "생성 일시": "2024-01-01T00:00:00Z" });
+await add("briefing", "보고최근", null, { "생성 일시": "2026-01-01T00:00:00Z" });
 r = await call("GET", "/api/notes?kind=briefing&sort=created&dir=asc");
 check("등록날짜 정렬 meta 기준", titles(r).join() === "보고옛날,보고최근", JSON.stringify(titles(r)));
 

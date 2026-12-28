@@ -21,7 +21,7 @@ const call = async (method, path, body) => {
   return { status: res.status, data: await res.json().catch(() => ({})) };
 };
 const add = (kind, title, date = "2026-12-01", meta = {}) =>
-  call("POST", "/api/notes", { kind, title, date, meta, body: "본문" });
+  call("POST", "/api/notes", { kind, title, meta: { ...meta, notion_created: date }, body: "본문" });
 
 // 컬럼 추가: 정렬/필터 방식은 추가 시점에만 결정
 let r = await call("POST", "/api/notes/columns", { kind: "qt", label: "점수", mode: "sort" });

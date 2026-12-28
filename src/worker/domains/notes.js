@@ -19,6 +19,14 @@ import { rowChangeDesc, atomicWrite } from "../lib/history.js";
 
 // ---- Notes & Search ----
 
+// 날짜 필드를 두지 않는 종류 (업무·보고·묵상·CV): 목록·상세·DB 모두 날짜 없음.
+// 연월 필터·기본 정렬은 등록날짜(meta 생성 일시 우선, 없으면 created_at KST) 기준.
+export const NOTE_NO_DATE_KINDS = new Set(["briefing", "qt", "sermon", "resume", "project", "worklog"]);
+const NOTE_CREATED_EXPR = `COALESCE(
+  CASE WHEN json_valid(meta) THEN json_extract(meta, '$.notion_created') END,
+  CASE WHEN json_valid(meta) THEN json_extract(meta, '$."생성 일시"') END,
+  datetime(created_at, '+9 hours'))`;
+
 // ---- 노트 사용자 컬럼 ----
 // 목록마다 컬럼을 추가할 수 있고, 추가 시점에 정렬(sort)/필터(filter) 중
 // 하나를 정하면 이후에는 바꿀 수 없다. 정의는 settings.note_columns
@@ -252,15 +260,16 @@ export async function handleNotes(request, db, url, segs, actor) {
                  WHERE value IN (SELECT value FROM json_each(?)))`;
       binds.push(JSON.stringify(selectedTags));
     }
-    // 공통 연월·날짜 유무 필터 (날짜형 노트가 쌓이는 전 종류)
+    // 공통 연월 필터: 날짜 없는 종류는 등록날짜 기준, 메일·메모는 날짜 기준
+    const noDateKind = NOTE_NO_DATE_KINDS.has(kind);
     const month = (url.searchParams.get("month") || "").trim();
     if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
-      sql += " AND date >= ? AND date < ?";
-      binds.push(month, nextMonthIso(month));
+      if (noDateKind) { sql += ` AND substr(${NOTE_CREATED_EXPR}, 1, 7) = ?`; binds.push(month); }
+      else { sql += " AND date >= ? AND date < ?"; binds.push(month, nextMonthIso(month)); }
     }
     const dateState = (url.searchParams.get("date_state") || "").trim();
-    if (dateState === "has") sql += " AND date IS NOT NULL AND date <> ''";
-    else if (dateState === "none") sql += " AND (date IS NULL OR date = '')";
+    if (!noDateKind && dateState === "has") sql += " AND date IS NOT NULL AND date <> ''";
+    else if (!noDateKind && dateState === "none") sql += " AND (date IS NULL OR date = '')";
     // 설교자·본문 필터 (설교만, 본문은 배열. 묵상 본문 필터는 제거돼 옛 passage 파라미터를 무시한다)
     const preacher = (url.searchParams.get("preacher") || "").trim();
     if (kind === "sermon" && preacher === "__none__") {
@@ -313,9 +322,11 @@ export async function handleNotes(request, db, url, segs, actor) {
     // 목록 컬럼 정렬 (화이트리스트). 기본은 날짜 내림차순, 검색은 제목 일치 우선.
     const jv = (expr, fallback = "''") => `CASE WHEN json_valid(meta) THEN ${expr} ELSE ${fallback} END`;
     const SORT_EXPR = {
-      title: "title", date: "date",
+      title: "title",
+      // 날짜 없는 종류의 옛 date 정렬은 등록날짜로 승계한다
+      date: noDateKind ? NOTE_CREATED_EXPR : "date",
       // 등록날짜 표시는 meta 생성 일시 우선이라 정렬 기준도 표시값과 맞춘다
-      created: `COALESCE(${jv('json_extract(meta, \'$.notion_created\')', 'NULL')}, ${jv('json_extract(meta, \'$."생성 일시"\')', 'NULL')}, created_at)`,
+      created: NOTE_CREATED_EXPR,
       updated: "updated_at",
       body_len: "length(COALESCE(body, ''))",
       tag: `COALESCE(json_extract(${WORKLOG_TAGS_SQL}, '$[0]'), '')`,
@@ -338,16 +349,16 @@ export async function handleNotes(request, db, url, segs, actor) {
       const expr = SORT_EXPR[sortKey];
       sql += ` ORDER BY (${expr} IS NULL OR ${expr} = ''), ${expr} ${sortDir}, id DESC LIMIT ? OFFSET ?`;
     } else if (nq) {
-      sql += " ORDER BY (title LIKE ? ESCAPE '\\') DESC, date DESC, id DESC LIMIT ? OFFSET ?";
+      sql += ` ORDER BY (title LIKE ? ESCAPE '\\') DESC, ${noDateKind ? NOTE_CREATED_EXPR : "date"} DESC, id DESC LIMIT ? OFFSET ?`;
       binds.push(likePat(nq));
     } else {
-      sql += " ORDER BY date DESC, id DESC LIMIT ? OFFSET ?";
+      sql += ` ORDER BY ${noDateKind ? NOTE_CREATED_EXPR : "date"} DESC, id DESC LIMIT ? OFFSET ?`;
     }
     binds.push(pg.limit, pg.offset);
     const facetExcl = " AND pinned_at IS NULL";
     const facetQueries = {
       date_summary: db.prepare(
-        `SELECT CASE WHEN date IS NOT NULL AND date <> '' THEN substr(date, 1, 7) ELSE '' END AS month,
+        `SELECT CASE WHEN ${noDateKind ? NOTE_CREATED_EXPR : "date"} IS NOT NULL AND ${noDateKind ? NOTE_CREATED_EXPR : "date"} <> '' THEN substr(${noDateKind ? NOTE_CREATED_EXPR : "date"}, 1, 7) ELSE '' END AS month,
                 COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
          GROUP BY month ORDER BY month DESC`)
@@ -482,7 +493,9 @@ export async function handleNotes(request, db, url, segs, actor) {
     const metaVal = b.meta == null ? null
       : typeof b.meta === "string" ? b.meta : JSON.stringify(b.meta);
     const created = { id: null, user_id: uidOf(db), kind: b.kind, title: b.title.trim(),
-      date: b.date || null, meta: metaVal, body: b.body ?? "", notion_url: null,
+      // 날짜 없는 종류는 입력이 와도 저장하지 않는다 (데이터 차원 제거)
+      date: NOTE_NO_DATE_KINDS.has(b.kind) ? null : (b.date || null),
+      meta: metaVal, body: b.body ?? "", notion_url: null,
       pinned_at: b.pinned ? new Date().toISOString() : null, version: 1 };
     await ensureFileRefs(db);
     const results = await atomicWrite(db, [{
@@ -553,7 +566,8 @@ export async function handleNotes(request, db, url, segs, actor) {
       try { beforeMeta = before.meta ? JSON.parse(before.meta) : null; } catch { beforeMeta = before.meta; }
       const b = {
         title: "title" in raw ? raw.title : before.title,
-        date: "date" in raw ? raw.date : before.date,
+        date: NOTE_NO_DATE_KINDS.has(before.kind) ? null
+          : ("date" in raw ? raw.date : before.date),
         meta: "meta" in raw ? raw.meta : beforeMeta,
         body: "body" in raw ? raw.body : before.body,
       };

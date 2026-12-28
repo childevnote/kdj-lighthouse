@@ -152,7 +152,7 @@ function createMockR2() {
     return { status: res.status, data: await res.json().catch(() => ({})) };
   };
 
-  await call("POST", "/api/notes", { kind: "worklog", title: "검색 키워드 노트", date: "2026-12-10", body: "본문" });
+  await call("POST", "/api/notes", { kind: "worklog", title: "검색 키워드 노트", meta: { notion_created: "2026-12-10" }, body: "본문" });
   await call("POST", "/api/notes", { kind: "worklog", title: "날짜없는 노트", body: "본문" });
   await call("POST", "/api/expenses", { name: "검색 키워드 커피", paid_at: "2026-12-10T10:00", amount: 5000 });
 
@@ -175,7 +175,7 @@ function createMockR2() {
   const nList = await call("GET", "/api/notes?kind=worklog");
   check("노트 패싯 3→1 병합 결과 일치",
     nList.status === 200 && nList.data.total_all === 2
-    && nList.data.date_states?.has_date === 1 && nList.data.date_states?.no_date === 1
+    && nList.data.date_states?.has_date === 2 && nList.data.date_states?.no_date === 0
     && nList.data.months.length === 1 && nList.data.months[0].month === "2026-12",
     JSON.stringify({ total_all: nList.data.total_all, ds: nList.data.date_states, months: nList.data.months }));
   const nEmpty = await call("GET", "/api/notes?kind=qt");

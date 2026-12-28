@@ -252,6 +252,12 @@ export function ensureNotePins(db) {
     await db.prepare(
       "CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at)"
     ).run();
+    // 날짜 필드 제거 종류(업무·보고·묵상·CV)의 저장된 날짜 값 정리 (멱등)
+    await db.prepare(
+      `UPDATE notes SET date = NULL
+       WHERE kind IN ('briefing', 'qt', 'sermon', 'resume', 'project', 'worklog')
+         AND date IS NOT NULL`
+    ).run();
   });
 }
 
