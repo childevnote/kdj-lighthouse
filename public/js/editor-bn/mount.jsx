@@ -11,6 +11,7 @@ import { BlockNoteView } from "@blocknote/mantine";
 import { mdToBlocks, blocksToMd } from "./convert.js";
 import { buildKdjSchema, createEditorCallbacks } from "./schema.jsx";
 import { attachLassoSelection } from "./lasso.js";
+import { createKdjPasteHandler } from "./clipboard.js";
 import {
   buildSlashItems,
   buildDateItems,
@@ -63,12 +64,14 @@ function KdjBlockNoteApp({
     () => (readOnly ? undefined : createMediaUploader(callbacks)),
     [readOnly, callbacks],
   );
+  const pasteHandler = useMemo(() => createKdjPasteHandler(), []);
 
   const editor = useCreateBlockNote({
     schema,
     dictionary: ko,
     initialContent: stateRef.current.blocks,
     uploadFile,
+    pasteHandler,
     tables: {
       splitCells: true,
       cellBackgroundColor: true,

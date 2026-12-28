@@ -12,6 +12,7 @@ import { renderMarkdown, bindToggleState } from "../markdown.js";
 import { hydrateRich, scrollToBlockAnchor } from "../rich.js";
 import { segTabs, filterChips, pageHead } from "../components.js";
 import { NOTE_CONFIG, noteState, initGlobalNotesSearch } from "../route-state.js";
+import { buildExportContent, exportFilename, downloadTextFile } from "../note-export.js";
 export { NOTE_CONFIG, noteState, initGlobalNotesSearch };
 
 // 편집기(148KB)는 노트 상세 진입 시에만 동적 로드한다 (초기 번들에서 분리).
@@ -1042,6 +1043,13 @@ async function renderNoteDetail(kind, el, st, token) {
       <button class="btn" data-role="note-back">← 목록</button>
       <span class="note-save-status" data-role="nt-status" role="status">${readOnly ? "보기 전용" : (touchDevice && !mobileEditing ? "보기 모드" : "")}</span>
       <span style="flex:1"></span>
+      <div class="note-export-wrap" data-role="nt-export-wrap">
+        <button type="button" class="btn" data-role="nt-export" aria-haspopup="menu" aria-expanded="false">내보내기 ▾</button>
+        <div class="note-export-menu" data-role="nt-export-menu" role="menu" hidden>
+          <button type="button" class="note-export-item" data-role="nt-export-md" role="menuitem">Markdown (.md)</button>
+          <button type="button" class="note-export-item" data-role="nt-export-txt" role="menuitem">텍스트 (.txt)</button>
+        </div>
+      </div>
       <button class="btn" data-role="nt-pin" aria-pressed="${n?.pinned_at ? "true" : "false"}"
         ${n ? "" : "hidden"}>${n?.pinned_at ? "고정 해제" : "고정"}</button>
       ${!readOnly && touchDevice ? `<button class="btn ${mobileEditing ? "btn-primary" : ""}" data-role="nt-edit-toggle">${mobileEditing ? "완료" : "편집"}</button>` : ""}
@@ -1247,10 +1255,14 @@ async function renderNoteDetail(kind, el, st, token) {
 
   const editorHost = $('[data-role="nt-editor"]', el);
   const editToggleBtn = $('[data-role="nt-edit-toggle"]', el);
+  const NON_META_ROLES = new Set([
+    "nt-editor", "nt-edit-toggle", "nt-status", "nt-msg", "nt-pin",
+    "nt-export", "nt-export-wrap", "nt-export-menu", "nt-export-md", "nt-export-txt",
+  ]);
   const syncMetaDisabled = () => {
     const lock = readOnly || (touchDevice && !mobileEditing);
     $$("[data-role^='nt-']", el).forEach((input) => {
-      if (["nt-editor", "nt-edit-toggle", "nt-status", "nt-msg", "nt-pin"].includes(input.dataset.role)) return;
+      if (NON_META_ROLES.has(input.dataset.role)) return;
       if ("disabled" in input) input.disabled = lock;
     });
   };
@@ -1290,7 +1302,7 @@ async function renderNoteDetail(kind, el, st, token) {
 
   // 제목·날짜·메타 입력도 자동 저장 대상
   $$("[data-role^='nt-']", el).forEach((input) => {
-    if (["nt-editor", "nt-edit-toggle", "nt-status", "nt-msg", "nt-pin"].includes(input.dataset.role)) return;
+    if (NON_META_ROLES.has(input.dataset.role)) return;
     input.addEventListener("input", scheduleSave);
     input.addEventListener("change", scheduleSave);
   });
@@ -1323,6 +1335,53 @@ async function renderNoteDetail(kind, el, st, token) {
     });
   };
   for (const cid of Object.keys(detailFilterBadges)) bindDetailBadges(cid);
+
+  // ----- 내보내기 드롭다운 (.md / .txt, 보기 전용 admindoc 포함 전 노트 8종) -----
+  const exportWrap = $('[data-role="nt-export-wrap"]', el);
+  const exportBtn = $('[data-role="nt-export"]', el);
+  const exportMenu = $('[data-role="nt-export-menu"]', el);
+  const closeExportMenu = () => {
+    if (!exportMenu) return;
+    exportMenu.hidden = true;
+    exportBtn?.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", onExportDocClick);
+    document.removeEventListener("keydown", onExportEsc);
+  };
+  const onExportDocClick = (e) => {
+    if (!exportWrap?.isConnected || !exportWrap.contains(e.target)) closeExportMenu();
+  };
+  const onExportEsc = (e) => {
+    if (!exportWrap?.isConnected) { closeExportMenu(); return; }
+    if (e.key === "Escape") { closeExportMenu(); exportBtn?.focus(); }
+  };
+  exportBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = exportMenu.hidden;
+    if (open) {
+      exportMenu.hidden = false;
+      exportBtn.setAttribute("aria-expanded", "true");
+      document.addEventListener("click", onExportDocClick);
+      document.addEventListener("keydown", onExportEsc);
+    } else {
+      closeExportMenu();
+    }
+  });
+  const runExport = (ext) => {
+    const data = collect();
+    const content = buildExportContent({
+      kind, title: data.title, date: data.date, meta: data.meta,
+      body: data.body, columns: customCols, format: ext,
+    });
+    const filename = exportFilename({ kind, id: noteId, title: data.title, date: data.date, ext });
+    downloadTextFile(
+      filename,
+      content,
+      ext === "md" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8",
+    );
+    closeExportMenu();
+  };
+  $('[data-role="nt-export-md"]', el)?.addEventListener("click", () => runExport("md"));
+  $('[data-role="nt-export-txt"]', el)?.addEventListener("click", () => runExport("txt"));
 
   pinBtn?.addEventListener("click", async () => {
     if (!noteId || pinBusy) return;

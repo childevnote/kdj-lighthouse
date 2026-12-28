@@ -1,6 +1,12 @@
 // 노션 방식 마우스 드래그(올가미) 다중 블록 선택 + 콜아웃 테두리 클릭 선택/드래그 이동
 // + 선택 블록 일괄 복사/복제/삭제
-import { blocksToMd } from "./convert.js";
+import {
+  writeBlocksToClipboard,
+  blocksToClipboardHtml,
+  blocksToClipboardText,
+  parseClipboardDataToBlocks,
+  insertPastedBlocks,
+} from "./clipboard.js";
 
 const IGNORE_START_SELECTOR = [
   "button", "a", "input", "textarea", "select", "summary", "label",
@@ -877,14 +883,12 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
     }
     if (mod && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      const md = blocksToMd(blocks, null);
-      navigator.clipboard?.writeText(md);
+      writeBlocksToClipboard(blocks);
       return;
     }
     if (mod && e.key.toLowerCase() === "x" && !readOnly) {
       e.preventDefault();
-      const md = blocksToMd(blocks, null);
-      navigator.clipboard?.writeText(md);
+      writeBlocksToClipboard(blocks);
       editor.removeBlocks(blocks.map((b) => b.id));
       clearSelection();
       return;
@@ -897,10 +901,43 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
     }
   };
 
+  const onCopyOrCut = (e, isCut) => {
+    if (!selectedIds.length) return;
+    if (isCut && readOnly) return;
+    const t = document.activeElement;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+    const blocks = selectedIds.map((id) => editor.getBlock(id)).filter(Boolean);
+    if (!blocks.length) return;
+    e.preventDefault();
+    e.clipboardData?.setData("text/html", blocksToClipboardHtml(blocks));
+    e.clipboardData?.setData("text/plain", blocksToClipboardText(blocks));
+    if (isCut) {
+      editor.removeBlocks(blocks.map((b) => b.id));
+      clearSelection();
+    }
+  };
+  const onCopy = (e) => onCopyOrCut(e, false);
+  const onCut = (e) => onCopyOrCut(e, true);
+  const onPaste = (e) => {
+    if (!selectedIds.length || readOnly) return;
+    const active = document.activeElement;
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)) return;
+    const parsed = parseClipboardDataToBlocks(e.clipboardData);
+    if (!parsed?.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const lastId = selectedIds[selectedIds.length - 1];
+    insertPastedBlocks(editor, parsed, lastId);
+    clearSelection();
+  };
+
   document.addEventListener("pointerdown", onPointerDown);
   document.addEventListener("pointermove", onHoverMove, { passive: true });
   document.addEventListener("click", onClick, true);
   document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("copy", onCopy);
+  document.addEventListener("cut", onCut);
+  document.addEventListener("paste", onPaste, true);
 
   return () => {
     document.removeEventListener("pointerdown", onPointerDown);
@@ -908,6 +945,9 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
     detachDragListeners();
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("copy", onCopy);
+    document.removeEventListener("cut", onCut);
+    document.removeEventListener("paste", onPaste, true);
     stopScroll();
     removeMarquee();
     removeMoveUi();

@@ -275,6 +275,21 @@ html.dark .tag-holiday { background: #5e2a24; color: #f0a8a0; }
 /* ---------- 노트 ---------- */
 .note-head { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
 .note-head .btn { display: inline-flex; align-items: center; text-decoration: none; }
+.note-export-wrap { position: relative; display: inline-flex; }
+.note-export-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: var(--z-popover, 65);
+  min-width: 170px; padding: 4px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: 0 10px 28px rgb(0 0 0 / 0.22);
+}
+.note-export-menu[hidden] { display: none; }
+.note-export-item {
+  width: 100%; border: 0; background: transparent; color: var(--foreground);
+  text-align: left; font-family: inherit; font-size: 13.5px; font-weight: 600;
+  padding: 8px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+}
+.note-export-item:hover, .note-export-item:focus-visible { background: var(--accent); outline: none; }
 .note-save-status { color: var(--muted-foreground); font-size: 13px; white-space: nowrap; }
 .note-save-status.fail { color: var(--up); cursor: pointer; font-weight: 650; }
 .note-title { font-size: 25px; font-weight: 800; letter-spacing: -0.02em; margin: 0 0 8px; }
