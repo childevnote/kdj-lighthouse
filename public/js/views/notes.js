@@ -19,6 +19,9 @@ export { NOTE_CONFIG, noteState, initGlobalNotesSearch };
 // 메일·메모(기타)와 성능 기록은 범위 밖이라 날짜 컬럼 유지.
 const NOTE_NO_DATE_KINDS = new Set(["briefing", "qt", "sermon", "resume", "project", "worklog"]);
 
+// 일일 업무 일지 노트에만 편집기 위에 회사 일정 캘린더를 얹는다 (2026-12-28)
+const WORKLOG_CAL_NOTE_ID = 252;
+
 // 편집기(148KB)는 노트 상세 진입 시에만 동적 로드한다 (초기 번들에서 분리).
 // 목록 진입 시 프리페치해 상세 전환 체감 지연을 없앤다.
 let editorModulePromise = null;
@@ -1076,10 +1079,49 @@ async function renderNoteDetail(kind, el, st, token) {
       </div>`}
       ${metaFields}
       </div>` : ""}
+      ${n?.id === WORKLOG_CAL_NOTE_ID ? `<div class="note-work-cal" data-role="nt-work-cal">
+        <div class="note-work-cal-head">
+          <h3 class="card-title">회사 일정</h3>
+          <p class="card-desc">유형이 회사인 일정만 표시합니다</p>
+        </div>
+        <div data-role="nt-work-cal-grid">
+          <div class="skel skel-line" style="width:120px;height:18px"></div>
+          <div class="skel skel-chart note-work-cal-skel"></div>
+        </div>
+        <div class="note-work-cal-day" data-role="nt-work-cal-day"></div>
+      </div>` : ""}
       <div data-role="nt-editor"></div>
       <p class="modal-msg" data-role="nt-msg"></p>
     </div>`;
   st.detailRenderedId = st.selectedId;
+
+  // 일일 업무 일지 전용: 홈 캘린더 컴포넌트를 회사 유형 필터로 재사용.
+  // 캘린더 모듈은 이 노트에서만 동적 로드해 다른 노트 상세에 부담을 주지 않는다.
+  if (n?.id === WORKLOG_CAL_NOTE_ID) {
+    const gridEl = $('[data-role="nt-work-cal-grid"]', el);
+    const dayEl = $('[data-role="nt-work-cal-day"]', el);
+    import("./calendar.js").then(({ createCalendar, dayListHtml }) => {
+      if (token !== st.renderSeq || !gridEl?.isConnected) return;
+      const cal = createCalendar(gridEl, {
+        filter: (e) => e.category === "회사",
+        onSelect: (day, evs) => { if (dayEl?.isConnected) dayEl.innerHTML = dayListHtml(day, evs); },
+      });
+      cal.render(); // 날짜 격자는 즉시, 회사 일정 칩은 도착하는 대로
+      cal.load().then(() => {
+        if (token === st.renderSeq && dayEl?.isConnected) {
+          dayEl.innerHTML = dayListHtml(cal.state.selected, cal.eventsOn(cal.state.selected));
+        }
+      }).catch(() => {
+        if (token === st.renderSeq && dayEl?.isConnected) {
+          dayEl.innerHTML = `<div class="stat-sub">일정을 불러오지 못했습니다</div>`;
+        }
+      });
+    }).catch(() => {
+      if (gridEl?.isConnected) {
+        gridEl.innerHTML = `<div class="stat-sub">일정을 불러오지 못했습니다</div>`;
+      }
+    });
+  }
 
   // ----- 자동 저장 컨트롤러 -----
   let noteId = n?.id || null;

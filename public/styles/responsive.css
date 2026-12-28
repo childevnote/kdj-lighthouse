@@ -203,6 +203,11 @@
   .list-controls .list-sort-select { display: block; grid-column: 1 / -1; min-width: 0; }
   .list-controls-skel .skel-input { width: auto !important; height: 42px; }
   .cal-cell { min-height: 74px; padding: 4px 4px; }
+  /* 노트 안 회사 일정 캘린더는 모바일에서 더 슬림하게, 넘침 없이 */
+  .note-work-cal { padding: var(--sp-3); }
+  .note-work-cal .cal-cell { min-height: 62px; }
+  .note-work-cal .cal-chip { font-size: 10.5px; }
+  .note-work-cal-skel { height: 430px; }
   .cal-dow { padding: 6px 4px; font-size: 11.5px; }
   .cal-day { width: 22px; height: 22px; font-size: 12.5px; }
   .cal-chip { font-size: 11px; padding: 1px 5px; gap: 3px; margin-top: 3px; height: 20px; }

@@ -370,6 +370,16 @@ html.dark .tag-holiday { background: #5e2a24; color: #f0a8a0; }
 /* 상세 메타 필드(종류 칩·날짜 등): 제목 아래·본문 위 간격을 넉넉히, 필드끼리 같은 리듬 */
 .note-meta-fields { display: flex; flex-direction: column; gap: var(--sp-4); margin-bottom: var(--sp-5); }
 .note-meta-fields .field { margin-bottom: 0; }
+/* 일일 업무 일지 전용 회사 일정 캘린더: 종류 칩 아래·편집기 위, 노트 카드 안에 슬림하게 */
+.note-work-cal {
+  border: 1px solid var(--border); border-radius: 12px;
+  padding: var(--sp-4); margin-bottom: var(--sp-5); min-width: 0;
+}
+.note-work-cal-head { margin-bottom: var(--sp-3); }
+.note-work-cal .cal-cell { min-height: 84px; }
+.note-work-cal-skel { height: 560px; margin-top: var(--sp-3); }
+.note-work-cal-day { margin-top: var(--sp-4); min-width: 0; }
+.note-work-cal-day:empty { margin-top: 0; }
 .note-title-readonly { overflow-wrap: anywhere; }
 .note-date-readonly { padding: 8px 0; font-size: 14px; }
 .note-check--readonly { cursor: default; }

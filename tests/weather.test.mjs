@@ -282,6 +282,16 @@ globalThis.fetch = realFetch;
   check("홈: 날씨 우측 업무 바로가기 카드(id 252)",
     home.includes('data-note-link="252"') && home.includes("worklog-shortcut") &&
     home.includes("일일 업무 일지") && ui.includes("worklog-shortcut-skel"));
+  const notesSrc = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
+  const calSrc = readFileSync(new URL("../public/js/views/calendar.js", import.meta.url), "utf8");
+  check("업무일지(id 252) 상세에만 회사 일정 캘린더 (종류 칩 아래·편집기 위)",
+    notesSrc.includes("WORKLOG_CAL_NOTE_ID = 252") &&
+    notesSrc.includes("n?.id === WORKLOG_CAL_NOTE_ID") &&
+    notesSrc.includes('filter: (e) => e.category === "회사"') &&
+    notesSrc.indexOf("nt-work-cal") < notesSrc.indexOf('data-role="nt-editor"') &&
+    calSrc.includes("createCalendar(el, { onSelect, filter = null } = {})") &&
+    calSrc.includes("state.events = events.filter(passes)") &&
+    css.includes(".note-work-cal .cal-cell { min-height: 62px; }"));
   check("CSS: 날씨 1:3 + 업무 바로가기 + 모바일 배치",
     css.includes("grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) 132px;") &&
     css.includes('grid-template-areas: "now shortcut" "week week";') &&

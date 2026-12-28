@@ -392,6 +392,7 @@ function insertEventLocal(ev) {
   }
   if (kbEvents && !kbEvents.some((e) => e.id === ev.id)) kbEvents.push(ev);
   for (const inst of calendarInstances) {
+    if (inst.filter && !inst.filter(ev)) continue;
     if (!inst.state.events.some((e) => e.id === ev.id)) inst.state.events.push(ev);
   }
 }
@@ -482,7 +483,9 @@ export function initCalendarEvents() {
 // ---------- 월간 달력 컴포넌트 ----------
 const calendarInstances = new Set();
 
-export function createCalendar(el, { onSelect } = {}) {
+export function createCalendar(el, { onSelect, filter = null } = {}) {
+  // filter: 일정 표시 조건 (예: 회사 유형만). 칩·선택일 목록·낙관적 삽입에 모두 적용
+  const passes = (e) => !filter || filter(e);
   for (const inst of [...calendarInstances]) {
     if (!inst.el?.isConnected) calendarInstances.delete(inst);
   }
@@ -499,7 +502,7 @@ export function createCalendar(el, { onSelect } = {}) {
       const { events } = await api(`/api/events?from=${iso(start)}&to=${iso(end)}`);
       if (seq !== calLoadSeq || !el.isConnected) return;
       events.forEach(registerEvent);
-      state.events = events;
+      state.events = events.filter(passes);
     } catch {
       if (seq !== calLoadSeq || !el.isConnected) return;
       state.events = [];
@@ -508,7 +511,7 @@ export function createCalendar(el, { onSelect } = {}) {
   }
 
   function eventsOn(dayIso) {
-    return state.events.filter((e) => evStart(e) <= dayIso && dayIso <= evEnd(e));
+    return state.events.filter((e) => passes(e) && evStart(e) <= dayIso && dayIso <= evEnd(e));
   }
 
   function render() {
@@ -538,7 +541,7 @@ export function createCalendar(el, { onSelect } = {}) {
       const weDate = new Date(weekStart); weDate.setDate(weekStart.getDate() + 6);
       const we = iso(weDate);
       const multis = state.events
-        .filter((e) => evEnd(e) !== evStart(e) && evStart(e) <= we && evEnd(e) >= ws)
+        .filter((e) => passes(e) && evEnd(e) !== evStart(e) && evStart(e) <= we && evEnd(e) >= ws)
         .sort((a, b) => evStart(a).localeCompare(evStart(b)) || evEnd(b).localeCompare(evEnd(a)));
       const lanes = [];
       for (const e of multis) {
@@ -676,7 +679,7 @@ export function createCalendar(el, { onSelect } = {}) {
   }
 
   const inst = {
-    el, state, eventsOn,
+    el, state, eventsOn, filter,
     rerender: () => { render(); onSelect?.(state.selected, eventsOn(state.selected)); },
   };
   calendarInstances.add(inst);
