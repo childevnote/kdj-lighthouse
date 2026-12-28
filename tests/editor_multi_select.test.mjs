@@ -56,6 +56,10 @@ check("빌드 스크립트 lazy BlockNote CSS + JSX 설정",
 check("KDJ BlockNote 테마 및 커스텀 블록 CSS",
   css.includes(".kdj-bn-root") && css.includes(".kdj-callout") && css.includes(".kdj-columns-slot")
   && css.includes(".kdj-tabs-slot") && css.includes(".kdj-math-preview"));
+check("체크리스트 완료 시 취소선 없음 (BlockNote 기본값 덮기)",
+  editorCss.includes('.kdj-bn-root .bn-block-content[data-content-type="checkListItem"][data-checked="true"] .bn-inline-content')
+  && editorCss.includes("text-decoration: none")
+  && !editorCss.includes("line-through"));
 check("편집기 입력 중 외곽 포커스 테두리 제외",
   layoutCss.includes(":not(.bn-editor, .ProseMirror, [contenteditable=\"true\"]):focus-visible")
   && editorCss.includes("outline: none !important")

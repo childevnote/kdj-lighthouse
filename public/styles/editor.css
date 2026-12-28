@@ -274,6 +274,12 @@ h5.md-h, h6.md-h { font-size: 15px; }
   line-height: 1.75;
   min-height: 240px;
 }
+/* 완료 표시는 체크표시만 — BlockNote 기본 취소선 제거 (UI_RULES 공통 규칙).
+   BlockNote CSS가 지연 로드되므로 기본 선택자보다 specificity를 높인다. */
+.kdj-bn-root .bn-block-content[data-content-type="checkListItem"][data-checked="true"] .bn-inline-content,
+.kdj-bn-drag-ghost .bn-block-content[data-content-type="checkListItem"][data-checked="true"] .bn-inline-content {
+  text-decoration: none;
+}
 /* 입력 중 바깥쪽 포커스 테두리 제거 (노션처럼 커서만 표시) */
 .kdj-bn-root :is(.bn-container, .bn-editor, .ProseMirror, [contenteditable="true"], .bn-block-outer, .bn-block, .bn-block-content):is(:focus, :focus-visible) {
   outline: none !important;
