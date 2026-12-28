@@ -64,6 +64,20 @@ check("노션 방식 올가미 드래그 다중 블록 선택(layoutOnly 지원)
   && editorCss.includes(".kdj-bn-selected::after")
   && editorCss.includes(".kdj-bn-root.kdj-bn-has-selection .bn-side-menu")
   && editorCss.includes(".kdj-bn-root.kdj-bn-has-selection .kdj-callout:hover > .kdj-frame-bar:not(.is-open)"));
+check("콜아웃 테두리 클릭 선택 및 드래그 위치 이동",
+  lasso.includes("findCalloutBorderTarget")
+  && lasso.includes("isInCalloutBorderBand")
+  && lasso.includes("buildDragGhost")
+  && lasso.includes("updateDropTarget")
+  && lasso.includes("commitMove")
+  && lasso.includes("editor.transact")
+  && lasso.includes("kdj-bn-drag-ghost")
+  && lasso.includes("kdj-bn-drop-indicator")
+  && lasso.includes("is-border-hover")
+  && editorCss.includes(".kdj-bn-drag-ghost")
+  && editorCss.includes(".kdj-bn-drop-indicator")
+  && editorCss.includes(".kdj-callout.is-border-hover")
+  && editorCss.includes(".kdj-bn-dragging"));
 check("구 editor-src·vendor 번들 잔존 없음",
   !existsSync(new URL("../editor-src", import.meta.url))
   && !existsSync(new URL("../public/vendor/blocknote.js", import.meta.url))

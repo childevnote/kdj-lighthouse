@@ -302,6 +302,59 @@ h5.md-h, h6.md-h { font-size: 15px; }
   background: rgb(35 131 226 / 0.16);
   box-shadow: inset 0 0 0 1px rgb(35 131 226 / 0.42);
 }
+/* 콜아웃 테두리 클릭 선택 및 드래그 위치 이동 */
+.kdj-bn-root .kdj-bn-dragging { opacity: 0.35; }
+body.kdj-bn-is-dragging,
+body.kdj-bn-is-dragging * { cursor: grabbing !important; user-select: none !important; }
+body.kdj-bn-is-dragging .bn-side-menu { opacity: 0 !important; pointer-events: none; }
+.kdj-bn-drag-ghost {
+  position: fixed;
+  z-index: 110;
+  pointer-events: none;
+  opacity: 0.82;
+  overflow: hidden;
+  border-radius: var(--radius);
+  box-shadow: 0 14px 34px rgb(0 0 0 / 0.28);
+}
+.kdj-bn-drag-ghost > .kdj-callout {
+  display: block;
+  width: 100%;
+  margin: 0 !important;
+  padding: 14px 18px;
+  border-radius: var(--radius);
+  background: var(--muted);
+  border: 1px solid var(--border);
+  color: var(--foreground);
+  font-size: 16px;
+  line-height: 1.75;
+}
+.kdj-bn-drag-ghost :is(p, h1, h2, h3, h4, ul, ol, pre, blockquote, .bn-inline-content) { margin: 0; }
+.kdj-bn-drag-ghost .md-callout-body { color: var(--foreground); }
+.kdj-bn-drag-ghost .bn-block-content { padding: 3px 0; display: flex; }
+.kdj-bn-drag-ghost [data-content-type="checkListItem"] { padding: 2px 0; align-items: center; }
+.kdj-bn-drag-ghost [data-content-type="checkListItem"] > div:has(> input) { display: flex; align-items: center; height: 24px; }
+.kdj-bn-drag-badge {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(35 131 226 / 0.94);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.kdj-bn-drop-indicator {
+  position: fixed;
+  z-index: 105;
+  pointer-events: none;
+  display: none;
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(35 131 226 / 0.92);
+  box-shadow: 0 0 0 1px rgb(35 131 226 / 0.22);
+}
 .kdj-bn-upload-status {
   margin-bottom: var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
@@ -341,6 +394,11 @@ h5.md-h, h6.md-h { font-size: 15px; }
   margin: 4px 0; border-radius: var(--radius);
   background: var(--muted); border: 1px solid var(--border);
   padding: 14px 18px;
+  transition: border-color .12s ease;
+}
+.kdj-bn-root .kdj-callout.is-border-hover {
+  cursor: grab;
+  border-color: color-mix(in srgb, var(--foreground) 28%, var(--border));
 }
 .kdj-callout > .kdj-frame-bar {
   position: absolute; top: 8px; right: 10px; z-index: 5;
@@ -352,7 +410,7 @@ h5.md-h, h6.md-h { font-size: 15px; }
 .kdj-callout > .kdj-frame-bar.is-open {
   opacity: 1; pointer-events: auto;
 }
-.kdj-callout-slot { min-width: 0; }
+.kdj-callout-slot { min-width: 0; cursor: text; }
 .kdj-callout .bn-block-content { padding: 2px 0; }
 
 /* 컬럼 (2~5열) */
