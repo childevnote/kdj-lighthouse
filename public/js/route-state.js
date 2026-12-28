@@ -12,6 +12,7 @@ export const NOTE_CONFIG = {
   worklog: { label: "업무", view: "worklog", addLabel: "+ 일지 추가" },
   briefing: { label: "보고", view: "briefing", addLabel: "+ 보고 등록" },
   mail: { label: "메일", view: "mail", addLabel: "+ 메일 등록" },
+  memo: { label: "메모", view: "memo", addLabel: "+ 메모 추가" },
   // 관리 메뉴 성능 탭 안에 공통 노트 폼으로 임베드되는 주간 점검 기록
   admindoc: { label: "성능", view: "admindoc", addLabel: "+ 성능 기록 추가" },
 };

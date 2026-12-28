@@ -40,6 +40,13 @@
 .note-list-head--project, .note-item--project {
   grid-template-columns: 76px minmax(0, 1fr) 132px 96px 96px 96px 84px;
 }
+/* 날짜 컬럼 없는 메뉴(보고·묵상·CV·업무): 등록·수정날짜만 */
+.note-list-head--nodate, .note-item--nodate {
+  grid-template-columns: 76px minmax(0, 1fr) 96px 96px 84px;
+}
+.note-list-head--project.note-list-head--nodate, .note-item--project.note-item--nodate {
+  grid-template-columns: 76px minmax(0, 1fr) 132px 96px 96px 84px;
+}
 .note-col-kind { min-width: 0; }
 .note-col-kind .badge {
   display: inline-block; max-width: 100%; overflow: hidden;

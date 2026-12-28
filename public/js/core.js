@@ -50,18 +50,18 @@ export const TITLES = {
   home: "홈", stocks: "주식", assets: "자산", calendar: "일정", expenses: "지출",
   tx: "거래내역", reports: "리포트", qt: "묵상", sermon: "묵상",
   resume: "CV", project: "CV", worklog: "업무",
-  briefing: "보고", mail: "메일", admin: "관리", workout: "운동", admindoc: "성능",
+  briefing: "보고", mail: "기타", memo: "기타", admin: "관리", workout: "운동", admindoc: "성능",
 };
 export const ROUTES = {
   home: "/", stocks: "/stocks", assets: "/assets", calendar: "/schedule", expenses: "/expenses",
   tx: "/transactions", reports: "/reports", qt: "/qt", sermon: "/sermon",
   resume: "/resume", project: "/projects", worklog: "/worklog",
-  briefing: "/briefing", mail: "/mail", admin: "/admin", workout: "/workout", admindoc: "/admin?tab=docs",
+  briefing: "/briefing", mail: "/mail", memo: "/memo", admin: "/admin", workout: "/workout", admindoc: "/admin?tab=docs",
 };
 export const PATH_TO_VIEW = Object.fromEntries(Object.entries(ROUTES).map(([v, p]) => [p, v]));
 export const NOTE_VIEW_KIND = {
   qt: "qt", sermon: "sermon", resume: "resume", project: "project",
-  worklog: "worklog", briefing: "briefing", mail: "mail",
+  worklog: "worklog", briefing: "briefing", mail: "mail", memo: "memo",
 };
 
 const routerBridge = {

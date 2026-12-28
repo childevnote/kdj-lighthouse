@@ -827,7 +827,8 @@ export function skeletonHtml(view, opts = {}) {
     case "project":
     case "worklog":
     case "briefing":
-    case "mail": {
+    case "mail":
+    case "memo": {
       // 노트 목록 공통: pageHead(+종류 seg) → (수동 고정 카드) → 검색+필터 폼+추가 한 줄 → (설교 칩) → 목록 카드/표
       const pinnedCount = (() => {
         try {
@@ -838,7 +839,7 @@ export function skeletonHtml(view, opts = {}) {
       })();
       const pinnedSkel = Array.from({ length: pinnedCount }, () =>
         `<div class="card note-pinned-card note-pinned-skel" aria-hidden="true">${skelLine("180px", 16)}${skelLine("90px", 13)}</div>`).join("");
-      const withSeg = ["qt", "sermon", "resume", "project"].includes(view);
+      const withSeg = ["qt", "sermon", "resume", "project", "mail", "memo"].includes(view);
       const withChips = view === "sermon";
       const noteSkelSelect = (label, cls) => `<label class="note-filter-select ${cls}"><span class="note-filter-label">${label}</span><span class="skel skel-input note-filter-skel"></span></label>`;
       const noteToolbarSkel = `<div class="note-filter-toolbar">
@@ -888,7 +889,8 @@ const SHELL_HEADS = {
   project: ["CV", "이력서와 프로젝트 기록"],
   worklog: ["업무", "업무 기록과 일일 업무일지"],
   briefing: ["보고", "아침 브리핑 기록"],
-  mail: ["메일", "메일 정리 기록"],
+  mail: ["기타", "메일 정리 기록과 메모"],
+  memo: ["기타", "메일 정리 기록과 메모"],
   admin: ["관리", "사이트 상태·데이터와 보안 관리"],
   workout: ["운동", "DAY 1부터 DAY 6까지 순서대로 진행합니다."],
 };
@@ -897,6 +899,8 @@ const SHELL_NOTE_SWITCH = {
   sermon: [["qt", "매일묵상"], ["sermon", "설교노트"]],
   resume: [["resume", "이력서"], ["project", "프로젝트"]],
   project: [["resume", "이력서"], ["project", "프로젝트"]],
+  mail: [["mail", "메일"], ["memo", "메모"]],
+  memo: [["mail", "메일"], ["memo", "메모"]],
 };
 const SHELL_ADMIN_TABS = [
   { id: "status", label: "현황" }, { id: "data", label: "데이터" },

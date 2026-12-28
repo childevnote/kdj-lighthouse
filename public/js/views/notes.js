@@ -15,6 +15,10 @@ import { NOTE_CONFIG, noteState, initGlobalNotesSearch } from "../route-state.js
 import { buildExportContent, exportFilename, downloadTextFile } from "../note-export.js";
 export { NOTE_CONFIG, noteState, initGlobalNotesSearch };
 
+// 날짜 컬럼을 두지 않는 메뉴 (등록날짜·수정날짜와 중복, 2026-12-28).
+// 메일·메모(기타)와 성능 기록은 범위 밖이라 날짜 컬럼 유지.
+const NOTE_NO_DATE_KINDS = new Set(["briefing", "qt", "sermon", "resume", "project", "worklog"]);
+
 // 편집기(148KB)는 노트 상세 진입 시에만 동적 로드한다 (초기 번들에서 분리).
 // 목록 진입 시 프리페치해 상세 전환 체감 지연을 없앤다.
 let editorModulePromise = null;
@@ -98,6 +102,7 @@ function hydrateNoteUrl(kind, st) {
   if (st.sort && !["title", "date", "created", "updated", "body_len"].includes(st.sort)
       && !st.sort.startsWith("col:"))
     st.sort = null;
+  if (NOTE_NO_DATE_KINDS.has(kind) && st.sort === "date") st.sort = null; // 날짜 컬럼 제거 메뉴 — 옛 URL 정렬 무시
 }
 function syncNoteUrl(kind, st) {
   if (st.mode !== "list") return;
@@ -214,7 +219,8 @@ function columnCellHtml(col, n, readOnly = false) {
 }
 const noteGridStyle = (kind, st) => {
   const cols = st.columns || [];
-  if (!cols.length && kind !== "project" && kind !== "admindoc") return "";
+  const noDate = NOTE_NO_DATE_KINDS.has(kind);
+  if (!cols.length && kind !== "project" && kind !== "admindoc" && !noDate) return "";
   const isAdminDoc = kind === "admindoc";
   const parts = ["76px"];
   if (!isAdminDoc) parts.push("minmax(160px, 1fr)");
@@ -225,8 +231,9 @@ const noteGridStyle = (kind, st) => {
     parts.push(`${w}px`);
     colMinW += w;
   }
-  parts.push("96px", "96px", "96px", "84px");
-  const minW = 76 + (isAdminDoc ? 0 : 160) + (kind === "project" ? 132 : 0) + colMinW + 96 * 3 + 84
+  if (!noDate) parts.push("96px");
+  parts.push("96px", "96px", "84px");
+  const minW = 76 + (isAdminDoc ? 0 : 160) + (kind === "project" ? 132 : 0) + colMinW + 96 * (noDate ? 2 : 3) + 84
     + (parts.length - 1) * 14;
   return ` style="--note-grid:${parts.join(" ")};--note-minw:${minW}px"`;
 };
@@ -312,7 +319,7 @@ function noteItemHtml(kind, n, seq, st) {
   const badges = noteBadges(kind, n, st);
   const isAdminDoc = kind === "admindoc";
   return `
-    <div class="note-item ${isAdminDoc ? "note-item--admindoc " : ""}${kind === "project" ? "note-item--project " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}"${noteGridStyle(kind, st)}>
+    <div class="note-item ${isAdminDoc ? "note-item--admindoc " : ""}${kind === "project" ? "note-item--project " : ""}${NOTE_NO_DATE_KINDS.has(kind) ? "note-item--nodate " : ""}${st.selected.has(n.id) ? "selected" : ""}" data-note="${n.id}"${noteGridStyle(kind, st)}>
       ${noteCheckHtml(n, seq, st, kind)}
       ${isAdminDoc ? "" : `<div class="event-main">
         <div class="note-title-row"><div class="event-title">${esc(n.title)}</div>${notePinButtonHtml(n, kind)}</div>
@@ -321,7 +328,7 @@ function noteItemHtml(kind, n, seq, st) {
       </div>`}
       ${kind === "project" ? `<div class="note-col-kind"><span class="badge tag-gray">${esc(projectGroupOf(n))}</span></div>` : ""}
       ${(st.columns || []).map((c) => columnCellHtml(c, n, isAdminDoc)).join("")}
-      <div class="note-col-date col-note-date">${n.date ? esc(n.date) : "—"}</div>
+      ${NOTE_NO_DATE_KINDS.has(kind) ? "" : `<div class="note-col-date col-note-date">${n.date ? esc(n.date) : "—"}</div>`}
       <div class="note-col-date col-created">${noteCreated(n)}</div>
       <div class="note-col-date col-updated">${noteUpdated(n)}</div>
       <div class="note-col-len">${num(n.body_len, 0)}자</div>
@@ -336,10 +343,10 @@ const NOTE_COLUMNS = [
   { key: "updated", label: "수정날짜", cls: "col-updated" },
   { key: "body_len", label: "본문 길이", cls: "note-col-len" },
 ];
+// 업무 목록은 날짜 컬럼을 두지 않는다 (등록날짜·수정날짜와 중복, 2026-12-28)
 const WORKLOG_COLUMNS = [
   { key: "title", label: "제목" },
   { key: "tag", label: "종류", filter: true },
-  { key: "date", label: "날짜" },
   { key: "created", label: "등록날짜", cls: "col-date-meta" },
   { key: "updated", label: "수정날짜", cls: "col-date-meta" },
   { key: "body_len", label: "본문 길이", cls: "note-table-len" },
@@ -386,7 +393,7 @@ function customColumnHeadHtml(st, col, { readOnly = false } = {}) {
     aria-label="${esc(col.label)} 컬럼 삭제">×</button></div>`;
 }
 const noteListHeadHtml = (kind, st) => `
-  <div class="note-list-head ${kind === "admindoc" ? "note-list-head--admindoc " : ""}${kind === "project" ? "note-list-head--project" : ""}"${noteGridStyle(kind, st)}>
+  <div class="note-list-head ${kind === "admindoc" ? "note-list-head--admindoc " : ""}${kind === "project" ? "note-list-head--project " : ""}${NOTE_NO_DATE_KINDS.has(kind) ? "note-list-head--nodate" : ""}"${noteGridStyle(kind, st)}>
     <span></span>
     ${kind === "admindoc" ? "" : `<span>${sortHeadHtml(st, NOTE_COLUMNS[0])}</span>`}
     ${kind === "project" ? `<span class="note-col-kind">${kindFilterHeadHtml({
@@ -394,7 +401,7 @@ const noteListHeadHtml = (kind, st) => `
       current: st.group, total: (st.groups || []).reduce((a, g) => a + g.c, 0) || st.totalAll,
     })}</span>` : ""}
     ${(st.columns || []).map((c) => `<span class="note-col-custom">${customColumnHeadHtml(st, c, { readOnly: kind === "admindoc" })}</span>`).join("")}
-    ${NOTE_COLUMNS.slice(1).map((c) => `<span class="${c.cls || ""}">${sortHeadHtml(st, c)}</span>`).join("")}
+    ${NOTE_COLUMNS.slice(1).filter((c) => c.key !== "date" || !NOTE_NO_DATE_KINDS.has(kind)).map((c) => `<span class="${c.cls || ""}">${sortHeadHtml(st, c)}</span>`).join("")}
   </div>`;
 
 // 선택 도구바: 하나라도 선택되면 개수·전체선택·선택 해제·선택삭제 표시
@@ -466,7 +473,6 @@ function paintNoteList(kind, el, st) {
         <td class="note-table-title"><div class="note-title-row"><span>${esc(n.title)}</span>${notePinButtonHtml(n)}</div>${n.snippet ? `<div class="cell-sub search-snippet">${esc(cleanSnippet(n.snippet))}</div>` : ""}</td>
         <td class="note-table-tags">${pills || "—"}</td>
         ${(st.columns || []).map((c) => `<td class="note-col-custom">${columnCellHtml(c, n)}</td>`).join("")}
-        <td>${n.date ? esc(n.date) : "—"}</td>
         <td class="note-table-date col-date-meta">${noteCreated(n)}</td>
         <td class="note-table-date col-date-meta">${noteUpdated(n)}</td>
         <td class="note-table-len">${num(n.body_len, 0)}자</td>
@@ -1515,6 +1521,8 @@ export async function renderNotes(kind) {
     sermon: [["qt", "매일묵상"], ["sermon", "설교노트"]],
     resume: [["resume", "이력서"], ["project", "프로젝트"]],
     project: [["resume", "이력서"], ["project", "프로젝트"]],
+    mail: [["mail", "메일"], ["memo", "메모"]],
+    memo: [["mail", "메일"], ["memo", "메모"]],
   };
   const switchTabs = KIND_SWITCH[kind]
     ? segTabs(KIND_SWITCH[kind].map(([id, label]) => ({ id, label })), kind,
@@ -1526,7 +1534,8 @@ export async function renderNotes(kind) {
     project: ["CV", "이력서와 프로젝트 기록"],
     worklog: ["업무", "업무 기록과 일일 업무일지"],
     briefing: ["보고", "아침 브리핑 기록"],
-    mail: ["메일", "메일 정리 기록"],
+    mail: ["기타", "메일 정리 기록과 메모"],
+    memo: ["기타", "메일 정리 기록과 메모"],
     admindoc: ["성능", "주간 컨디션·인프라·성능 실측 기록"],
   };
   const withChips = kind === "sermon"; // 프로젝트·업무·메일 라디오 칩 제거 (2026-12-23)
@@ -1649,4 +1658,5 @@ export const renderProject = () => renderNotes("project");
 export const renderWorklog = () => renderNotes("worklog");
 export const renderBriefing = () => renderNotes("briefing");
 export const renderMail = () => renderNotes("mail");
+export const renderMemo = () => renderNotes("memo");
 export const renderAdminDoc = () => renderNotes("admindoc");

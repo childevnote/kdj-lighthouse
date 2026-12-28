@@ -87,7 +87,7 @@ check("앱 진입 즉시 고정 셸 표시 (지연 타이머 없음)",
 const SHELL_TITLES = {
   home: "홈", stocks: "주식", tx: "거래내역", reports: "리포트", assets: "자산",
   calendar: "일정", expenses: "지출", qt: "묵상", sermon: "묵상", resume: "CV",
-  project: "CV", worklog: "업무", briefing: "보고", mail: "메일",
+  project: "CV", worklog: "업무", briefing: "보고", mail: "기타", memo: "기타",
   admin: "관리", workout: "운동",
 };
 for (const [view, title] of Object.entries(SHELL_TITLES)) {
@@ -101,6 +101,8 @@ for (const [view, title] of Object.entries(SHELL_TITLES)) {
 check("셸 탭: 주식·노트·관리·운동·일정 고정 탭 즉시 표시",
   viewShellHtml("stocks").includes("data-shell-stock") &&
   viewShellHtml("qt").includes("data-shell-note-kind") &&
+  viewShellHtml("mail").includes("data-shell-note-kind") &&
+  viewShellHtml("memo").includes("data-shell-note-kind") &&
   viewShellHtml("admin").includes("data-shell-admin-tab") &&
   viewShellHtml("workout").includes("data-shell-workout-tab") &&
   viewShellHtml("calendar").includes("data-shell-cal-mode"));

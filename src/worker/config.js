@@ -94,7 +94,7 @@ export const EVENT_DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/;
 export const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const EVENT_PRIORITIES = new Set(["중요도1", "중요도2", "기록"]);
 export const EVENT_FOCUSES = new Set(["집중", "여유"]);
-export const NOTE_KINDS = new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail", "admindoc"]);
+export const NOTE_KINDS = new Set(["qt", "sermon", "resume", "project", "worklog", "briefing", "mail", "memo", "admindoc"]);
 export const SETTING_KEY_RE = /^[a-z0-9_.-]{1,64}$/i;
 
 // 설정 키 정본 목록 (RULES.md). 범용 settings API는 아래 키만 쓴다.

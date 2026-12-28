@@ -762,6 +762,14 @@ const readText = (relPath) => {
   // 컬럼 헤더 + 정렬
   check("목록 컬럼 헤더", notes.includes("noteListHeadHtml") && notes.includes("NOTE_COLUMNS"));
   check("업무 표 정렬 헤더", notes.includes("WORKLOG_COLUMNS") && notes.includes("data-sort"));
+  const worklogCols = notes.slice(notes.indexOf("const WORKLOG_COLUMNS"), notes.indexOf("];", notes.indexOf("const WORKLOG_COLUMNS")));
+  check("업무 목록 날짜 컬럼 없음 (등록·수정날짜만)",
+    !worklogCols.includes('{ key: "date"') && worklogCols.includes('{ key: "created"')
+    && worklogCols.includes('{ key: "updated"'));
+  check("보고·묵상·CV·업무 날짜 컬럼 없음 (메일·메모 유지)",
+    notes.includes('NOTE_NO_DATE_KINDS = new Set(["briefing", "qt", "sermon", "resume", "project", "worklog"])')
+    && notes.includes("NOTE_NO_DATE_KINDS.has(kind) && st.sort === \"date\"")
+    && css.includes(".note-item--nodate"));
   check("정렬 순환 기본→오름→내림→기본", notes.includes('st.sort = key; st.sortDir = "asc"') && notes.includes('st.sortDir === "asc") st.sortDir = "desc"') && notes.includes("st.sort = null"));
   check("서버 정렬 화이트리스트", worker.includes("SORT_EXPR") && worker.includes('url.searchParams.get("sort")'));
   check("모바일 업무 등록/수정 열 숨김", css.includes(".note-table .col-date-meta { display: none; }"));

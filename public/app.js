@@ -45,6 +45,7 @@ const renderers = {
   worklog: lazyNote("renderWorklog"),
   briefing: lazyNote("renderBriefing"),
   mail: lazyNote("renderMail"),
+  memo: lazyNote("renderMemo"),
   admin: lazyView("admin", loadAdmin, "renderAdmin"),
   workout: renderWorkout,
 };
@@ -119,7 +120,7 @@ const MOBILE_GROUPS = [
 ];
 const mobileGroupViews = (g) => g.items;
 // 주식 하위 화면은 자산 > 주식으로 판정
-const MENU_ALIAS = { sermon: "qt", project: "resume" };
+const MENU_ALIAS = { sermon: "qt", project: "resume", memo: "mail" };
 const mobileSubView = (view) =>
   STOCK_GROUP.has(view) ? "stocks" : (MENU_ALIAS[view] || view);
 const mobileGroupOf = (view) =>

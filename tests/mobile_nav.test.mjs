@@ -16,7 +16,7 @@ check("일정 그룹 = 일정+운동+업무일지",
   app.includes('items: ["calendar", "workout", "worklog"]'));
 check("자산 그룹 = 주식+자산+지출",
   app.includes('items: ["stocks", "assets", "expenses"]'));
-check("기록 그룹 = 보고/묵상/CV/메일 (3단 없음)",
+check("기록 그룹 = 보고/묵상/CV/기타 (3단 없음)",
   app.includes('"briefing", "qt", "resume", "mail"')
   && !app.includes('id: "devotion"'));
 check("관리 그룹 = 관리", app.includes('items: ["admin"]'));
@@ -47,13 +47,16 @@ check("safe-area 반영", mobileBlock.includes("env(safe-area-inset-bottom)"));
 check("활성 그룹 표시 스타일", mobileBlock.includes(".mobile-mainnav button.active"));
 check("활성 하위 탭 표시 스타일", mobileBlock.includes(".mobile-mainnav.sub-mode .mobile-subtab.active"));
 
-// 메뉴명 변경·통합 (자산/보고/묵상/CV/메일, 설교노트·프로젝트 메뉴 없음)
+// 메뉴명 변경·통합 (자산/보고/묵상/CV/기타, 설교노트·프로젝트·메모 메뉴 없음)
 const core = readFileSync(new URL("../public/js/core.js", import.meta.url), "utf8");
 check("메뉴명 변경·통합", html.includes(">자산</button>") && html.includes(">보고</button>")
-  && html.includes(">묵상</button>") && html.includes(">CV</button>") && html.includes(">메일</button>")
+  && html.includes(">묵상</button>") && html.includes(">CV</button>") && html.includes(">기타</button>")
   && !html.includes('data-view="sermon"') && !html.includes('data-view="project"')
+  && !html.includes('data-view="memo"') && html.includes('id="view-memo"')
   && core.includes('assets: "자산"') && core.includes('briefing: "보고"')
-  && core.includes('qt: "묵상"') && core.includes('resume: "CV"') && core.includes('mail: "메일"'));
+  && core.includes('qt: "묵상"') && core.includes('resume: "CV"') && core.includes('mail: "기타"')
+  && core.includes('memo: "기타"') && core.includes('memo: "/memo"')
+  && app.includes('memo: "mail"') && app.includes('renderMemo'));
 
 // 슬라이딩 인디케이터 연동
 check("모바일 메인 바 인디케이터 동기화", motion.includes(".mobile-mainnav"));

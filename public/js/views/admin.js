@@ -65,7 +65,7 @@ const adminBarOpts = (unit = "건") => ({
 
 const KIND_LABELS = {
   qt: "매일묵상", sermon: "설교노트", resume: "이력서", project: "프로젝트",
-  worklog: "업무", briefing: "보고", mail: "메일", admindoc: "성능",
+  worklog: "업무", briefing: "보고", mail: "메일", memo: "메모", admindoc: "성능",
 };
 
 
@@ -629,7 +629,7 @@ function bindShortcut() {
 // ---------- DB 용량 관리 ----------
 const NOTE_KIND_ROUTE = {
   qt: "/qt", sermon: "/sermon", resume: "/resume", project: "/projects",
-  worklog: "/worklog", briefing: "/briefing", mail: "/mail", admindoc: "/admin?tab=docs",
+  worklog: "/worklog", briefing: "/briefing", mail: "/mail", memo: "/memo", admindoc: "/admin?tab=docs",
 };
 let storageData = null;
 const FILES_SHOWN = 2; // 파일 큰 순 목록은 기본 2개만, 펼치기로 전체

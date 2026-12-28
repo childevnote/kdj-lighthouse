@@ -122,6 +122,26 @@ check("메일 정리 삭제", r.status === 200 && r.data.changes === 1);
 r = await call("DELETE", `/api/notes/${briefingId}`);
 check("브리핑 삭제", r.status === 200 && r.data.changes === 1);
 
+// 메모 kind (기타 메뉴 메모 탭)
+r = await call("POST", "/api/notes", {
+  kind: "memo", title: "Marvel 시청 순서", date: "2026-12-28",
+  meta: {}, body: "- [x] 캡틴 마블 (1995)\n- [ ] 아이언맨 (2010)",
+});
+check("메모 등록", r.status === 200 && r.data.id > 0, JSON.stringify(r.data));
+const memoId = r.data.id;
+r = await call("GET", "/api/notes?kind=memo");
+check("메모 목록", r.data.notes.length === 1 && r.data.notes[0].kind === "memo"
+  && r.data.notes[0].title === "Marvel 시청 순서");
+r = await call("GET", `/api/notes/${memoId}`);
+check("메모 상세 체크박스 본문 유지", r.data.body.includes("- [x] 캡틴 마블"));
+r = await call("PUT", `/api/notes/${memoId}`, {
+  title: "Marvel 시청 순서", date: "2026-12-28", meta: {},
+  body: "- [x] 캡틴 마블 (1995)\n- [x] 아이언맨 (2010)",
+});
+check("메모 수정", r.status === 200 && r.data.changes === 1);
+r = await call("DELETE", `/api/notes/${memoId}`);
+check("메모 삭제", r.status === 200 && r.data.changes === 1);
+
 // 파일 API (노션 이관 이미지/pdf)
 sqlite.prepare("INSERT INTO files (user_id, name, mime, size, data, source_ref) VALUES (1, ?, ?, ?, ?, ?)")
   .run("테스트.png", "image/png", 4, Buffer.from([137, 80, 78, 71]).toString("base64"), "uuid-1");
