@@ -306,7 +306,8 @@ h5.md-h, h6.md-h { font-size: 15px; }
 .kdj-bn-root .kdj-bn-dragging { opacity: 0.35; }
 body.kdj-bn-is-dragging,
 body.kdj-bn-is-dragging * { cursor: grabbing !important; user-select: none !important; }
-body.kdj-bn-is-dragging .bn-side-menu { opacity: 0 !important; pointer-events: none; }
+body.kdj-bn-is-dragging .bn-side-menu,
+body.kdj-bn-is-dragging .kdj-callout > .kdj-frame-bar { opacity: 0 !important; pointer-events: none; }
 .kdj-bn-drag-ghost {
   position: fixed;
   z-index: 110;
@@ -347,13 +348,44 @@ body.kdj-bn-is-dragging .bn-side-menu { opacity: 0 !important; pointer-events: n
 }
 .kdj-bn-drop-indicator {
   position: fixed;
-  z-index: 105;
+  z-index: 107;
   pointer-events: none;
   display: none;
   height: 3px;
   border-radius: 999px;
   background: rgb(35 131 226 / 0.92);
   box-shadow: 0 0 0 1px rgb(35 131 226 / 0.22);
+}
+.kdj-bn-drop-box {
+  position: fixed;
+  z-index: 106;
+  pointer-events: none;
+  display: none;
+  border-radius: var(--radius);
+  border: 2px solid rgb(35 131 226 / 0.88);
+  background: rgb(35 131 226 / 0.11);
+}
+.kdj-bn-drop-label {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(35 131 226 / 0.94);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.kdj-bn-drop-parent-ring {
+  position: fixed;
+  z-index: 105;
+  pointer-events: none;
+  display: none;
+  border-radius: var(--radius);
+  border: 1.5px solid rgb(35 131 226 / 0.45);
+  background: rgb(35 131 226 / 0.04);
 }
 .kdj-bn-upload-status {
   margin-bottom: var(--sp-2);
@@ -396,6 +428,8 @@ body.kdj-bn-is-dragging .bn-side-menu { opacity: 0 !important; pointer-events: n
   padding: 14px 18px;
   transition: border-color .12s ease;
 }
+.kdj-bn-root .kdj-callout .kdj-callout { background: var(--card); }
+.kdj-bn-root .kdj-callout .kdj-callout .kdj-callout { background: var(--muted); }
 .kdj-bn-root .kdj-callout.is-border-hover {
   cursor: grab;
   border-color: color-mix(in srgb, var(--foreground) 28%, var(--border));

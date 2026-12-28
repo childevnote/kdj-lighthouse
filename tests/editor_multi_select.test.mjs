@@ -78,6 +78,19 @@ check("콜아웃 테두리 클릭 선택 및 드래그 위치 이동",
   && editorCss.includes(".kdj-bn-drop-indicator")
   && editorCss.includes(".kdj-callout.is-border-hover")
   && editorCss.includes(".kdj-bn-dragging"));
+check("콜아웃 중첩(콜아웃 내부·토글제목/일반토글 하위) 드롭 및 원본 보존",
+  lasso.includes("resolveCalloutDrop")
+  && lasso.includes("resolveChildrenDrop")
+  && lasso.includes("getToggleParts")
+  && lasso.includes("expandToggleId")
+  && lasso.includes("shouldRestoreSrcEmpty")
+  && lasso.includes("콜아웃 안에 넣기")
+  && lasso.includes("토글 안에 넣기")
+  && lasso.includes("const freshClones = blocks.map((b) => cloneBlockForInsert(b, false))")
+  && editorCss.includes(".kdj-bn-drop-box")
+  && editorCss.includes(".kdj-bn-drop-label")
+  && editorCss.includes(".kdj-bn-drop-parent-ring")
+  && editorCss.includes(".kdj-bn-root .kdj-callout .kdj-callout"));
 check("구 editor-src·vendor 번들 잔존 없음",
   !existsSync(new URL("../editor-src", import.meta.url))
   && !existsSync(new URL("../public/vendor/blocknote.js", import.meta.url))

@@ -88,12 +88,41 @@ function collectSubtreeIds(block, out = new Set()) {
   return out;
 }
 
-function getSiblingBoxEls(rootEl, editor, parentId) {
-  if (!parentId) return getTopBlockEls(rootEl);
-  const parentEl = rootEl.querySelector(`[data-id="${CSS.escape(parentId)}"]`);
-  const group = parentEl?.querySelector(":scope > .bn-block-group, :scope > div > .bn-block-group, .bn-block-group");
-  if (!group) return [];
-  return [...group.children].map(getBlockBoxEl).filter((el) => !!el?.dataset?.id);
+function isEmptyPlaceholder(block) {
+  return block?.type === "paragraph"
+    && (!block.content || block.content.length === 0)
+    && (!block.children || block.children.length === 0);
+}
+
+function getCalloutGroupEl(calloutEl) {
+  const slot = calloutEl?.querySelector(":scope > .kdj-callout-slot");
+  if (!slot) return null;
+  return slot.querySelector(":scope > [data-node-view-content-react]") || slot;
+}
+
+function getToggleParts(el) {
+  if (!el) return null;
+  const frame = el.querySelector(":scope > .bn-block > .bn-toggle-frame");
+  if (!frame) return null;
+  const btn = frame.querySelector(":scope > .bn-toggle-button");
+  const slot = frame.querySelector(":scope > .bn-toggle-slot");
+  const content = slot?.querySelector(":scope > .bn-block-content");
+  const group = slot?.querySelector(":scope > .bn-block-group");
+  if (!content) return null;
+  const isToggle = content.dataset?.isToggleable === "true" || content.dataset?.contentType === "toggleListItem";
+  if (!isToggle) return null;
+  return {
+    frame,
+    btn,
+    content,
+    group,
+    expanded: btn ? btn.getAttribute("aria-expanded") !== "false" : true,
+  };
+}
+
+function getDirectChildBoxEls(groupEl) {
+  if (!groupEl) return [];
+  return [...groupEl.children].map(getBlockBoxEl).filter((el) => !!el?.dataset?.id);
 }
 
 function isInCalloutBorderBand(calloutEl, x, y) {
@@ -155,10 +184,12 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
   let marqueeEl = null;
   let mode = null; // null | "lasso" | "move"
   let pendingLasso = false;
-  let pendingMove = null; // { anchorId, dragIds, parentId, anchorEl, anchorRect, startX, startY, offsetX, offsetY }
+  let pendingMove = null; // { anchorId, dragIds, anchorEl, anchorRect, startX, startY, offsetX, offsetY }
   let ghostEl = null;
   let indicatorEl = null;
-  let dropTarget = null; // { targetId, placement, lineY, left, width }
+  let dropBoxEl = null;
+  let dropRingEl = null;
+  let dropTarget = null;
   let hoverBorderEl = null;
   let startX = 0;
   let startY = 0;
@@ -202,11 +233,21 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
     marqueeEl = null;
   };
 
+  const hideDropOverlays = () => {
+    if (indicatorEl) indicatorEl.style.display = "none";
+    if (dropBoxEl) dropBoxEl.style.display = "none";
+    if (dropRingEl) dropRingEl.style.display = "none";
+  };
+
   const removeMoveUi = () => {
     ghostEl?.remove();
     ghostEl = null;
     indicatorEl?.remove();
     indicatorEl = null;
+    dropBoxEl?.remove();
+    dropBoxEl = null;
+    dropRingEl?.remove();
+    dropRingEl = null;
     for (const el of rootEl.querySelectorAll(".kdj-bn-dragging")) {
       el.classList.remove("kdj-bn-dragging");
     }
@@ -283,15 +324,202 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
     return ghost;
   };
 
-  const wouldOrderChange = (siblings, dragIdSet, targetId, placement) => {
-    const beforeIds = siblings.map((b) => b.id);
+  const sameSliceAt = (arr, sub, startIdx) =>
+    sub.every((id, i) => arr[startIdx + i] === id);
+
+  const wouldTreeChange = (dragIds, target) => {
+    if (!target) return false;
+    const dragIdSet = new Set(dragIds);
+    if (target.placement === "into") {
+      const container = editor.getBlock(target.targetId);
+      if (!container) return false;
+      const kids = (container.children || []).map((b) => b.id);
+      if (!kids.length) return true;
+      const allInSame = dragIds.every((id) => kids.includes(id));
+      if (!allInSame) return true;
+      const ordered = kids.filter((id) => dragIdSet.has(id));
+      if (target.intoPos === "start") return !sameSliceAt(kids, ordered, 0);
+      return !sameSliceAt(kids, ordered, kids.length - ordered.length);
+    }
+    const targetLoc = findBlockLocation(editor.document, target.targetId);
+    if (!targetLoc) return false;
+    const beforeIds = targetLoc.siblings.map((b) => b.id);
+    if (!dragIds.every((id) => beforeIds.includes(id))) return true;
     const moved = beforeIds.filter((id) => dragIdSet.has(id));
     const remaining = beforeIds.filter((id) => !dragIdSet.has(id));
-    const idx = remaining.indexOf(targetId);
+    const idx = remaining.indexOf(target.targetId);
     if (idx < 0) return false;
-    const insertAt = placement === "after" ? idx + 1 : idx;
+    const insertAt = target.placement === "after" ? idx + 1 : idx;
     const afterIds = [...remaining.slice(0, insertAt), ...moved, ...remaining.slice(insertAt)];
     return afterIds.some((id, i) => id !== beforeIds[i]);
+  };
+
+  const makeBoxDrop = (targetId, intoPos, rect, label, opts = {}) => ({
+    kind: "box",
+    targetId,
+    placement: "into",
+    intoPos,
+    boxRect: rect,
+    label,
+    expandToggleId: opts.expandToggleId || null,
+  });
+
+  const makeLineDrop = (targetId, placement, lineY, left, width, parentRect = null) => ({
+    kind: "line",
+    targetId,
+    placement,
+    lineY,
+    left,
+    width,
+    parentRect,
+  });
+
+  const resolveChildrenDrop = (groupEl, x, y, blocked, containerRect, containerId = null, containerType = null) => {
+    const rawItems = getDirectChildBoxEls(groupEl)
+      .map((el) => ({ el, id: el.dataset?.id, rect: el.getBoundingClientRect() }))
+      .filter((item) => item.id && !blocked.has(item.id) && (item.rect.width > 0 || item.rect.height > 0));
+
+    if (!rawItems.length) return null;
+
+    // 1) 커서가 직접 올라가 있는 자식 블록(토글/콜아웃/일반 블록) 우선 판정
+    for (let i = 0; i < rawItems.length; i++) {
+      const cur = rawItems[i];
+      const r = cur.rect;
+      const hitLeft = containerRect ? containerRect.left : r.left;
+      const hitRight = containerRect ? containerRect.right : r.right;
+      if (x < hitLeft || x > hitRight) continue;
+      if (y < r.top || y > r.bottom) continue;
+
+      // 1-a) 중첩 콜아웃: 상·하 가장자리는 앞/뒤, 내부는 재귀 탐색(또는 콜아웃 안에 넣기)
+      if (cur.el.classList.contains("kdj-callout")) {
+        const edge = Math.min(12, Math.max(6, Math.round(r.height * 0.22)));
+        if (y <= r.top + edge) {
+          const prev = i > 0 ? rawItems[i - 1] : null;
+          const lineY = prev ? (prev.rect.bottom + r.top) / 2 : r.top - 2;
+          return makeLineDrop(cur.id, "before", lineY, r.left, r.width, containerRect);
+        }
+        if (y >= r.bottom - edge) {
+          const next = i < rawItems.length - 1 ? rawItems[i + 1] : null;
+          const lineY = next ? (r.bottom + next.rect.top) / 2 : r.bottom + 2;
+          return makeLineDrop(cur.id, "after", lineY, r.left, r.width, containerRect);
+        }
+        return resolveCalloutDrop(cur.el, x, y, blocked);
+      }
+
+      // 1-b) 토글 제목(heading[isToggleable=true]) / 일반 토글(toggleListItem)
+      const tog = getToggleParts(cur.el);
+      if (tog) {
+        const fr = tog.frame.getBoundingClientRect();
+        const cr = tog.content.getBoundingClientRect();
+        const headerTop = fr.top;
+        const headerBottom = cr.bottom;
+        const headerH = Math.max(20, headerBottom - headerTop);
+        const edge = Math.min(7, Math.max(4, Math.round(headerH * 0.2)));
+        if (y <= headerTop + edge) {
+          const prev = i > 0 ? rawItems[i - 1] : null;
+          const lineY = prev ? (prev.rect.bottom + r.top) / 2 : headerTop - 2;
+          return makeLineDrop(cur.id, "before", lineY, fr.left, fr.width, containerRect);
+        }
+        if (y <= headerBottom - edge) {
+          return makeBoxDrop(
+            cur.id,
+            "start",
+            { left: fr.left, top: headerTop, width: fr.width, height: headerH },
+            "토글 안에 넣기",
+            { expandToggleId: !tog.expanded ? cur.id : null },
+          );
+        }
+        if (tog.expanded && tog.group) {
+          const gr = tog.group.getBoundingClientRect();
+          if (gr.height > 0 && y >= gr.top) {
+            const inner = resolveChildrenDrop(tog.group, x, y, blocked, {
+              left: fr.left,
+              top: headerTop,
+              right: fr.right,
+              bottom: fr.bottom,
+              width: fr.width,
+              height: fr.height,
+            }, cur.id, "toggle");
+            if (inner) return inner;
+          }
+        }
+        if (y <= headerBottom) {
+          return makeBoxDrop(
+            cur.id,
+            "start",
+            { left: fr.left, top: headerTop, width: fr.width, height: headerH },
+            "토글 안에 넣기",
+            { expandToggleId: !tog.expanded ? cur.id : null },
+          );
+        }
+        const next = i < rawItems.length - 1 ? rawItems[i + 1] : null;
+        const lineY = next ? (r.bottom + next.rect.top) / 2 : r.bottom + 2;
+        return makeLineDrop(cur.id, "after", lineY, fr.left, fr.width, containerRect);
+      }
+
+      // 1-c) 컨테이너(콜아웃/토글) 안 일반 블록 → 들여쓰기된 수평 드롭선
+      if (containerRect) {
+        if (y < r.top + r.height / 2) {
+          const prev = i > 0 ? rawItems[i - 1] : null;
+          const lineY = prev ? (prev.rect.bottom + r.top) / 2 : r.top - 2;
+          return makeLineDrop(cur.id, "before", lineY, r.left, r.width, containerRect);
+        }
+        const next = i < rawItems.length - 1 ? rawItems[i + 1] : null;
+        const lineY = next ? (r.bottom + next.rect.top) / 2 : r.bottom + 2;
+        return makeLineDrop(cur.id, "after", lineY, r.left, r.width, containerRect);
+      }
+    }
+
+    // 2) 콜아웃/토글 내부 빈 영역(패딩·하단 여백) → 해당 컨테이너 안에 넣기
+    if (containerId && containerRect) {
+      return makeBoxDrop(
+        containerId,
+        "end",
+        containerRect,
+        containerType === "toggle" ? "토글 안에 넣기" : "콜아웃 안에 넣기",
+      );
+    }
+
+    // 3) 최상위 블록 사이/바깥 여백 → 가장 가까운 최상위 형제 앞/뒤
+    for (let i = 0; i < rawItems.length; i++) {
+      const cur = rawItems[i];
+      const mid = cur.rect.top + cur.rect.height / 2;
+      if (y < mid) {
+        const prev = i > 0 ? rawItems[i - 1] : null;
+        const lineY = prev ? (prev.rect.bottom + cur.rect.top) / 2 : cur.rect.top - 2;
+        return makeLineDrop(cur.id, "before", lineY, cur.rect.left, cur.rect.width);
+      }
+    }
+    const last = rawItems[rawItems.length - 1];
+    return makeLineDrop(last.id, "after", last.rect.bottom + 2, last.rect.left, last.rect.width);
+  };
+
+  const resolveCalloutDrop = (calloutEl, x, y, blocked) => {
+    const id = calloutEl.dataset?.id;
+    const r = calloutEl.getBoundingClientRect();
+    const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    const block = id ? editor.getBlock(id) : null;
+    const slot = calloutEl.querySelector(":scope > .kdj-callout-slot");
+    const sr = slot?.getBoundingClientRect();
+    const onlyEmpty = !!block && block.children?.length === 1 && isEmptyPlaceholder(block.children[0]);
+
+    // 패딩(좌우 테두리 안쪽) 또는 빈 콜아웃은 바로 "콜아웃 안에 넣기"
+    const inSlot = sr && sr.width > 0 && sr.height > 0 && x >= sr.left && x <= sr.right && y >= sr.top && y <= sr.bottom;
+    if (onlyEmpty || !inSlot) {
+      return makeBoxDrop(id, "end", box, "콜아웃 안에 넣기");
+    }
+
+    const groupEl = getCalloutGroupEl(calloutEl);
+    const inner = resolveChildrenDrop(groupEl, x, y, blocked, box, id, "callout");
+    return inner || makeBoxDrop(id, "end", box, "콜아웃 안에 넣기");
+  };
+
+  const findDropTargetAt = (x, y, dragIds) => {
+    const blocked = new Set();
+    for (const id of dragIds) collectSubtreeIds(editor.getBlock(id), blocked);
+    const topGroup = rootEl.querySelector(".bn-editor > .bn-block-group");
+    if (!topGroup) return null;
+    return resolveChildrenDrop(topGroup, x, y, blocked, null, null, null);
   };
 
   const updateDropTarget = (clientX, clientY) => {
@@ -300,53 +528,39 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
       left: `${clientX - pendingMove.offsetX}px`,
       top: `${clientY - pendingMove.offsetY}px`,
     });
-    const loc = findBlockLocation(editor.document, pendingMove.anchorId);
-    if (!loc) {
+    const next = findDropTargetAt(clientX, clientY, pendingMove.dragIds);
+    if (!next || !wouldTreeChange(pendingMove.dragIds, next)) {
       dropTarget = null;
-      if (indicatorEl) indicatorEl.style.display = "none";
-      return;
-    }
-    const dragIdSet = new Set(pendingMove.dragIds);
-    const siblingEls = getSiblingBoxEls(rootEl, editor, loc.parentId);
-    const nonDragged = siblingEls
-      .map((el) => ({ el, id: el.dataset?.id, rect: el.getBoundingClientRect() }))
-      .filter((item) => item.id && !dragIdSet.has(item.id) && (item.rect.width > 0 || item.rect.height > 0));
-
-    if (!nonDragged.length) {
-      dropTarget = null;
-      if (indicatorEl) indicatorEl.style.display = "none";
+      hideDropOverlays();
       return;
     }
 
-    let chosen = null;
-    for (let i = 0; i < nonDragged.length; i++) {
-      const cur = nonDragged[i];
-      const mid = cur.rect.top + cur.rect.height / 2;
-      if (clientY < mid) {
-        const prev = i > 0 ? nonDragged[i - 1] : null;
-        const lineY = prev ? (prev.rect.bottom + cur.rect.top) / 2 : cur.rect.top - 2;
-        chosen = { targetId: cur.id, placement: "before", lineY, left: cur.rect.left, width: cur.rect.width };
-        break;
+    dropTarget = next;
+    if (next.kind === "box") {
+      if (indicatorEl) indicatorEl.style.display = "none";
+      if (dropRingEl) dropRingEl.style.display = "none";
+      if (!dropBoxEl) {
+        dropBoxEl = document.createElement("div");
+        dropBoxEl.className = "kdj-bn-drop-box";
+        dropBoxEl.setAttribute("aria-hidden", "true");
+        const pill = document.createElement("span");
+        pill.className = "kdj-bn-drop-label";
+        dropBoxEl.appendChild(pill);
+        document.body.appendChild(dropBoxEl);
       }
-    }
-    if (!chosen) {
-      const last = nonDragged[nonDragged.length - 1];
-      chosen = {
-        targetId: last.id,
-        placement: "after",
-        lineY: last.rect.bottom + 2,
-        left: last.rect.left,
-        width: last.rect.width,
-      };
-    }
-
-    if (!wouldOrderChange(loc.siblings, dragIdSet, chosen.targetId, chosen.placement)) {
-      dropTarget = null;
-      if (indicatorEl) indicatorEl.style.display = "none";
+      const pill = dropBoxEl.querySelector(".kdj-bn-drop-label");
+      if (pill) pill.textContent = next.label || "여기에 넣기";
+      Object.assign(dropBoxEl.style, {
+        display: "block",
+        left: `${next.boxRect.left}px`,
+        top: `${next.boxRect.top}px`,
+        width: `${next.boxRect.width}px`,
+        height: `${next.boxRect.height}px`,
+      });
       return;
     }
 
-    dropTarget = chosen;
+    if (dropBoxEl) dropBoxEl.style.display = "none";
     if (!indicatorEl) {
       indicatorEl = document.createElement("div");
       indicatorEl.className = "kdj-bn-drop-indicator";
@@ -355,10 +569,28 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
     }
     Object.assign(indicatorEl.style, {
       display: "block",
-      left: `${chosen.left}px`,
-      top: `${chosen.lineY - 1.5}px`,
-      width: `${chosen.width}px`,
+      left: `${next.left}px`,
+      top: `${next.lineY - 1.5}px`,
+      width: `${next.width}px`,
     });
+
+    if (next.parentRect) {
+      if (!dropRingEl) {
+        dropRingEl = document.createElement("div");
+        dropRingEl.className = "kdj-bn-drop-parent-ring";
+        dropRingEl.setAttribute("aria-hidden", "true");
+        document.body.appendChild(dropRingEl);
+      }
+      Object.assign(dropRingEl.style, {
+        display: "block",
+        left: `${next.parentRect.left}px`,
+        top: `${next.parentRect.top}px`,
+        width: `${next.parentRect.width}px`,
+        height: `${next.parentRect.height}px`,
+      });
+    } else if (dropRingEl) {
+      dropRingEl.style.display = "none";
+    }
   };
 
   const commitMove = (dragIds, drop) => {
@@ -369,15 +601,64 @@ export function attachLassoSelection({ rootEl, editor, readOnly = false }) {
     for (const b of blocks) collectSubtreeIds(b, blocked);
     if (blocked.has(drop.targetId)) return;
 
-    const clones = blocks.map((b) => cloneBlockForInsert(b, true));
+    const firstLoc = findBlockLocation(editor.document, blocks[0].id);
+    const srcParentId = firstLoc?.parentId || null;
+    const srcParentBlock = srcParentId ? editor.getBlock(srcParentId) : null;
+    const shouldRestoreSrcEmpty =
+      !!srcParentBlock
+      && srcParentBlock.type === "callout"
+      && !blocked.has(srcParentId)
+      && (srcParentBlock.children || []).every((ch) => blocked.has(ch.id));
+
+    const originalIds = blocks.map((b) => b.id);
+    const freshClones = blocks.map((b) => cloneBlockForInsert(b, false));
     let movedIds = [];
     editor.transact(() => {
-      editor.removeBlocks(blocks.map((b) => b.id));
-      const inserted = editor.insertBlocks(clones, drop.targetId, drop.placement);
+      // 원본 삭제 전에 새 ID로 먼저 삽입해야 부모 콜아웃 정규화 등으로
+      // drop.targetId(특히 부모 앞/뒤로 꺼낼 때)가 사라지는 문제를 원천 차단한다.
+      let inserted = [];
+      if (drop.placement === "into") {
+        const container = editor.getBlock(drop.targetId);
+        if (!container) return;
+        const onlyEmpty =
+          container.type === "callout"
+          && container.children?.length === 1
+          && isEmptyPlaceholder(container.children[0]);
+        if (onlyEmpty) {
+          const placeholderId = container.children[0].id;
+          inserted = editor.insertBlocks(freshClones, placeholderId, "after");
+          editor.removeBlocks([placeholderId]);
+        } else if (!container.children?.length) {
+          editor.updateBlock(container.id, { children: freshClones });
+          inserted = editor.getBlock(container.id)?.children || [];
+        } else if (drop.intoPos === "start") {
+          inserted = editor.insertBlocks(freshClones, container.children[0].id, "before");
+        } else {
+          inserted = editor.insertBlocks(freshClones, container.children[container.children.length - 1].id, "after");
+        }
+      } else {
+        inserted = editor.insertBlocks(freshClones, drop.targetId, drop.placement);
+      }
+
+      if (shouldRestoreSrcEmpty) {
+        editor.updateBlock(srcParentId, {
+          children: [{ type: "paragraph", props: {}, content: [], children: [] }],
+        });
+      } else {
+        editor.removeBlocks(originalIds);
+      }
       movedIds = (inserted || []).map((b) => b.id);
     });
-    selectedIds = movedIds.length ? movedIds : blocks.map((b) => b.id);
-    requestAnimationFrame(() => paintSelection());
+
+    selectedIds = movedIds;
+    requestAnimationFrame(() => {
+      if (drop.expandToggleId) {
+        const tEl = rootEl.querySelector(`[data-id="${CSS.escape(drop.expandToggleId)}"]`);
+        const btn = tEl?.querySelector(":scope > .bn-block > .bn-toggle-frame > .bn-toggle-button[aria-expanded='false']");
+        btn?.click();
+      }
+      requestAnimationFrame(() => paintSelection());
+    });
   };
 
   const isValidStartTarget = (target) => {
