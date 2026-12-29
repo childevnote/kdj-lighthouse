@@ -143,6 +143,13 @@ check("북마크 카드", renderMarkdown('<bookmark url="https://example.com/a" 
 check("목차 자동 생성", renderMarkdown("# 하나\n\n<toc />\n\n## 둘").includes("md-toc-item"));
 check("수식 블록", renderMarkdown("$$\nE=mc^2\n$$").includes("md-math"));
 check("컬럼 flex", renderMarkdown("<columns>\n<column ratio=\"62.5\">\n왼쪽\n</column>\n<column ratio=\"37.5\">\n오른쪽\n</column>\n</columns>").includes("md-columns"));
+check("빈 줄 아티팩트(<br>·<empty-block/>) 노출 없음",
+  !renderMarkdown("<callout>\n\t<br>\n</callout>\n\n<empty-block/>\n\n본문").includes("&lt;br&gt;")
+  && !renderMarkdown("<empty-block/>\n\n본문").includes("empty-block")
+  && parseBlocks("<callout>\n\t<br>\n</callout>\n\n<empty-block/>").every((b) => !(b.children || []).length));
+check("컬럼 경계 드래그 핸들",
+  readFileSync(new URL("../public/js/editor-bn/schema.jsx", import.meta.url), "utf8").includes("kdj-col-resizer")
+  && readFileSync(new URL("../public/styles/editor.css", import.meta.url), "utf8").includes(".kdj-col-resizer"));
 check("슬래시 신규 블록", ["columns2","bookmark","toc","math","toggle-h1"].every((k) => SLASH_COMMANDS.some((c) => c.key === k)));
 
 check("유튜브 임베드", renderMarkdown('<embed url="https://www.youtube.com/watch?v=abcdefghijk" />').includes("youtube-nocookie.com/embed/abcdefghijk"));

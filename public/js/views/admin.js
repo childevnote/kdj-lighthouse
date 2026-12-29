@@ -963,7 +963,7 @@ export async function renderAdmin() {
     : st === "late" ? '<span class="badge tag-red">지연</span>'
     : st === "due" ? '<span class="badge tag-yellow">실행 대기</span>'
     : '<span class="badge tag-gray">확인 불가</span>';
-  const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · 조회 전용(wb)은 기록이 없어 확인 불가, cs는 변경 시 즉시 훅으로 실행", `
+  const skillsHtml = card("자동 스킬 실행 상태", "정해진 시간에 돌았는지 사이트에 남은 기록으로 확인합니다 · cs는 변경 시 즉시 훅으로 실행", `
     <div class="legend" style="gap:12px">
       ${(d.skills || []).map((sk) => `
         <div class="legend-row skill-row"><span class="name">${esc(sk.name)} <span class="muted">${esc(sk.schedule)}</span></span>

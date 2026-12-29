@@ -447,13 +447,13 @@ export async function fetchTableCounts(db) {
 
 
 // 자동 스킬 크론 일정 (KST)과 사이트에 남는 실행 근거.
-// 근거가 없는 조회 전용 스킬(wb)은 확인 불가로 표시한다 (지어내지 않음).
+// 근거 날짜는 노트 제목의 날짜 접두(YYYY-MM-DD)를 쓴다. notes.date는 2026-12-28에
+// qt·briefing 등에서 제거돼 근거로 쓸 수 없다 (제목 접두가 없으면 date 폴백).
 const SKILL_SCHEDULES = [
   { id: "dq", name: "dq 매일묵상", label: "매일 05:00", days: [0,1,2,3,4,5,6], hour: 5, min: 0, evidence: "qt_date", tier: "core", graceMin: 120 },
   { id: "gm", name: "gm 아침브리핑", label: "매일 08:30", days: [0,1,2,3,4,5,6], hour: 8, min: 30, evidence: "briefing_date", tier: "core", graceMin: 120 },
-  { id: "ts", name: "ts 주식리포트", label: "평일 16:00", days: [1,2,3,4,5], hour: 16, min: 0, evidence: "report_date", tier: "core", graceMin: 120 },
+  { id: "ts", name: "ts 주식리포트", label: "평일 11:00 생성 · 16/19/23 데이터 · 익일 06:00 최종", days: [1,2,3,4,5], hour: 11, min: 0, evidence: "report_date", tier: "core", graceMin: 120 },
   { id: "mo", name: "mo 메일정리", label: "화·목·토·일 19:00", days: [0,2,4,6], hour: 19, min: 0, evidence: "mail_date", tier: "aux", graceMin: 240 },
-  { id: "wb", name: "wb 주간예산", label: "월 08:16", days: [1], hour: 8, min: 16, evidence: null, tier: "aux", graceMin: 240 },
   { id: "cs", name: "cs 일정동기화", label: "즉시 훅 (변경 시 실행)", days: null, hour: null, min: null, evidence: "cs_date", tier: "aux", eventDriven: true },
 ];
 export function lastExpectedRun(skill, k) {
@@ -752,6 +752,8 @@ export async function adminStats(env, request, userDb = null, preloadedSession =
          ORDER BY created_at DESC LIMIT 1000`),
     one("SELECT MIN(day) AS since, COALESCE(SUM(count), 0) AS total FROM req_stats"),
     all(`SELECT kind, COUNT(*) AS c, MAX(updated_at) AS fresh, MAX(date) AS max_date,
+                MAX(CASE WHEN title GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                         THEN substr(title, 1, 10) END) AS max_title_date,
                 COALESCE(SUM(length(COALESCE(body, ''))), 0) AS chars
          FROM notes WHERE user_id = ? GROUP BY kind`, uid),
     one(`SELECT
@@ -857,7 +859,7 @@ export async function adminStats(env, request, userDb = null, preloadedSession =
     .map(([day, c]) => ({ day, c }));
   const counting = { since: reqMeta?.since ?? null };
   const workersToday = { c: workersTodayCount };
-  const noteDateByKind = new Map(noteKinds.map((n) => [n.kind, n.max_date || null]));
+  const noteDateByKind = new Map(noteKinds.map((n) => [n.kind, n.max_title_date || n.max_date || null]));
   const skillEvidence = {
     qt_date: noteDateByKind.get("qt") || null,
     briefing_date: noteDateByKind.get("briefing") || null,

@@ -460,6 +460,6 @@ r = await tokenCall("GET", "/api/registry");
 check("md 스킬 레지스트리 시드 없음",
   !r.data.registry?.some((x) => x.skill === "md"),
   JSON.stringify(r.data.registry?.map((x) => x.skill)));
-check("인프라 구성도 스킬 노드에 md 없음", adminJs.includes("gm·ts·dq·mo·wb") && !adminJs.includes("wb·md"));
+check("인프라 구성도 스킬 노드에 md·wb 없음", adminJs.includes("gm·ts·dq·mo") && !adminJs.includes("mo·wb"));
 
 finish();

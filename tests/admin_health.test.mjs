@@ -29,10 +29,10 @@ check("health_extra 포함", d.health_extra && "news" in d.health_extra && "shor
 check("뉴스 크론 수집 기록 (collected_at 기준)",
   d.health_extra.news.count === 1 && d.health_extra.news.recent_26h === 1
   && !!d.health_extra.news.fresh);
-check("스킬 6종 상태(vc·md 제거)", Array.isArray(d.skills) && d.skills.length === 6 && !d.skills.some((s) => s.id === "vc") && !d.skills.some((s) => s.id === "md")
+check("스킬 5종 상태(vc·md·wb 제거)", Array.isArray(d.skills) && d.skills.length === 5 && !d.skills.some((s) => ["vc","md","wb"].includes(s.id))
   && d.skills.every((s) => ["ok", "late", "due", "unknown"].includes(s.status)));
-check("조회 전용 wb 확인 불가",
-  d.skills.find((s) => s.id === "wb")?.status === "unknown");
+check("ts 주기 표기 현행화(11시 생성)",
+  d.skills.find((s) => s.id === "ts")?.schedule.includes("11:00"));
 const nowKstStr = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 16).replace("T", " ");
 check("자동 스킬 예정 시각은 항상 미래(과거 시간 미표시)",
   d.skills.filter((s) => !s.event_driven).every((s) => s.next_expected_at && s.next_expected_at > nowKstStr && s.expected_at === s.next_expected_at),

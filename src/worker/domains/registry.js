@@ -8,7 +8,7 @@ import {
   fetchRowById,
 } from "../lib/db.js";
 import { rowChangeDesc, atomicWrite } from "../lib/history.js";
-import { sessionValid } from "../lib/auth.js";
+import { sessionValid, authorized } from "../lib/auth.js";
 
 // ---- 메뉴·스킬 레지스트리 ----
 // 사이트 DB가 설정 정본. 사이트에서 수정하면 status=pending(반영 대기)이 되고,
@@ -75,8 +75,11 @@ export async function handleRegistry(request, env, db, segs, actor) {
     }], [rowChangeDesc(actor, "registry", before, after, "적용 완료", true)]);
     return json({ ok: true, item: after });
   }
-  // 나머지 쓰기는 로그인 세션 전용
-  if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
+  // 생성은 로그인 세션 전용. 수정·삭제는 스킬 레지스트리 현행화용으로 API 토큰도 허용
+  const tokenWrite = authorized(request, env)
+    && ((request.method === "PUT" && segs.length === 2)
+      || (request.method === "DELETE" && segs.length === 2));
+  if (!tokenWrite && !(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
 
   if (request.method === "POST" && segs.length === 1) {
     const body = await parseJsonBody(request);

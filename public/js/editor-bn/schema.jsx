@@ -240,6 +240,67 @@ export const ColumnsSpec = createReactBlockSpec(
           children: fresh.children.map((c) => ({ ...c, props: { ...c.props, ratio } })),
         });
       };
+      // 열 경계 드래그로 비율 조정 (PC 전용, 비율은 column props에 저장돼 노트 본문에 남음)
+      const ratios = (block.children || []).map((c) => Number(c.props?.ratio) || 100 / count);
+      const startResize = (idx) => (e) => {
+        if (!editor.isEditable || e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const container = e.currentTarget.closest(".kdj-columns");
+        const slot = container?.querySelector(".kdj-columns-slot");
+        if (!slot) return;
+        const width = slot.getBoundingClientRect().width;
+        const startX = e.clientX;
+        const fresh0 = editor.getBlock(block.id);
+        if (!fresh0?.children?.length) return;
+        const start = fresh0.children.map((c) => Number(c.props?.ratio) || 100 / count);
+        const pair = start[idx] + start[idx + 1];
+        const MIN = 20;
+        let raf = 0;
+        const apply = (clientX) => {
+          const delta = ((clientX - startX) / width) * 100;
+          const left = Math.min(pair - MIN, Math.max(MIN, start[idx] + delta));
+          const fresh = editor.getBlock(block.id);
+          if (!fresh?.children?.length) return;
+          editor.updateBlock(block.id, {
+            children: fresh.children.map((c, i) => {
+              if (i === idx) return { ...c, props: { ...c.props, ratio: left.toFixed(1) } };
+              if (i === idx + 1) return { ...c, props: { ...c.props, ratio: (pair - left).toFixed(1) } };
+              return c;
+            }),
+          });
+        };
+        const onMove = (ev) => {
+          cancelAnimationFrame(raf);
+          raf = requestAnimationFrame(() => apply(ev.clientX));
+        };
+        const onUp = (ev) => {
+          cancelAnimationFrame(raf);
+          apply(ev.clientX);
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          document.body.classList.remove("kdj-col-resizing");
+        };
+        document.body.classList.add("kdj-col-resizing");
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      };
+      let cum = 0;
+      const handles = ratios.slice(0, -1).map((r, idx) => {
+        cum += r;
+        // gap 16px 보정: 경계 중심 = (전체폭 - gap합) * 누적% + gap*idx + gap/2
+        const px = (-16 * (count - 1) * cum) / 100 + 16 * idx + 8;
+        return (
+          <div
+            key={idx}
+            className="kdj-col-resizer"
+            contentEditable={false}
+            title="드래그해 열 비율 조정"
+            style={{ left: `calc(${cum}% + ${px.toFixed(1)}px)` }}
+            onPointerDown={startResize(idx)}
+          />
+        );
+      });
       return (
         <div className="kdj-columns">
           {editor.isEditable && (
@@ -260,7 +321,10 @@ export const ColumnsSpec = createReactBlockSpec(
               </button>
             </div>
           )}
-          <div className="kdj-columns-slot" ref={slotRef} />
+          <div className="kdj-columns-wrap">
+            <div className="kdj-columns-slot" ref={slotRef} />
+            {editor.isEditable && handles}
+          </div>
         </div>
       );
     },

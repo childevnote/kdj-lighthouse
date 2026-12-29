@@ -89,6 +89,9 @@ export function tokenAllowed(method, segs) {
   if (method === "PATCH" && root === "events" && segs.length === 2) return true;
   if (method === "PUT" && root === "settings" && segs.length <= 2) return true;
   if (method === "POST" && root === "registry" && segs.length === 3 && segs[2] === "applied") return true;
+  // 스킬 레지스트리 현행화(주기 표기·삭제된 스킬 행 정리)는 자동화 토큰으로 허용
+  if (method === "PUT" && root === "registry" && segs.length === 2) return true;
+  if (method === "DELETE" && root === "registry" && segs.length === 2) return true;
   return false;
 }
 

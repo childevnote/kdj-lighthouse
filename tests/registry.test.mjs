@@ -59,16 +59,16 @@ check("수정 후 반영 대기 전환",
   r.status === 200 && r.data.item.status === "pending" && r.data.item.applied_at === null
   && r.data.item.schedule === "평일 15:30");
 
-// 토큰 단독 수정 차단
-r = await call("PUT", `/api/registry/${id}`, { schedule: "x" }, { session: false, token: true });
-check("토큰 단독 수정 403", r.status === 403);
+// 토큰 수정 허용 (주기 표기 현행화 등 스킬 레지스트리 정리, 2026-12-29)
+r = await call("PUT", `/api/registry/${id}`, { schedule: "평일 11:00" }, { session: false, token: true });
+check("토큰 수정 허용", r.status === 200 && r.data.item?.schedule === "평일 11:00", JSON.stringify(r));
 
-// 변경 기록 연동 (생성/적용 완료/수정)
+// 변경 기록 연동 (생성/적용 완료/수정/토큰 수정)
 const hist = sqlite.prepare(
   "SELECT action, actor, menu FROM history WHERE entity = 'registry' ORDER BY id").all();
-check("레지스트리 변경 기록 3건",
-  hist.length === 3 && hist[0].action === "생성" && hist[1].action === "적용 완료"
-  && hist[1].actor === "스킬" && hist[2].action === "수정",
+check("레지스트리 변경 기록 4건",
+  hist.length === 4 && hist[0].action === "생성" && hist[1].action === "적용 완료"
+  && hist[1].actor === "스킬" && hist[2].action === "수정" && hist[3].actor === "스킬",
   JSON.stringify(hist));
 
 // 삭제 + 기록

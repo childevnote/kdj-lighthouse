@@ -301,7 +301,7 @@ function mdPlain(s) {
   while (i < lines.length) {
     const line = lines[i];
     const trimmed = line.trim();
-    if (!trimmed) { i++; continue; }
+    if (!trimmed || /^<(p|br|empty-block)\s*\/?>$/.test(trimmed)) { i++; continue; }
     if (trimmed.startsWith("$$")) {
       const buf = [trimmed.replace(/^\$\$/, "")];
       i++;

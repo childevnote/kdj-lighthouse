@@ -175,7 +175,7 @@ check("측정 후 카드·행 목록 부분 갱신 (최신 행 맨 위)",
   admin.includes("rowsEl.innerHTML = perfRowsHtml(rec.history, foldState.perfRows)") &&
   admin.includes("bindPerfRowsFold"));
 
-// ts 주말 오탐: 금요일 근거가 오래됐어도 월요일 16:00 전까지 정상,
+// ts 주말 오탐: 금요일 근거가 오래됐어도 월요일 11:00(리포트 생성) 전까지 정상,
 // 월요일 유예(2시간)가 지나면 지연 판정 재개. k는 KST 벽시계 Date(UTC 필드).
 const tsAt = (y, mo, d, h, mi = 0, evidence = "2026-12-24") =>
   skillStatuses({ report_date: evidence }, new Date(Date.UTC(y, mo, d, h, mi)))
@@ -183,12 +183,12 @@ const tsAt = (y, mo, d, h, mi = 0, evidence = "2026-12-24") =>
 check("ts 토요일 지연 아님", tsAt(2026, 11, 26, 23, 24).status === "ok",
   JSON.stringify(tsAt(2026, 11, 26, 23, 24)));
 check("ts 일요일 지연 아님", tsAt(2026, 11, 27, 12).status === "ok");
-check("ts 월요일 16:00 전 정상", tsAt(2026, 11, 28, 15, 59).status === "ok");
-check("ts 월요일 유예 중 실행 대기", tsAt(2026, 11, 28, 17).status === "due");
-check("ts 월요일 유예 후 지연 재개", tsAt(2026, 11, 28, 18, 1).status === "late");
+check("ts 월요일 11:00 전 정상", tsAt(2026, 11, 28, 10, 59).status === "ok");
+check("ts 월요일 유예 중 실행 대기", tsAt(2026, 11, 28, 12).status === "due");
+check("ts 월요일 유예 후 지연 재개", tsAt(2026, 11, 28, 13, 1).status === "late");
 check("ts 금요일 근거 있으면 주말 정상",
   tsAt(2026, 11, 26, 23, 24, "2026-12-25").status === "ok");
 check("ts 평일 미실행은 기존대로 지연",
-  tsAt(2026, 11, 29, 18, 1, "2026-12-24").status === "late");
+  tsAt(2026, 11, 29, 13, 1, "2026-12-24").status === "late");
 
 finish();

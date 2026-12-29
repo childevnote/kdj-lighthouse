@@ -51,7 +51,8 @@ export function parseBlocks(body) {
   while (i < lines.length) {
     const line = lines[i];
     const trimmed = line.trim();
-    if (!trimmed || trimmed === "<p />" || trimmed === "<p/>") { i++; continue; }
+    // 빈 줄 표기 아티팩트(<p />·<br>·<empty-block/>)는 블록으로 만들지 않는다 (노션 이관·dq 생성 잔재 노출 방지)
+    if (!trimmed || /^<(p|br|empty-block)\s*\/?>$/.test(trimmed)) { i++; continue; }
 
     // 커스텀 블록 (줄 시작)
     const leadWs = line.length - line.trimStart().length;
@@ -147,7 +148,7 @@ export function parseBlocks(body) {
     }
     // 문단 (HTML 태그 포함 시 잠금)
     const buf = [line]; i++;
-    while (i < lines.length && lines[i].trim() && lines[i].trim() !== "<p />"
+    while (i < lines.length && lines[i].trim() && !/^<(p|br|empty-block)\s*\/?>$/.test(lines[i].trim())
            && !/^(#{1,6})\s/.test(lines[i].trim())
            && !LIST_RE.test(lines[i]) && !TODO_OPEN_RE.test(lines[i])
            && !lines[i].trim().startsWith(">") && !lines[i].trim().startsWith("```")
