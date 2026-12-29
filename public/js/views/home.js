@@ -416,6 +416,8 @@ export async function renderHome() {
   });
   const dayEl = $("#home-day", el);
   const cal = createCalendar($("#home-cal", el), {
+    categoryFilter: true,
+    filterName: "home-cal-cat",
     onSelect: (day, evs) => { dayEl.innerHTML = dayListHtml(day, evs); },
   });
   cal.render(); // 날짜 격자(고정 데이터)는 즉시, 일정 칩은 도착하는 대로 채운다
@@ -432,7 +434,7 @@ export async function renderHome() {
     try {
       const upcoming = await upcomingHtml(14, {
         foldable: true,
-        sourceEvents: covered ? cal.state.events : null,
+        sourceEvents: covered ? cal.state.rawEvents : null,
       });
       if (alive() && upEl.isConnected) upEl.innerHTML = upcoming;
     } catch {

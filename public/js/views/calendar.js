@@ -9,7 +9,7 @@ import {
   card, statCard, donutChart, bindTips, tipAttr, skeletonRows,
   startPointerDrag, isDragClickSuppressed, showAlert, showConfirm, flashAndFocus,
 } from "../ui.js";
-import { pageHead } from "../components.js";
+import { pageHead, filterChips } from "../components.js";
 
 const EVENT_CATEGORIES = [
   "데이트", "회사", "약속", "시험", "교회", "일정", "가족", "마라톤", "생일",
@@ -392,7 +392,12 @@ function insertEventLocal(ev) {
   }
   if (kbEvents && !kbEvents.some((e) => e.id === ev.id)) kbEvents.push(ev);
   for (const inst of calendarInstances) {
-    if (inst.filter && !inst.filter(ev)) continue;
+    if (inst.state.rawEvents && !inst.state.rawEvents.some((e) => e.id === ev.id)) {
+      const r = inst.state.range;
+      if (!r || (evEnd(ev) >= r.from && evStart(ev) <= r.to)) inst.state.rawEvents.push(ev);
+    }
+    const f = inst.effectiveFilter || inst.filter;
+    if (f && !f(ev)) continue;
     if (!inst.state.events.some((e) => e.id === ev.id)) inst.state.events.push(ev);
   }
 }
@@ -401,6 +406,7 @@ function removeEventLocal(id) {
   if (upcomingCache) upcomingCache = upcomingCache.filter((e) => e.id !== id);
   if (kbEvents) kbEvents = kbEvents.filter((e) => e.id !== id);
   for (const inst of calendarInstances) {
+    if (inst.state.rawEvents) inst.state.rawEvents = inst.state.rawEvents.filter((e) => e.id !== id);
     inst.state.events = inst.state.events.filter((e) => e.id !== id);
   }
   document.querySelectorAll(
@@ -482,17 +488,50 @@ export function initCalendarEvents() {
 
 // ---------- 월간 달력 컴포넌트 ----------
 const calendarInstances = new Set();
+const EVENT_CATEGORY_ORDER = new Map(EVENT_CATEGORIES.map((c, i) => [c, i]));
 
-export function createCalendar(el, { onSelect, filter = null } = {}) {
+function buildCalendarCategoryItems(rawEvents, activeCat, loaded) {
+  if (!loaded) return [{ id: "all", label: "전체" }];
+  const counts = new Map();
+  for (const e of rawEvents) {
+    const cat = e.category || "기타";
+    counts.set(cat, (counts.get(cat) || 0) + 1);
+  }
+  const sorted = [...counts.entries()].sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    const ia = EVENT_CATEGORY_ORDER.has(a[0]) ? EVENT_CATEGORY_ORDER.get(a[0]) : 999;
+    const ib = EVENT_CATEGORY_ORDER.has(b[0]) ? EVENT_CATEGORY_ORDER.get(b[0]) : 999;
+    if (ia !== ib) return ia - ib;
+    return a[0].localeCompare(b[0], "ko");
+  });
+  const items = [{ id: "all", label: "전체", count: rawEvents.length }];
+  if (activeCat !== "all" && !counts.has(activeCat)) {
+    items.push({ id: activeCat, label: activeCat, count: 0 });
+  }
+  for (const [cat, count] of sorted) items.push({ id: cat, label: cat, count });
+  return items;
+}
+
+export function createCalendar(el, { onSelect, filter = null, categoryFilter = false, filterName = "cal-cat-filter" } = {}) {
   // filter: 일정 표시 조건 (예: 회사 유형만). 칩·선택일 목록·낙관적 삽입에 모두 적용.
   // setFilter로 교체 가능 (업무 일지 달력 회사/전체 토글). 교체 시 다시 불러온다.
+  // categoryFilter: 홈·일정 메인 캘린더용 유형별 가로 스크롤 필터 (네트워크 재조회 없이 rawEvents 로컬 필터링).
   let currentFilter = filter;
-  const passes = (e) => !currentFilter || currentFilter(e);
+  let activeCat = "all";
+  const effectiveFilter = () =>
+    currentFilter || (categoryFilter && activeCat !== "all" ? (e) => (e.category || "기타") === activeCat : null);
+  const passes = (e) => {
+    const f = effectiveFilter();
+    return !f || f(e);
+  };
   for (const inst of [...calendarInstances]) {
     if (!inst.el?.isConnected) calendarInstances.delete(inst);
   }
   const now = new Date();
-  const state = { year: now.getFullYear(), month: now.getMonth(), selected: todayIso(), events: [], range: null };
+  const state = {
+    year: now.getFullYear(), month: now.getMonth(), selected: todayIso(),
+    rawEvents: [], events: [], range: null, loaded: false,
+  };
   let calLoadSeq = 0;
 
   async function load(sourceEvents = null, sourceRange = null) {
@@ -503,9 +542,11 @@ export function createCalendar(el, { onSelect, filter = null } = {}) {
     const fromIso = iso(start);
     const toIso = iso(end);
     if (Array.isArray(sourceEvents) && (!sourceRange || (sourceRange.from <= fromIso && sourceRange.to >= toIso))) {
-      const matched = sourceEvents.filter((e) => passes(e) && evEnd(e) >= fromIso && evStart(e) <= toIso);
-      matched.forEach(registerEvent);
-      state.events = matched;
+      const inRange = sourceEvents.filter((e) => evEnd(e) >= fromIso && evStart(e) <= toIso);
+      inRange.forEach(registerEvent);
+      state.rawEvents = inRange;
+      state.loaded = true;
+      state.events = inRange.filter(passes);
       state.range = { from: fromIso, to: toIso };
       render();
       return;
@@ -514,10 +555,14 @@ export function createCalendar(el, { onSelect, filter = null } = {}) {
       const { events } = await api(`/api/events?from=${fromIso}&to=${toIso}`);
       if (seq !== calLoadSeq || !el.isConnected) return;
       events.forEach(registerEvent);
+      state.rawEvents = events;
+      state.loaded = true;
       state.events = events.filter(passes);
       state.range = { from: fromIso, to: toIso };
     } catch {
       if (seq !== calLoadSeq || !el.isConnected) return;
+      state.rawEvents = [];
+      state.loaded = true;
       state.events = [];
       state.range = null;
     }
@@ -529,6 +574,7 @@ export function createCalendar(el, { onSelect, filter = null } = {}) {
   }
 
   function render() {
+    const prevScrollLeft = categoryFilter ? ($(".cal-cat-filter-wrap", el)?.scrollLeft || 0) : 0;
     const first = new Date(state.year, state.month, 1);
     const start = new Date(first); start.setDate(1 - first.getDay());
     const today = todayIso();
@@ -604,8 +650,11 @@ export function createCalendar(el, { onSelect, filter = null } = {}) {
         <span class="cal-day ${d.getDay() === 0 ? "sun" : d.getDay() === 6 ? "sat" : ""}">${d.getDate()}</span>
         ${chips}${more}</div>`;
     }
+    const catFilterHtml = categoryFilter
+      ? `<div class="cal-cat-filter-wrap">${filterChips(buildCalendarCategoryItems(state.rawEvents, activeCat, state.loaded), activeCat, { name: filterName, label: "일정 유형 필터" })}</div>`
+      : "";
     el.innerHTML = `
-      <div class="cal-head">
+      <div class="cal-head${categoryFilter ? " has-cat-filter" : ""}">
         <div class="cal-title">${state.year}년 ${state.month + 1}월</div>
         <div class="cal-nav">
           <button data-cal="today" title="오늘" style="width:auto;padding:0 10px;font-size:12.5px;font-weight:500">오늘</button>
@@ -613,8 +662,35 @@ export function createCalendar(el, { onSelect, filter = null } = {}) {
           <button data-cal="next" title="다음 달"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
         </div>
       </div>
+      ${catFilterHtml}
       <div class="cal-grid">${cells}</div>`;
     bindTips(el);
+    if (categoryFilter) {
+      const wrap = $(".cal-cat-filter-wrap", el);
+      if (wrap) {
+        if (prevScrollLeft > 0) wrap.scrollLeft = prevScrollLeft;
+        const updateFade = () => {
+          const max = wrap.scrollWidth - wrap.clientWidth;
+          wrap.classList.toggle("fade-r", max > 4 && wrap.scrollLeft < max - 4);
+          wrap.classList.toggle("fade-l", wrap.scrollLeft > 4);
+        };
+        wrap.addEventListener("scroll", updateFade, { passive: true });
+        wrap.addEventListener("wheel", (e) => {
+          if (wrap.scrollWidth <= wrap.clientWidth) return;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            wrap.scrollLeft += e.deltaY;
+            e.preventDefault();
+          }
+        }, { passive: false });
+        requestAnimationFrame(updateFade);
+        $$(`input[name="${filterName}"]`, wrap).forEach((inp) => inp.addEventListener("change", () => {
+          activeCat = inp.value || "all";
+          state.events = state.rawEvents.filter(passes);
+          render();
+          onSelect?.(state.selected, eventsOn(state.selected));
+        }));
+      }
+    }
     $$("[data-cal]", el).forEach((b) => b.addEventListener("click", () => {
       if (b.dataset.cal === "prev") state.month--;
       else if (b.dataset.cal === "next") state.month++;
@@ -695,7 +771,12 @@ export function createCalendar(el, { onSelect, filter = null } = {}) {
   const inst = {
     el, state, eventsOn,
     get filter() { return currentFilter; },
-    rerender: () => { render(); onSelect?.(state.selected, eventsOn(state.selected)); },
+    get effectiveFilter() { return effectiveFilter(); },
+    rerender: () => {
+      if (state.loaded) state.events = state.rawEvents.filter(passes);
+      render();
+      onSelect?.(state.selected, eventsOn(state.selected));
+    },
   };
   calendarInstances.add(inst);
   const setFilter = (fn) => {
@@ -915,6 +996,8 @@ export async function renderCalendar() {
   let upcomingLoaded = false;
   let kanbanLoadSeq = 0;
   const cal = createCalendar($("#cal-main", el), {
+    categoryFilter: true,
+    filterName: "cal-main-cat",
     onSelect: (day, evs) => { dayEl.innerHTML = dayListHtml(day, evs); },
   });
   cal.render(); // 날짜 격자(고정 데이터)는 즉시, 일정 칩은 도착하는 대로 채운다

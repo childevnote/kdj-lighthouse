@@ -35,7 +35,7 @@ export function filterChips(items, activeId, { name, label = "" } = {}) {
   return `<div class="filter-chips" role="radiogroup" ${label ? `aria-label="${esc(label)}"` : ""}>
     ${items.map((t) => `<label class="filter-chip ${t.id === activeId ? "active" : ""}">
       <input type="radio" name="${esc(name)}" value="${esc(t.id)}" ${t.id === activeId ? "checked" : ""}>
-      ${esc(t.label)}${t.count != null ? `<span class="filter-chip-count">${Number(t.count).toLocaleString("ko-KR")}</span>` : ""}
+      <span class="filter-chip-label">${esc(t.label)}</span>${t.count != null ? `<span class="filter-chip-count">${Number(t.count).toLocaleString("ko-KR")}</span>` : ""}
     </label>`).join("")}
   </div>`;
 }

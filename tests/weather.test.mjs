@@ -306,7 +306,7 @@ globalThis.fetch = realFetch;
     notesSrc.includes("n?.id === WORKLOG_CAL_NOTE_ID") &&
     notesSrc.includes('e.category === "회사"') &&
     notesSrc.indexOf("nt-work-cal") < notesSrc.indexOf('data-role="nt-editor"') &&
-    calSrc.includes("createCalendar(el, { onSelect, filter = null } = {})") &&
+    calSrc.includes('createCalendar(el, { onSelect, filter = null, categoryFilter = false, filterName = "cal-cat-filter" } = {})') &&
     calSrc.includes("state.events = events.filter(passes)") &&
     css.includes(".note-work-cal .cal-cell { min-height: 62px; }"));
   check("업무일지 달력 필터 라디오 (기본 회사·전체 토글, 홈 캘린더 무영향)",
@@ -316,6 +316,17 @@ globalThis.fetch = realFetch;
     notesSrc.includes("workCal?.setFilter(workCalFilter())") &&
     calSrc.includes("const setFilter = (fn) => {") &&
     calSrc.includes("get filter() { return currentFilter; }"));
+  check("홈·일정 메인 캘린더 유형별 가로 스크롤 필터 (PC 6개·모바일 3개, 다가오는 일정 전체 유지)",
+    home.includes('categoryFilter: true') &&
+    home.includes('filterName: "home-cal-cat"') &&
+    home.includes("sourceEvents: covered ? cal.state.rawEvents : null") &&
+    calSrc.includes('filterName: "cal-main-cat"') &&
+    calSrc.includes("buildCalendarCategoryItems") &&
+    calSrc.includes("cal-cat-filter-wrap") &&
+    css.includes("flex: 0 0 calc((100% - 30px) / 6);") &&
+    css.includes("flex: 0 0 calc((100% - 12px) / 3);") &&
+    css.includes(".cal-cat-filter-wrap.fade-r") &&
+    css.includes(".cal-cat-filter-wrap.fade-l"));
   check("일정 유형 색: 할일 magenta로 교회 orange-deep와 구분",
     calSrc.includes('"할일": "magenta"') &&
     calSrc.includes('"교회": "orange-deep"') &&

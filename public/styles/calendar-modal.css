@@ -1,5 +1,35 @@
 /* ---------- 달력 (기존 틀 유지, 날짜 칸 안 일정 줄만 애플 캘린더 스타일) ---------- */
 .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.cal-head.has-cat-filter { margin-bottom: 10px; }
+.cal-cat-filter-wrap {
+  position: relative;
+  max-width: 100%; overflow-x: auto; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch; margin-bottom: 12px;
+}
+.cal-cat-filter-wrap::-webkit-scrollbar { display: none; }
+.cal-cat-filter-wrap.fade-r {
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.cal-cat-filter-wrap.fade-l {
+  mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
+}
+.cal-cat-filter-wrap.fade-l.fade-r {
+  mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
+.cal-cat-filter-wrap .filter-chips { flex-wrap: nowrap; gap: 6px; margin-bottom: 0; }
+.cal-cat-filter-wrap .filter-chip {
+  flex: 0 0 calc((100% - 30px) / 6);
+  min-width: 0; justify-content: center;
+  min-height: 34px; padding: 0 8px; gap: 5px;
+  font-size: 13px; overflow: hidden;
+}
+.cal-cat-filter-wrap .filter-chip-label {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.cal-cat-filter-wrap .filter-chip-count { flex: none; }
 .cal-title { font-size: 16px; font-weight: 800; letter-spacing: -0.015em; }
 .cal-nav { display: flex; gap: 4px; }
 .cal-nav button {
@@ -336,6 +366,7 @@ html.dark .tag-holiday { background: #5e2a24; color: #f0a8a0; }
 /* 필터 라디오 칩 (공통 컴포넌트 filterChips): 둥근 칩, 선택 시 검정 배경+흰 글자, 개수 표시 */
 .filter-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .filter-chip {
+  position: relative;
   display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
   min-height: 36px; padding: 0 14px; border: 1px solid var(--input); border-radius: 999px;
   background: var(--card); color: var(--foreground);

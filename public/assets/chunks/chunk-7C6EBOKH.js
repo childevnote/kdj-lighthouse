@@ -6,7 +6,7 @@ import{g as l}from"./chunk-DHI2RRQN.js";function f(e,{fillCls:t="",trackCls:s=""
   </div>`}function q(e,t,{name:s,label:a=""}={}){return`<div class="filter-chips" role="radiogroup" ${a?`aria-label="${l(a)}"`:""}>
     ${e.map(n=>`<label class="filter-chip ${n.id===t?"active":""}">
       <input type="radio" name="${l(s)}" value="${l(n.id)}" ${n.id===t?"checked":""}>
-      ${l(n.label)}${n.count!=null?`<span class="filter-chip-count">${Number(n.count).toLocaleString("ko-KR")}</span>`:""}
+      <span class="filter-chip-label">${l(n.label)}</span>${n.count!=null?`<span class="filter-chip-count">${Number(n.count).toLocaleString("ko-KR")}</span>`:""}
     </label>`).join("")}
   </div>`}function B(e){let t=String(e||"-"),s=t.lastIndexOf(".");return s>0&&t.length-s-1>=1&&t.length-s-1<=10&&!/\s/.test(t.slice(s+1))?`<span class="file-name" title="${l(t)}"><span class="file-name-base">${l(t.slice(0,s))}</span><span class="file-name-ext">${l(t.slice(s))}</span></span>`:`<span class="file-name" title="${l(t)}"><span class="file-name-base">${l(t)}</span></span>`}var m=e=>`<p class="empty">${l(e)}</p>`;function D({name:e,sub:t="",amount:s="",dataAttrs:a=""}){return`<div class="detail-row" ${a} role="button" tabindex="0">
     <div class="detail-main">

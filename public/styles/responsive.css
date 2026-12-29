@@ -229,6 +229,10 @@
   .note-selbar-count { white-space: nowrap; }
   .note-dates { flex: 1 1 100%; flex-direction: row; gap: 14px; margin-left: 0; text-align: left; }
   .filter-chip { min-height: 40px; }
+  .cal-cat-filter-wrap .filter-chip {
+    flex: 0 0 calc((100% - 12px) / 3);
+    min-height: 40px; padding: 0 8px;
+  }
   button.badge-filter { min-height: 40px; padding: 4px 14px; }
   .note-filter-chip .btn { min-height: 40px; }
   .note-badges { justify-content: flex-start; }
