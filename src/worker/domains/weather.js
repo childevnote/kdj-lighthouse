@@ -12,6 +12,9 @@ import { uidOf } from "../lib/db.js";
 // 외부 호출은 isolate 메모리 캐시 15분으로 제한. 프론트는 워커 경유라 CSP connect-src 'self' 유지.
 
 const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
+// wttr.in 폴백은 3일치만 준다. 7일 미만 응답은 짧게 캐시해
+// Open-Meteo가 복구되면 곧바로 7일 예보로 돌아오게 한다.
+const WEATHER_SHORT_CACHE_TTL_MS = 2 * 60 * 1000;
 const WEATHER_CACHE_MAX = 32;
 const weatherCache = new Map();
 // 기본 장소는 서울. 실제 장소는 DB settings.weather_places
@@ -286,7 +289,7 @@ export async function getWeather(env, db) {
   const places = await weatherPlaces(db);
   const cacheKey = places.map((p) => `${p.id}:${p.lat},${p.lon}`).join("|");
   const cached = weatherCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < WEATHER_CACHE_TTL_MS) {
+  if (cached && Date.now() - cached.at < (cached.ttl ?? WEATHER_CACHE_TTL_MS)) {
     return cached.data;
   }
   let data = null;
@@ -307,7 +310,11 @@ export async function getWeather(env, db) {
   if (weatherCache.size >= WEATHER_CACHE_MAX && !weatherCache.has(cacheKey)) {
     weatherCache.delete(weatherCache.keys().next().value);
   }
-  weatherCache.set(cacheKey, { at: Date.now(), data });
+  const incomplete = data.locations.some((l) => (l.daily || []).length < 7);
+  weatherCache.set(cacheKey, {
+    at: Date.now(), data,
+    ttl: incomplete ? WEATHER_SHORT_CACHE_TTL_MS : WEATHER_CACHE_TTL_MS,
+  });
   return data;
 }
 

@@ -55,10 +55,34 @@ function weatherCurrentHtml(loc) {
 
 function weatherWeeklyHtml(loc) {
   const today = todayIso();
-  return `<div class="weather-week">${(loc.daily || []).map((d) => {
+  const daily = [...(loc.daily || [])];
+  // wttr.in 폴백은 3일치만 준다. 7열 그리드 나머지가 공란으로 보이지 않게
+  // 예보 범위 밖 날짜는 날짜·요일 + "예보 없음" 자리로 채운다.
+  const lastDate = daily.length ? new Date(daily[daily.length - 1].date + "T00:00:00") : null;
+  if (lastDate && !Number.isNaN(lastDate.getTime())) {
+    const p = (n) => String(n).padStart(2, "0");
+    while (daily.length < 7) {
+      lastDate.setDate(lastDate.getDate() + 1);
+      daily.push({
+        date: `${lastDate.getFullYear()}-${p(lastDate.getMonth() + 1)}-${p(lastDate.getDate())}`,
+        missing: true,
+      });
+    }
+  }
+  return `<div class="weather-week">${daily.map((d) => {
     const date = new Date(d.date + "T00:00:00");
     const dow = Number.isNaN(date.getTime()) ? "" : DOW[date.getDay()];
     const md = Number.isNaN(date.getTime()) ? d.date : `${date.getMonth() + 1}/${date.getDate()}`;
+    if (d.missing) {
+      return `<div class="weather-day weather-day-missing">
+      <div class="weather-day-dow">${esc(dow)}</div>
+      <div class="weather-day-date">${esc(md)}</div>
+      <span class="weather-day-icon" aria-hidden="true"></span>
+      <div class="weather-day-label">예보 없음</div>
+      <div class="weather-day-temp">-</div>
+      <div class="weather-day-pop"></div>
+    </div>`;
+    }
     return `<div class="weather-day${d.date === today ? " today" : ""}">
       <div class="weather-day-dow">${d.date === today ? "오늘" : esc(dow)}</div>
       <div class="weather-day-date">${esc(md)}</div>

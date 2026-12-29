@@ -123,6 +123,19 @@ const omPlace = (temp, code) => ({
     r.data.locations[0].current.label === "구름 조금" &&
     r.data.locations[0].daily[1].label === "비" &&
     r.data.locations[0].daily[1].pop === 80);
+  // 7일 미만(wttr 3일) 응답은 2분만 캐시: 3분 뒤 재호출하면 Open-Meteo부터 다시 시도
+  const callsBefore = fetchCalls.length;
+  const realNow = Date.now;
+  Date.now = () => realNow() + 3 * 60 * 1000;
+  try {
+    await call("GET", "/api/weather");
+  } finally {
+    Date.now = realNow;
+  }
+  check("7일 미만 예보는 짧은 캐시 후 재조회",
+    fetchCalls.length > callsBefore &&
+    fetchCalls.slice(callsBefore).some((u) => u.includes("api.open-meteo.com")),
+    JSON.stringify(fetchCalls.slice(callsBefore)));
 }
 
 // 2.5) WeatherKit 설정 시 1순위 (애플 날씨) + 실패 시 Open-Meteo 폴백
@@ -264,6 +277,10 @@ globalThis.fetch = realFetch;
   check("홈: 날씨 1:3 + 지역 토글",
     home.includes("weather-grid") && home.includes("weather-toggle") &&
     home.includes("/api/weather") && home.includes("주간 날씨"));
+  check("홈: 예보 범위 밖 날짜는 공란 대신 예보 없음 자리",
+    home.includes("weather-day-missing") && home.includes("예보 없음") &&
+    home.includes("while (daily.length < 7)") &&
+    css.includes(".weather-day-missing"));
   check("홈: 요약 카드 4개 제거",
     !home.includes("총평가금\",") && !home.includes("fx-toggle") && !home.includes("loadSummary"));
   check("홈: 달력·일정·추이 유지",
