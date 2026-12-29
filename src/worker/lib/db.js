@@ -229,8 +229,10 @@ export function ensureVersionColumns(db) {
 // 기존 자동 고정 문서(일일 업무 일지)를 고정 상태로 승계한다. 이후 해제는
 // 수동 상태가 정본이라 다시 자동으로 고정하지 않는다.
 const notePinReadyByDb = new WeakSet();
-export function ensureNotePins(db) {
-  return ensureOnce(notePinReadyByDb, db, async () => {
+const notePinBackfilledByDb = new Map();
+export async function ensureNotePins(db) {
+  let addedNow = false;
+  await ensureOnce(notePinReadyByDb, db, async () => {
     const cols = (await db.prepare("PRAGMA table_info(notes)").all()).results;
     if (!cols.length) return;
     if (!cols.some((c) => c.name === "pinned_at")) {
@@ -241,13 +243,7 @@ export function ensureNotePins(db) {
         if (isDuplicateColErr(e)) added = false;
         else throw e;
       }
-      if (added) {
-        await db.prepare(
-          `UPDATE notes SET pinned_at = datetime('now')
-           WHERE user_id = ? AND kind = 'worklog'
-             AND replace(title, ' ', '') = '일일업무일지'`
-        ).bind(uidOf(db)).run();
-      }
+      addedNow = added;
     }
     await db.prepare(
       "CREATE INDEX IF NOT EXISTS idx_notes_user_kind_pinned ON notes(user_id, kind, pinned_at)"
@@ -259,6 +255,16 @@ export function ensureNotePins(db) {
          AND date IS NOT NULL`
     ).run();
   });
+  if (addedNow) {
+    // 열이 방금 생성된 경우에만 현재 사용자에 대해 1회 승계한다
+    await ensureOnceForUser(notePinBackfilledByDb, db, async (uid) => {
+      await db.prepare(
+        `UPDATE notes SET pinned_at = datetime('now')
+         WHERE user_id = ? AND kind = 'worklog'
+           AND replace(title, ' ', '') = '일일업무일지'`
+      ).bind(uid).run();
+    });
+  }
 }
 
 export function versionConflict(before, b) {

@@ -205,9 +205,12 @@ export async function perfHistory(db) {
       ).bind(uidOf(db), since).all().then((r) => r.results),
       () => ensurePerfSamples(db),
     ),
-    db.prepare(
-      "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
-    ).bind(uidOf(db)).first(),
+    readWithSchemaFallback(
+      () => db.prepare(
+        "SELECT COUNT(*) AS c, MIN(day) AS since FROM perf_samples WHERE user_id = ?"
+      ).bind(uidOf(db)).first(),
+      () => ensurePerfSamples(db),
+    ),
     readWithSchemaFallback(
       () => db.prepare(
         `SELECT created_at, ttfb_ms, api_ms, api_def, db_ms, stats_ms FROM perf_samples
@@ -682,9 +685,10 @@ export function evaluateAdminCondition(stats, { dbMedian7d = null, statsMedian7d
 }
 
 
-export async function adminStats(env, request, userDb = null) {
+export async function adminStats(env, request, userDb = null, preloadedSession = undefined) {
   await flushTelemetry(env).catch(() => {});
   const db = userDb || env.DB;
+  const uid = uidOf(db);
   const t0 = Date.now();
   let dbOk = true;
   let dbSizeBytes = null; // D1 meta.size_after 실측 (없으면 추정 사용)
@@ -714,7 +718,7 @@ export async function adminStats(env, request, userDb = null) {
   const utcWindowStartDay = kstHour >= 9 ? today : dayAgo(1);
   const utcToday = new Date().toISOString().slice(0, 10);
 
-  // 모든 독립 집계 쿼리를 병렬 실행 (D1 size_after가 있으면 전체 본문 길이 스캔 생략)
+  // 모든 독립 집계 쿼리를 병렬 실행 + 스칼라 쿼리 병합으로 팬아웃 축소
   const tStats = Date.now();
   const [
     reqRows30d,
@@ -723,15 +727,12 @@ export async function adminStats(env, request, userDb = null) {
     apiErrorRows,
     reqMeta,
     noteKinds,
-    misc,
-    tableCountsRow,
-    d1Today,
-    d1Since,
-    storage,
-    sess,
+    scalarStats,
     newsHealth,
     shortcutHealth,
-    skillExtra,
+    tableCountsRow,
+    storage,
+    sess,
     pagesUsageRow,
     perfHist,
     ...menuRows
@@ -746,20 +747,32 @@ export async function adminStats(env, request, userDb = null) {
          WHERE day >= ? AND status_class IN ('4xx', '5xx')
          GROUP BY day, hour, path_group, method, status_class
          ORDER BY day DESC, hour DESC, c DESC LIMIT 50`, d14Start),
-    all(`SELECT root, method, status, message, created_at FROM api_errors
+    all(`SELECT root, status, message, created_at FROM api_errors
          WHERE created_at >= datetime('now', '-30 days')
          ORDER BY created_at DESC LIMIT 1000`),
     one("SELECT MIN(day) AS since, COALESCE(SUM(count), 0) AS total FROM req_stats"),
     all(`SELECT kind, COUNT(*) AS c, MAX(updated_at) AS fresh, MAX(date) AS max_date,
                 COALESCE(SUM(length(COALESCE(body, ''))), 0) AS chars
-         FROM notes WHERE user_id = ? GROUP BY kind`, uidOf(db)),
-    one(`SELECT (SELECT COUNT(*) FROM users) AS users,
-                (SELECT COUNT(*) FROM passkeys WHERE user_id = ?) AS passkeys,
-                (SELECT MAX(created_at) FROM passkeys WHERE user_id = ?) AS passkey_fresh`,
-        uidOf(db), uidOf(db)),
+         FROM notes WHERE user_id = ? GROUP BY kind`, uid),
+    one(`SELECT
+           (SELECT COUNT(*) FROM users) AS users,
+           (SELECT COUNT(*) FROM passkeys WHERE user_id = ?) AS passkeys,
+           (SELECT MAX(created_at) FROM passkeys WHERE user_id = ?) AS passkey_fresh,
+           (SELECT rows_read FROM d1_usage WHERE day = ?) AS d1_rows_read,
+           (SELECT rows_written FROM d1_usage WHERE day = ?) AS d1_rows_written,
+           (SELECT queries FROM d1_usage WHERE day = ?) AS d1_queries,
+           (SELECT MIN(day) FROM d1_usage) AS d1_since,
+           (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
+           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '스킬' AND entity = 'events') AS cs_date`,
+        uid, uid, utcToday, utcToday, utcToday, uid, uid),
+    one(`SELECT COUNT(*) AS c, MAX(collected_at) AS fresh,
+           COALESCE(SUM(CASE WHEN collected_at >= datetime('now', '-26 hours') THEN 1 ELSE 0 END), 0) AS recent
+         FROM news_items`),
+    one(`SELECT (SELECT COUNT(*) FROM shortcut_tokens WHERE user_id = ?) AS tokens,
+           (SELECT MAX(last_used_at) FROM shortcut_tokens WHERE user_id = ?) AS token_fresh,
+           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '단축어') AS history_fresh`,
+        uid, uid, uid),
     fetchTableCounts(db),
-    one("SELECT rows_read, rows_written, queries FROM d1_usage WHERE day = ?", utcToday),
-    one("SELECT MIN(day) AS since FROM d1_usage"),
     dbSizeBytes != null ? Promise.resolve(null) : one(`SELECT
            (SELECT COALESCE(SUM(length(CAST(COALESCE(body, '') AS BLOB))
                               + length(CAST(COALESCE(title, '') AS BLOB))
@@ -768,22 +781,17 @@ export async function adminStats(env, request, userDb = null) {
          + (SELECT COALESCE(SUM(length(CAST(COALESCE(body, '') AS BLOB))), 0) FROM reports)
          + (SELECT COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) FROM history)
            AS bytes`),
-    sessionPayload(request, env),
-    one(`SELECT COUNT(*) AS c, MAX(collected_at) AS fresh,
-           COALESCE(SUM(CASE WHEN collected_at >= datetime('now', '-26 hours') THEN 1 ELSE 0 END), 0) AS recent
-         FROM news_items`),
-    one(`SELECT (SELECT COUNT(*) FROM shortcut_tokens WHERE user_id = ?) AS tokens,
-           (SELECT MAX(last_used_at) FROM shortcut_tokens WHERE user_id = ?) AS token_fresh,
-           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '단축어') AS history_fresh`,
-        uidOf(db), uidOf(db), uidOf(db)),
-    one(`SELECT
-           (SELECT MAX(date) FROM reports WHERE user_id = ?) AS report_date,
-           (SELECT MAX(created_at) FROM history WHERE user_id = ? AND actor = '스킬' AND entity = 'events') AS cs_date`,
-        uidOf(db), uidOf(db)),
-    all("SELECT key, value FROM settings WHERE user_id = ? AND key IN ('pages_usage', 'condition_reset_at')", uidOf(db)),
+    preloadedSession !== undefined ? Promise.resolve(preloadedSession) : sessionPayload(request, env),
+    all("SELECT key, value FROM settings WHERE user_id = ? AND key IN ('pages_usage', 'condition_reset_at')", uid),
     perfHistory(db).catch(() => null),
-    ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, uidOf(db))),
+    ...ADMIN_MENU_DEFS.map(([, sql]) => one(sql, uid)),
   ]);
+  const misc = { users: scalarStats?.users, passkeys: scalarStats?.passkeys, passkey_fresh: scalarStats?.passkey_fresh };
+  const d1Today = scalarStats?.d1_rows_read != null
+    ? { rows_read: scalarStats.d1_rows_read, rows_written: scalarStats.d1_rows_written, queries: scalarStats.d1_queries }
+    : null;
+  const d1Since = { since: scalarStats?.d1_since ?? null };
+  const skillExtra = { report_date: scalarStats?.report_date ?? null, cs_date: scalarStats?.cs_date ?? null };
 
   // 단일 req_stats(30일) 결과에서 기간·상태·시간별 지표를 JS로 집계
   const totals = { today: 0, d7: 0, d30: 0, total: reqMeta?.total ?? 0 };
@@ -994,12 +1002,14 @@ export async function adminStats(env, request, userDb = null) {
       errors_detail: errDetail,
     },
     // 에러 원인 정리: api_errors(30일)를 종류별로 묶은 그룹 + 해석
-    error_summary: {
-      total_30d: apiErrorRows.length,
-      total_7d: apiErrorRows.filter((x) =>
-        x.created_at >= new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 19).replace("T", " ")).length,
-      groups: summarizeApiErrors(apiErrorRows).slice(0, 20),
-    },
+    error_summary: (() => {
+      const cutoff7 = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 19).replace("T", " ");
+      return {
+        total_30d: apiErrorRows.length,
+        total_7d: apiErrorRows.filter((x) => x.created_at >= cutoff7).length,
+        groups: summarizeApiErrors(apiErrorRows).slice(0, 20),
+      };
+    })(),
     quota,
     menus,
     note_kinds: noteKinds,

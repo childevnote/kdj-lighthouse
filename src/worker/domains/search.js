@@ -30,19 +30,25 @@ export async function handleGlobalSearch(request, db, url) {
       ? db.prepare(
           `SELECT id, kind, title, date, meta,
                   ${snippetSql("body")} AS snippet,
-                  'note' AS type, NULL AS amount, NULL AS paid_at,
-                  NULL AS category, NULL AS method, NULL AS name_aliases,
-                  (title LIKE ? ESCAPE '\\') AS title_match
-           FROM notes WHERE user_id = ? AND kind = ?
-             AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-                  OR meta LIKE ? ESCAPE '\\')
-           ORDER BY title_match DESC, date DESC, id DESC
-           LIMIT ? OFFSET ?`
+                  type, amount, paid_at, category, method, name_aliases, title_match
+           FROM (
+             SELECT id, kind, title, date, meta, body,
+                    'note' AS type, NULL AS amount, NULL AS paid_at,
+                    NULL AS category, NULL AS method, NULL AS name_aliases,
+                    (title LIKE ? ESCAPE '\\') AS title_match
+             FROM notes WHERE user_id = ? AND kind = ?
+               AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
+                    OR meta LIKE ? ESCAPE '\\')
+             ORDER BY title_match DESC, date DESC, id DESC
+             LIMIT ? OFFSET ?
+           )`
         ).bind(sq, sq, pat, uidOf(db), searchKind, pat, pat, pat, pg.limit, pg.offset)
       : db.prepare(
-          `SELECT * FROM (
-             SELECT id, kind, title, date, meta,
-                    ${snippetSql("body")} AS snippet,
+          `SELECT id, kind, title, date, meta,
+                  CASE WHEN type = 'note' THEN ${snippetSql("body")} ELSE NULL END AS snippet,
+                  type, amount, paid_at, category, method, name_aliases, title_match
+           FROM (
+             SELECT id, kind, title, date, meta, body,
                     'note' AS type, NULL AS amount, NULL AS paid_at,
                     NULL AS category, NULL AS method, NULL AS name_aliases,
                     (title LIKE ? ESCAPE '\\') AS title_match
@@ -51,15 +57,15 @@ export async function handleGlobalSearch(request, db, url) {
                     OR meta LIKE ? ESCAPE '\\')
              UNION ALL
              SELECT id, 'expense' AS kind, name AS title,
-                    substr(paid_at, 1, 10) AS date, NULL AS meta,
-                    NULL AS snippet, 'expense' AS type, amount, paid_at,
+                    substr(paid_at, 1, 10) AS date, NULL AS meta, NULL AS body,
+                    'expense' AS type, amount, paid_at,
                     category, method, name_aliases,
                     (name LIKE ? ESCAPE '\\') AS title_match
              FROM expenses WHERE user_id = ?
                AND (name LIKE ? ESCAPE '\\' OR name_aliases LIKE ? ESCAPE '\\')
-           )
-           ORDER BY title_match DESC, date DESC, id DESC
-           LIMIT ? OFFSET ?`
+             ORDER BY title_match DESC, date DESC, id DESC
+             LIMIT ? OFFSET ?
+           )`
         ).bind(sq, sq, pat, uidOf(db), pat, pat, pat,
           pat, uidOf(db), pat, pat, pg.limit, pg.offset);
   const [rows, kindCounts] = await Promise.all([

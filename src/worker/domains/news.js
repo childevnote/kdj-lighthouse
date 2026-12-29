@@ -474,10 +474,29 @@ async function getNewsFromDb(tab, db) {
   } catch { return null; /* 테이블 없음·rank 열 없음 등 → RSS 폴백 */ }
 }
 
+const NEWS_DB_CACHE_MS = 5 * 60 * 1000;
+const newsDbCacheByDb = new WeakMap();
+
 export async function getNews(tab, { ctx = null, origin = "https://kdj-lighthouse.pages.dev", db = null } = {}) {
-  const fromDb = await getNewsFromDb(tab, db);
-  if (fromDb) return fromDb;
   const scopeKey = newsScopeKey(tab, db);
+  const rawDb = db?.__historyKey || db;
+  if (rawDb && typeof rawDb === "object") {
+    const dbMap = newsDbCacheByDb.get(rawDb);
+    const dbHit = dbMap?.get(scopeKey);
+    if (dbHit && Date.now() - dbHit.at < NEWS_DB_CACHE_MS) return dbHit.data;
+  }
+  const fromDb = await getNewsFromDb(tab, db);
+  if (fromDb) {
+    if (rawDb && typeof rawDb === "object") {
+      let dbMap = newsDbCacheByDb.get(rawDb);
+      if (!dbMap) { dbMap = new Map(); newsDbCacheByDb.set(rawDb, dbMap); }
+      if (dbMap.size >= NEWS_CACHE_MAX && !dbMap.has(scopeKey)) {
+        dbMap.delete(dbMap.keys().next().value);
+      }
+      dbMap.set(scopeKey, { at: Date.now(), data: fromDb });
+    }
+    return fromDb;
+  }
   let entry = newsCache.get(scopeKey) || await readNewsEdgeCache(origin, scopeKey);
   if (entry && !newsCache.has(scopeKey)) setNewsCache(scopeKey, entry);
   const age = entry ? Date.now() - entry.at : Infinity;

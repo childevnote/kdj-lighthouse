@@ -13,6 +13,7 @@ import {
   versionConflict,
   versionGuardSql,
   ensureFileRefs,
+  extractFileIds,
   fileRefSyncDescs,
 } from "../lib/db.js";
 import { rowChangeDesc, atomicWrite } from "../lib/history.js";
@@ -355,93 +356,95 @@ export async function handleNotes(request, db, url, segs, actor) {
       sql += ` ORDER BY ${noDateKind ? NOTE_CREATED_EXPR : "date"} DESC, id DESC LIMIT ? OFFSET ?`;
     }
     binds.push(pg.limit, pg.offset);
+    const includeFacets = url.searchParams.get("include_facets") !== "0";
     const facetExcl = " AND pinned_at IS NULL";
-    const facetQueries = {
-      date_summary: db.prepare(
+    const facetQueries = {};
+    if (includeFacets) {
+      facetQueries.date_summary = db.prepare(
         `SELECT CASE WHEN ${noDateKind ? NOTE_CREATED_EXPR : "date"} IS NOT NULL AND ${noDateKind ? NOTE_CREATED_EXPR : "date"} <> '' THEN substr(${noDateKind ? NOTE_CREATED_EXPR : "date"}, 1, 7) ELSE '' END AS month,
                 COUNT(*) AS c
          FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
          GROUP BY month ORDER BY month DESC`)
-        .bind(uidOf(db), kind).all().then((r) => r.results),
-    };
-    facetQueries.pinned_notes = db.prepare(
-      `SELECT id, kind, title, date, meta, notion_url, pinned_at, created_at, updated_at, version,
-              length(COALESCE(body, '')) AS body_len
-       FROM notes WHERE user_id = ? AND kind = ? AND pinned_at IS NOT NULL
-       ORDER BY pinned_at DESC, id DESC`)
-      .bind(uidOf(db), kind).all().then((r) => r.results);
-    if (kind === "project")
-      facetQueries.groups = db.prepare(
-        `SELECT COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.root') END, '기타') AS root, COUNT(*) AS c
-         FROM notes WHERE user_id = ? AND kind = 'project'${facetExcl} GROUP BY root`)
-        .bind(uidOf(db)).all().then((r) => r.results);
-    if (kind === "sermon") {
-      facetQueries.tags = db.prepare(
-        `SELECT CASE WHEN json_valid(meta) THEN json_extract(meta, '$.category') END AS tag, COUNT(*) AS c
-         FROM notes WHERE user_id = ? AND kind = 'sermon'${facetExcl}
-         GROUP BY tag ORDER BY c DESC, tag`)
-        .bind(uidOf(db)).all().then((r) => r.results);
-      facetQueries.preachers = db.prepare(
-        `SELECT COALESCE(NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.preacher') END, ''), '__none__') AS preacher,
-                COUNT(*) AS c FROM notes
-         WHERE user_id = ? AND kind = 'sermon'${facetExcl}
-         GROUP BY preacher ORDER BY c DESC, preacher`)
-        .bind(uidOf(db)).all().then((r) => r.results);
-      facetQueries.passages = db.prepare(
-        `SELECT je.value AS passage, COUNT(*) AS c
-         FROM notes, json_each(CASE WHEN json_valid(meta) AND json_type(meta, '$.passage') = 'array'
-              THEN json_extract(meta, '$.passage') ELSE '[]' END) je
-         WHERE user_id = ? AND kind = 'sermon'${facetExcl}
-         GROUP BY je.value ORDER BY c DESC, passage`)
-        .bind(uidOf(db)).all().then((r) => r.results);
-    }
-    if (kind === "mail")
-      facetQueries.mail_states = db.prepare(
-        `SELECT
-           SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."검토 필요"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS review,
-           SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."신규"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS new,
-           SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."읽음 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS read,
-           SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."삭제 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS deleted
-         FROM notes WHERE user_id = ? AND kind = 'mail'${facetExcl}`)
-        .bind(uidOf(db)).first();
-    if (kind === "worklog")
-      facetQueries.tags = db.prepare(
-        `SELECT je.value AS tag, COUNT(*) AS c
-         FROM notes, json_each(${WORKLOG_TAGS_SQL}) je
-         WHERE notes.user_id = ? AND kind = 'worklog' AND notes.pinned_at IS NULL
-         GROUP BY je.value ORDER BY c DESC, tag`)
-        .bind(uidOf(db)).all().then((r) => r.results);
-    // 필터 방식 컬럼의 값별 건수 (고정 문서 제외)
-    const filterCols = noteColumns.filter((c) => c.mode === "filter");
-    if (filterCols.length) {
-      facetQueries.column_facets = Promise.all(filterCols.map(async (col) => {
-        if (col.system) {
-          const expr = noteColumnExpr(col);
+        .bind(uidOf(db), kind).all().then((r) => r.results);
+      facetQueries.pinned_notes = db.prepare(
+        `SELECT id, kind, title, date, meta, notion_url, pinned_at, created_at, updated_at, version,
+                length(COALESCE(body, '')) AS body_len
+         FROM notes WHERE user_id = ? AND kind = ? AND pinned_at IS NOT NULL
+         ORDER BY pinned_at DESC, id DESC`)
+        .bind(uidOf(db), kind).all().then((r) => r.results);
+      if (kind === "project")
+        facetQueries.groups = db.prepare(
+          `SELECT COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.root') END, '기타') AS root, COUNT(*) AS c
+           FROM notes WHERE user_id = ? AND kind = 'project'${facetExcl} GROUP BY root`)
+          .bind(uidOf(db)).all().then((r) => r.results);
+      if (kind === "sermon") {
+        facetQueries.tags = db.prepare(
+          `SELECT CASE WHEN json_valid(meta) THEN json_extract(meta, '$.category') END AS tag, COUNT(*) AS c
+           FROM notes WHERE user_id = ? AND kind = 'sermon'${facetExcl}
+           GROUP BY tag ORDER BY c DESC, tag`)
+          .bind(uidOf(db)).all().then((r) => r.results);
+        facetQueries.preachers = db.prepare(
+          `SELECT COALESCE(NULLIF(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.preacher') END, ''), '__none__') AS preacher,
+                  COUNT(*) AS c FROM notes
+           WHERE user_id = ? AND kind = 'sermon'${facetExcl}
+           GROUP BY preacher ORDER BY c DESC, preacher`)
+          .bind(uidOf(db)).all().then((r) => r.results);
+        facetQueries.passages = db.prepare(
+          `SELECT je.value AS passage, COUNT(*) AS c
+           FROM notes, json_each(CASE WHEN json_valid(meta) AND json_type(meta, '$.passage') = 'array'
+                THEN json_extract(meta, '$.passage') ELSE '[]' END) je
+           WHERE user_id = ? AND kind = 'sermon'${facetExcl}
+           GROUP BY je.value ORDER BY c DESC, passage`)
+          .bind(uidOf(db)).all().then((r) => r.results);
+      }
+      if (kind === "mail")
+        facetQueries.mail_states = db.prepare(
+          `SELECT
+             SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."검토 필요"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS review,
+             SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."신규"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS new,
+             SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."읽음 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS read,
+             SUM(CASE WHEN json_valid(meta) AND CAST(COALESCE(json_extract(meta, '$."삭제 처리"'), 0) AS REAL) > 0 THEN 1 ELSE 0 END) AS deleted
+           FROM notes WHERE user_id = ? AND kind = 'mail'${facetExcl}`)
+          .bind(uidOf(db)).first();
+      if (kind === "worklog")
+        facetQueries.tags = db.prepare(
+          `SELECT je.value AS tag, COUNT(*) AS c
+           FROM notes, json_each(${WORKLOG_TAGS_SQL}) je
+           WHERE notes.user_id = ? AND kind = 'worklog' AND notes.pinned_at IS NULL
+           GROUP BY je.value ORDER BY c DESC, tag`)
+          .bind(uidOf(db)).all().then((r) => r.results);
+      // 필터 방식 컬럼의 값별 건수 (고정 문서 제외)
+      const filterCols = noteColumns.filter((c) => c.mode === "filter");
+      if (filterCols.length) {
+        facetQueries.column_facets = Promise.all(filterCols.map(async (col) => {
+          if (col.system) {
+            const expr = noteColumnExpr(col);
+            const rows = (await db.prepare(
+              `SELECT COALESCE(NULLIF(CAST(${expr} AS TEXT), ''), '__none__') AS value, COUNT(*) AS c
+               FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
+               GROUP BY value ORDER BY c DESC, value`).bind(uidOf(db), kind).all()).results;
+            return [col.id, rows];
+          }
+          const arrSql = noteFilterValuesSql(col);
           const rows = (await db.prepare(
-            `SELECT COALESCE(NULLIF(CAST(${expr} AS TEXT), ''), '__none__') AS value, COUNT(*) AS c
-             FROM notes WHERE user_id = ? AND kind = ?${facetExcl}
-             GROUP BY value ORDER BY c DESC, value`).bind(uidOf(db), kind).all()).results;
+            `SELECT value, COUNT(*) AS c FROM (
+               SELECT DISTINCT notes.id AS nid, trim(CAST(je.value AS TEXT)) AS value
+                 FROM notes, json_each(${arrSql}) je
+                WHERE notes.user_id = ? AND notes.kind = ?${facetExcl}
+                  AND trim(CAST(je.value AS TEXT)) <> ''
+               UNION ALL
+               SELECT notes.id AS nid, '__none__' AS value
+                 FROM notes
+                WHERE notes.user_id = ? AND notes.kind = ?${facetExcl}
+                  AND NOT EXISTS (
+                    SELECT 1 FROM json_each(${arrSql}) je
+                     WHERE trim(CAST(je.value AS TEXT)) <> ''
+                  )
+             ) GROUP BY value ORDER BY c DESC, value`)
+            .bind(uidOf(db), kind, uidOf(db), kind).all()).results;
           return [col.id, rows];
-        }
-        const arrSql = noteFilterValuesSql(col);
-        const rows = (await db.prepare(
-          `SELECT value, COUNT(*) AS c FROM (
-             SELECT DISTINCT notes.id AS nid, trim(CAST(je.value AS TEXT)) AS value
-               FROM notes, json_each(${arrSql}) je
-              WHERE notes.user_id = ? AND notes.kind = ?${facetExcl}
-                AND trim(CAST(je.value AS TEXT)) <> ''
-             UNION ALL
-             SELECT notes.id AS nid, '__none__' AS value
-               FROM notes
-              WHERE notes.user_id = ? AND notes.kind = ?${facetExcl}
-                AND NOT EXISTS (
-                  SELECT 1 FROM json_each(${arrSql}) je
-                   WHERE trim(CAST(je.value AS TEXT)) <> ''
-                )
-           ) GROUP BY value ORDER BY c DESC, value`)
-          .bind(uidOf(db), kind, uidOf(db), kind).all()).results;
-        return [col.id, rows];
-      })).then((entries) => Object.fromEntries(entries));
+        })).then((entries) => Object.fromEntries(entries));
+      }
     }
     const facetKeys = Object.keys(facetQueries);
     const [rows, countRes, ...facetVals] = await Promise.all([
@@ -460,17 +463,19 @@ export async function handleNotes(request, db, url, segs, actor) {
       : { has_date: null, no_date: null };
     return json({
       notes: rows, total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page,
-      months: facetMonths, total_all: totalAllCount, date_states: dateStates,
-      ...(facets.groups ? { groups: facets.groups } : {}),
-      ...(facets.tags ? { tags: facets.tags } : {}),
-      ...(facets.preachers ? { preachers: facets.preachers } : {}),
-      ...(facets.passages ? { passages: facets.passages } : {}),
-      ...(facets.mail_states ? { mail_states: facets.mail_states } : {}),
+      ...(includeFacets ? {
+        months: facetMonths, total_all: totalAllCount, date_states: dateStates,
+        ...(facets.groups ? { groups: facets.groups } : {}),
+        ...(facets.tags ? { tags: facets.tags } : {}),
+        ...(facets.preachers ? { preachers: facets.preachers } : {}),
+        ...(facets.passages ? { passages: facets.passages } : {}),
+        ...(facets.mail_states ? { mail_states: facets.mail_states } : {}),
+        column_facets: facets.column_facets || {},
+        pinned_notes: facets.pinned_notes || [],
+        // 구 클라이언트 호환: 첫 고정 문서 하나
+        pinned: facets.pinned_notes?.[0] ?? null,
+      } : {}),
       columns: noteColumns,
-      column_facets: facets.column_facets || {},
-      pinned_notes: facets.pinned_notes || [],
-      // 구 클라이언트 호환: 첫 고정 문서 하나
-      pinned: facets.pinned_notes?.[0] ?? null,
     });
   }
   if (request.method === "GET" && segs.length === 2) {
@@ -579,18 +584,39 @@ export async function handleNotes(request, db, url, segs, actor) {
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
       const after = { ...before, title: String(b.title).trim(), date: b.date || null,
         meta: metaVal, body: b.body ?? null, version: (before.version ?? 1) + 1 };
-      const results = await atomicWrite(db, [{
+      const uid = uidOf(db);
+      const prevFids = extractFileIds(before.body).sort((a, b) => a - b);
+      const nextFids = extractFileIds(after.body).sort((a, b) => a - b);
+      const refsChanged = prevFids.length !== nextFids.length
+        || prevFids.some((fid, i) => fid !== nextFids[i]);
+      if (refsChanged) await ensureFileRefs(db);
+      const writeDescs = [{
         sql: `UPDATE notes SET title = ?, date = ?, meta = ?, body = ?,
           version = version + 1, updated_at = datetime('now')
          WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
         binds,
-      }], [rowChangeDesc(actor, "notes", before, after, null, true)]);
+      }];
+      if (refsChanged) {
+        if (versionGuardSql(raw)) {
+          // 버전 가드 실패(0건 변경) 시 고아 참조가 남지 않도록 DELETE/INSERT를 현재 버전 확인 없이 실행하지 않기 위해
+          // 업데이트 성공 후 동기화 대신 동일 batch 내 안전한 조건부 동기화 사용
+          writeDescs.push({
+            sql: "DELETE FROM file_refs WHERE user_id = ? AND entity = ? AND entity_id = ? AND EXISTS (SELECT 1 FROM notes WHERE user_id = ? AND id = ? AND version = ?)",
+            binds: [uid, "notes", id, uid, id, after.version],
+          });
+          for (const fid of nextFids) {
+            writeDescs.push({
+              sql: "INSERT OR IGNORE INTO file_refs (user_id, file_id, entity, entity_id) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM notes WHERE user_id = ? AND id = ? AND version = ?)",
+              binds: [uid, fid, "notes", id, uid, id, after.version],
+            });
+          }
+        } else {
+          writeDescs.push(...fileRefSyncDescs(uid, "notes", id, after.body));
+        }
+      }
+      const results = await atomicWrite(db, writeDescs, [rowChangeDesc(actor, "notes", before, after, null, true)]);
       if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
-      }
-      if ((before.body ?? null) !== (after.body ?? null)) {
-        await ensureFileRefs(db);
-        await execBatch(db, fileRefSyncDescs(uidOf(db), "notes", id, after.body));
       }
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null, version: after.version, item: after });
     }

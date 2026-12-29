@@ -4,12 +4,9 @@ import { uidOf, execBatch } from "../lib/db.js";
 import { ensureWorkouts } from "../lib/schema.js";
 import { parseExtraItem, parseWorkoutRoutine } from "../lib/workout_validate.js";
 import { rowChangeDesc, atomicWrite } from "../lib/history.js";
-import { sessionValid } from "../lib/auth.js";
 
 const WORKOUT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export async function handleWorkouts(request, env, db, url, segs, actor) {
-  // 운동 기록은 로그인 세션 전용 (API 토큰 화이트리스트에도 없음)
-  if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
   await ensureWorkouts(db);
   // 종목 타깃 비율: 종목명과 별칭(루틴 표기) 모두 같은 비율로 내려준다 (2개 SELECT 병렬 실행)
   if (segs.length === 2 && segs[1] === "targets" && request.method === "GET") {
@@ -276,17 +273,22 @@ export async function handleWorkouts(request, env, db, url, segs, actor) {
     const findWorkoutByName = () => db.prepare(
       "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?"
     ).bind(uid, date, exercise, setNo).first();
-    const findWorkoutBefore = async () => {
-      if (exerciseId) {
-        const byId = await db.prepare(
-          "SELECT * FROM workout_logs WHERE user_id = ? AND date = ? AND exercise_id = ? AND set_no = ?"
-        ).bind(uid, date, exerciseId, setNo).first();
-        if (byId) return byId;
-      }
-      return findWorkoutByName();
-    };
-    // 기록 연결은 종목 고정 ID 기준 (구버전 클라이언트는 종목명 폴백)
-    let before = await findWorkoutBefore();
+    // 기록 연결은 종목 고정 ID 기준 (구버전 클라이언트는 종목명 폴백) — 단일 왕복 UNION ALL
+    let before = exerciseId
+      ? await db.prepare(
+          `SELECT * FROM (
+             SELECT *, 1 AS _prio FROM workout_logs
+              WHERE user_id = ? AND date = ? AND exercise_id = ? AND set_no = ?
+             UNION ALL
+             SELECT *, 2 AS _prio FROM workout_logs
+              WHERE user_id = ? AND date = ? AND exercise = ? AND set_no = ?
+           ) ORDER BY _prio LIMIT 1`
+        ).bind(uid, date, exerciseId, setNo, uid, date, exercise, setNo).first()
+      : await findWorkoutByName();
+    if (before && "_prio" in before) {
+      const { _prio, ...clean } = before;
+      before = clean;
+    }
     // 횟수가 0이거나 비어 있으면 기록하지 않는다. 기존 기록이 있으면 지운다.
     if (reps == null || reps === 0) {
       if (before) {

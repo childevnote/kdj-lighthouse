@@ -3,7 +3,7 @@ import {
   $, $$, api, apiWrite, esc, iso, todayIso, addDaysIso, dayDiff,
   DOW, NOTION_TAG_FG, bindSearchInput, getCurrentView, showView,
   PAGE_SIZE, pagerHtml, bindPager, clampPage, listCountHtml,
-  friendlyErrorMessage,
+  updateSettingsCache, friendlyErrorMessage,
 } from "../core.js";
 import {
   card, statCard, donutChart, bindTips, tipAttr, skeletonRows,
@@ -490,22 +490,34 @@ export function createCalendar(el, { onSelect, filter = null } = {}) {
     if (!inst.el?.isConnected) calendarInstances.delete(inst);
   }
   const now = new Date();
-  const state = { year: now.getFullYear(), month: now.getMonth(), selected: todayIso(), events: [] };
+  const state = { year: now.getFullYear(), month: now.getMonth(), selected: todayIso(), events: [], range: null };
   let calLoadSeq = 0;
 
-  async function load() {
+  async function load(sourceEvents = null, sourceRange = null) {
     const seq = ++calLoadSeq;
     const first = new Date(state.year, state.month, 1);
     const start = new Date(first); start.setDate(1 - first.getDay());
     const end = new Date(start); end.setDate(start.getDate() + 41);
+    const fromIso = iso(start);
+    const toIso = iso(end);
+    if (Array.isArray(sourceEvents) && (!sourceRange || (sourceRange.from <= fromIso && sourceRange.to >= toIso))) {
+      const matched = sourceEvents.filter((e) => passes(e) && evEnd(e) >= fromIso && evStart(e) <= toIso);
+      matched.forEach(registerEvent);
+      state.events = matched;
+      state.range = { from: fromIso, to: toIso };
+      render();
+      return;
+    }
     try {
-      const { events } = await api(`/api/events?from=${iso(start)}&to=${iso(end)}`);
+      const { events } = await api(`/api/events?from=${fromIso}&to=${toIso}`);
       if (seq !== calLoadSeq || !el.isConnected) return;
       events.forEach(registerEvent);
       state.events = events.filter(passes);
+      state.range = { from: fromIso, to: toIso };
     } catch {
       if (seq !== calLoadSeq || !el.isConnected) return;
       state.events = [];
+      state.range = null;
     }
     render();
   }
@@ -706,9 +718,15 @@ async function fetchUpcomingEvents(days = 14) {
   return events;
 }
 
-export async function upcomingHtml(days = 14, { foldable = false } = {}) {
+export async function upcomingHtml(days = 14, { foldable = false, sourceEvents = null } = {}) {
   if (foldable) homeUpcomingExpanded = false;
-  upcomingCache = await fetchUpcomingEvents(days);
+  if (Array.isArray(sourceEvents)) {
+    const from = todayIso();
+    const to = iso(new Date(Date.now() + days * 864e5));
+    upcomingCache = sourceEvents.filter((e) => evEnd(e) >= from && evStart(e) <= to);
+  } else {
+    upcomingCache = await fetchUpcomingEvents(days);
+  }
   // 다가오는 일정에는 미완료만 (완료한 일정이 미완료로 남아 보이지 않게)
   return upcomingListHtml(foldable);
 }
@@ -803,15 +821,21 @@ function paintKanban(el) {
   });
 }
 
-// ---------- 일정 통계 (연간 1회 조회 후 월간 필터링으로 중복 네트워크 요청 제거) ----------
-async function calendarStatsHtml() {
+// ---------- 일정 통계 (이미 조회한 이벤트가 있으면 재사용해 중복 네트워크 요청 제거) ----------
+async function calendarStatsHtml(sourceEvents = null) {
   const now = new Date();
   const year = now.getFullYear();
+  const yStart = `${year}-01-01`;
+  const yEnd = `${year}-12-31`;
   const month = todayIso().slice(0, 7);
   let yearEvents = [];
-  try {
-    yearEvents = (await api(`/api/events?from=${year}-01-01&to=${year}-12-31&limit=2000`)).events;
-  } catch { return ""; }
+  if (Array.isArray(sourceEvents)) {
+    yearEvents = sourceEvents.filter((e) => evEnd(e) >= yStart && evStart(e) <= yEnd);
+  } else {
+    try {
+      yearEvents = (await api(`/api/events?from=${yStart}&to=${yEnd}&limit=2000`)).events;
+    } catch { return ""; }
+  }
   const monthEvents = yearEvents.filter((e) => evStart(e).slice(0, 7) === month);
   const byCat = (evs) => {
     const map = {};
@@ -887,11 +911,11 @@ export async function renderCalendar() {
     onSelect: (day, evs) => { dayEl.innerHTML = dayListHtml(day, evs); },
   });
   cal.render(); // 날짜 격자(고정 데이터)는 즉시, 일정 칩은 도착하는 대로 채운다
-  const loadUpcoming = async () => {
-    if (upcomingLoaded) return;
+  const loadUpcoming = async (sourceEvents = null) => {
+    if (upcomingLoaded && !Array.isArray(sourceEvents)) return;
     upcomingLoaded = true;
     try {
-      const upcoming = await upcomingHtml();
+      const upcoming = await upcomingHtml(14, { sourceEvents });
       if (renderSeq !== calRenderSeq) return;
       const u = $("#cal-upcoming", el);
       if (u?.isConnected) u.innerHTML = upcoming;
@@ -899,27 +923,34 @@ export async function renderCalendar() {
       upcomingLoaded = false;
     }
   };
-  const ensureCalLoaded = async () => {
-    await cal.load();
+  const ensureCalLoaded = async (sourceEvents = null, sourceRange = null) => {
+    await cal.load(sourceEvents, sourceRange);
     if (renderSeq !== calRenderSeq) return;
     if (dayEl.isConnected) {
       dayEl.innerHTML = dayListHtml(cal.state.selected, cal.eventsOn(cal.state.selected));
     }
   };
-  const loadKanban = async () => {
-    const seq = ++kanbanLoadSeq;
+  const loadKanban = async (force = false) => {
     const board = $("#kb-board", el);
+    if (!force && kbEvents) {
+      if (board?.isConnected) paintKanban(board);
+      return kbEvents;
+    }
+    const seq = ++kanbanLoadSeq;
     if (!kbEvents) board.innerHTML = skeletonRows(6);
     const res = await api("/api/events?limit=2000");
-    if (seq !== kanbanLoadSeq || renderSeq !== calRenderSeq) return;
+    if (seq !== kanbanLoadSeq || renderSeq !== calRenderSeq) return null;
     kbEvents = res.events;
     kbEvents.forEach(registerEvent);
     if (board?.isConnected) paintKanban(board);
+    return kbEvents;
   };
 
   $$("#cal-view-seg button", el).forEach((b) => b.addEventListener("click", async () => {
+    if (b.dataset.mode === calViewMode) return;
     calViewMode = b.dataset.mode;
     try { localStorage.setItem("kdj-cal-view", calViewMode); } catch {}
+    updateSettingsCache({ cal_view: calViewMode });
     apiWrite("/api/settings/cal_view", "PUT", { value: calViewMode }, { silent: true }).catch(() => {});
     $$("#cal-view-seg button", el).forEach((x) => x.classList.toggle("active", x === b));
     $("#kb-range-seg", el).classList.toggle("hidden", calViewMode !== "kanban");
@@ -928,8 +959,7 @@ export async function renderCalendar() {
     if (calViewMode === "kanban") {
       await loadKanban();
     } else {
-      kbEvents = null;
-      await Promise.all([ensureCalLoaded(), loadUpcoming()]);
+      await Promise.all([ensureCalLoaded(kbEvents || null), loadUpcoming(kbEvents || null)]);
     }
   }));
 
@@ -939,15 +969,40 @@ export async function renderCalendar() {
     paintKanban($("#kb-board", el));
   }));
 
-  // 초기 데이터는 도착하는 대로 자리별로 채운다 (서로를 기다리지 않는다)
-  const mainDone = calViewMode === "kanban" ? loadKanban() : ensureCalLoaded();
-  const upcomingDone = calViewMode === "kanban" ? Promise.resolve() : loadUpcoming();
-  const statsDone = calendarStatsHtml().then((stats) => {
+  // 초기 진입 시 겹치는 /api/events 요청(달력 42일 · 다가오는 14일 · 연간 통계 / 칸반)을 1회로 통합
+  if (calViewMode === "kanban") {
+    const evs = await loadKanban().catch(() => null);
+    if (renderSeq !== calRenderSeq) return;
+    const stats = await calendarStatsHtml(evs).catch(() => "");
     if (renderSeq !== calRenderSeq) return;
     const statsEl = $("#cal-stats", el);
     if (statsEl?.isConnected) statsEl.innerHTML = stats;
-  }).catch(() => {});
-  await Promise.all([mainDone, upcomingDone, statsDone]);
+  } else {
+    const now = new Date();
+    const year = now.getFullYear();
+    const first = new Date(cal.state.year, cal.state.month, 1);
+    const gridStart = new Date(first); gridStart.setDate(1 - first.getDay());
+    const gridEnd = new Date(gridStart); gridEnd.setDate(gridStart.getDate() + 41);
+    const upEnd = iso(new Date(Date.now() + 14 * 864e5));
+    const supFrom = [iso(gridStart), `${year}-01-01`].sort()[0];
+    const supTo = [iso(gridEnd), `${year}-12-31`, upEnd].sort().pop();
+    let supEvents = null;
+    try {
+      supEvents = (await api(`/api/events?from=${supFrom}&to=${supTo}&limit=2000`)).events || [];
+      supEvents.forEach(registerEvent);
+    } catch { supEvents = null; }
+    if (renderSeq !== calRenderSeq) return;
+    const supRange = supEvents ? { from: supFrom, to: supTo } : null;
+    await Promise.all([
+      ensureCalLoaded(supEvents, supRange),
+      loadUpcoming(supEvents),
+      calendarStatsHtml(supEvents).then((stats) => {
+        if (renderSeq !== calRenderSeq) return;
+        const statsEl = $("#cal-stats", el);
+        if (statsEl?.isConnected) statsEl.innerHTML = stats;
+      }).catch(() => {}),
+    ]);
+  }
   if (renderSeq !== calRenderSeq || !el.isConnected) return;
   bindTips(el);
 

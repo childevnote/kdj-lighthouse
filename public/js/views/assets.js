@@ -3,7 +3,7 @@
 // 하드코딩된 숫자는 없다 (시드 기본값은 워커 settings 기본값이 정본).
 import {
   $, $$, esc, won, wonShort, pct, num, cls, api, apiWrite,
-  invalidateSettings, listCountHtml, goToTabView,
+  updateSettingsCache, listCountHtml, goToTabView,
   friendlyErrorMessage,
 } from "../core.js";
 import {
@@ -146,15 +146,14 @@ export async function renderAssets() {
   let showAllMonths = false;
   let trendMonths = 6;
 
-  const future = findAsset(data.assets, "미래적금");
-  const free = findAsset(data.assets, "자유적금");
-  const cheongyak = findAsset(data.assets, "청약");
-  const isaMonthly = (s.asset_isa_sp500_monthly || 0) + (s.asset_isa_world_monthly || 0);
-  const monthlySaving = data.totals.monthly_total + isaMonthly;
-  const currentCashPool = (future?.est_balance || 0) + data.stock.sgov_eval_krw
-    + (free?.est_balance || 0);
-
   const paint = () => {
+    const future = findAsset(data.assets, "미래적금");
+    const free = findAsset(data.assets, "자유적금");
+    const cheongyak = findAsset(data.assets, "청약");
+    const isaMonthly = (s.asset_isa_sp500_monthly || 0) + (s.asset_isa_world_monthly || 0);
+    const monthlySaving = (data.totals?.monthly_total || 0) + isaMonthly;
+    const currentCashPool = (future?.est_balance || 0) + (data.stock?.sgov_eval_krw || 0)
+      + (free?.est_balance || 0);
     const sim = simulateAssets(simInput(data, stockReturn));
     const months = sim.rows.length - 1;
     const atMaturity = sim.rows[Math.min(sim.maturityMonth ?? months, months)];
@@ -369,6 +368,52 @@ export async function renderAssets() {
     bindEvents(sim);
   };
 
+  const CASH_KINDS = new Set(["적금", "예금", "현금"]);
+  const recomputeAssetTotals = () => {
+    const today = data.today;
+    const stockTotal = Math.round(data.stock?.total_eval_krw || 0);
+    let cashTotal = 0;
+    let otherTotal = 0;
+    let monthlyTotal = 0;
+    const byKind = { "주식": stockTotal };
+    for (const a of data.assets) {
+      const elapsed = Math.max(0, fullMonthsBetween(a.base_date, today));
+      const est = Math.round((Number(a.balance) || 0) + (Number(a.monthly) || 0) * elapsed);
+      a.est_balance = est;
+      if (a.maturity) {
+        const rem = Math.max(0, fullMonthsBetween(today, a.maturity));
+        a.maturity_est = Math.round(est + (Number(a.monthly) || 0) * rem);
+      } else {
+        a.maturity_est = null;
+      }
+      if (CASH_KINDS.has(a.kind)) cashTotal += est;
+      else otherTotal += est;
+      monthlyTotal += Number(a.monthly) || 0;
+      byKind[a.kind] = (byKind[a.kind] || 0) + est;
+    }
+    const netWorth = stockTotal + cashTotal + otherTotal;
+    data.totals = {
+      ...(data.totals || {}),
+      cash: cashTotal,
+      other: otherTotal,
+      monthly_total: monthlyTotal,
+      net_worth: netWorth,
+      by_kind: byKind,
+    };
+    if (Array.isArray(data.history)) {
+      const todayPt = data.history.find((h) => h.date === today);
+      if (todayPt) {
+        todayPt.total_krw = netWorth;
+        todayPt.cash_krw = cashTotal;
+        todayPt.stock_krw = stockTotal;
+      } else {
+        data.history.push({ date: today, total_krw: netWorth, cash_krw: cashTotal, stock_krw: stockTotal });
+        data.history.sort((a, b) => a.date.localeCompare(b.date));
+      }
+    }
+  };
+  const onAssetsView = () => seq === assetsRenderSeq && el.isConnected;
+
   const bindEvents = () => {
     $$("#trend-range-seg button", el).forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -390,12 +435,23 @@ export async function renderAssets() {
     $("#asset-assump-edit", el).addEventListener("click", () => openAssumptions());
     $("#asset-add", el).addEventListener("click", () => openAssetEditor(null));
     $("#asset-snapshot", el).addEventListener("click", async () => {
-      await apiWrite("/api/assets/snapshot", "POST", {});
-      renderAssets();
+      const r = await apiWrite("/api/assets/snapshot", "POST", {});
+      if (!onAssetsView()) return;
+      if (r?.date && r.total_krw != null && Array.isArray(data.history)) {
+        const pt = data.history.find((h) => h.date === r.date);
+        if (pt) pt.total_krw = r.total_krw;
+        else {
+          data.history.push({ date: r.date, total_krw: r.total_krw });
+          data.history.sort((a, b) => a.date.localeCompare(b.date));
+        }
+      }
+      paint();
     });
     $$("[data-asset-id]", el).forEach((tr) => {
       tr.addEventListener("click", () => {
-        const a = data.assets.find((x) => x.id === Number(tr.dataset.assetId));
+        const id = Number(tr.dataset.assetId);
+        if (id < 0) return; // 생성 POST 응답 대기 중 임시 ID 수정 방지
+        const a = data.assets.find((x) => x.id === id);
         if (a) openAssetEditor(a);
       });
     });
@@ -424,10 +480,12 @@ export async function renderAssets() {
         const list = (s.asset_checklist || []).map((c, i) =>
           i === Number(box.dataset.checkIdx) ? { ...c, done: box.checked } : c);
         s.asset_checklist = list;
+        updateSettingsCache({ asset_checklist: list });
         box.closest(".check-row")?.querySelector("b")?.classList.toggle("check-done", box.checked);
         apiWrite("/api/settings/asset_checklist", "PUT", { value: list }, { silent: true })
           .catch((e) => {
             s.asset_checklist = prevList;
+            updateSettingsCache({ asset_checklist: prevList });
             box.checked = !box.checked;
             box.closest(".check-row")?.querySelector("b")?.classList.toggle("check-done", box.checked);
             showAlert("체크리스트 저장 실패: " + friendlyErrorMessage(e));
@@ -476,39 +534,47 @@ export async function renderAssets() {
           sort: a?.sort ?? 99,
         };
         if (!body.name) throw new Error("계좌명을 입력해주세요.");
-        // 낙관적 반영: 화면 먼저 바꾸고 저장은 백그라운드, 성공하면 서버 계산값으로 맞춤
+        // 낙관적 반영 + 서버 응답 item으로 로컬 패치 (전체 스켈레톤 리패치 제거)
         if (isNew) {
           const temp = { id: -Date.now(), version: 1, ...body, est_balance: body.balance, maturity_est: null };
           savedAssetId = temp.id;
           data.assets.push(temp);
+          recomputeAssetTotals();
           paint();
           apiWrite("/api/assets", "POST", body, { silent: true }).then((r) => {
+            if (r?.item) Object.assign(temp, r.item);
             if (r?.id) { temp.id = r.id; savedAssetId = r.id; }
             if (r?.version != null) temp.version = r.version;
-            return renderAssets();
-          }).then(() => {
+            recomputeAssetTotals();
+            if (!onAssetsView()) return;
+            paint();
             const row = $(`[data-asset-id="${savedAssetId}"]`, el);
             if (row) flashAndFocus(row, { scroll: false });
           }).catch((e) => {
             data.assets = data.assets.filter((x) => x !== temp);
-            paint();
+            recomputeAssetTotals();
+            if (onAssetsView()) paint();
             showAlert("계좌 저장 실패: " + friendlyErrorMessage(e));
           });
         } else {
           const prev = { ...a };
-          Object.assign(a, body, { est_balance: body.balance });
+          Object.assign(a, body);
+          recomputeAssetTotals();
           paint();
           apiWrite(`/api/assets/${a.id}`, "PUT",
             { ...body, ...(a.version != null ? { expected_version: a.version } : {}) }, { silent: true })
             .then((r) => {
-              if (r?.version != null) a.version = r.version;
-              return renderAssets();
-            }).then(() => {
+              if (r?.item) Object.assign(a, r.item);
+              else if (r?.version != null) a.version = r.version;
+              recomputeAssetTotals();
+              if (!onAssetsView()) return;
+              paint();
               const row = $(`[data-asset-id="${a.id}"]`, el);
               if (row) flashAndFocus(row, { scroll: false });
             }).catch((e) => {
               Object.assign(a, prev);
-              paint();
+              recomputeAssetTotals();
+              if (onAssetsView()) paint();
               showAlert("계좌 저장 실패: " + friendlyErrorMessage(e));
             });
         }
@@ -516,13 +582,14 @@ export async function renderAssets() {
       onDelete: isNew ? null : async () => {
         const idx = data.assets.findIndex((x) => x.id === a.id);
         const removed = idx >= 0 ? data.assets.splice(idx, 1)[0] : a;
+        recomputeAssetTotals();
         paint();
-        apiWrite(`/api/assets/${a.id}`, "DELETE", null, { silent: true }).then(() => renderAssets())
-          .catch((e) => {
-            if (idx >= 0) data.assets.splice(idx, 0, removed);
-            paint();
-            showAlert("계좌 삭제 실패: " + friendlyErrorMessage(e));
-          });
+        apiWrite(`/api/assets/${a.id}`, "DELETE", null, { silent: true }).catch((e) => {
+          if (idx >= 0) data.assets.splice(idx, 0, removed);
+          recomputeAssetTotals();
+          if (onAssetsView()) paint();
+          showAlert("계좌 삭제 실패: " + friendlyErrorMessage(e));
+        });
       },
       deleteLabel: a?.name,
     });
@@ -540,17 +607,22 @@ export async function renderAssets() {
           <textarea id="rx-memo" rows="3">${esc(rx.memo || "")}</textarea></label>`,
       resolveFocus: () => $(`[data-rx-key="${CSS.escape(key)}"]`, el),
       onSave: async () => {
+        const nextAction = $("#rx-action").value.trim();
+        const nextMemo = $("#rx-memo").value.trim();
+        if (nextAction === (rx.action || "") && nextMemo === (rx.memo || "")) return;
         const next = {
           ...(s.asset_prescriptions || {}),
-          [key]: { action: $("#rx-action").value.trim(), memo: $("#rx-memo").value.trim() },
+          [key]: { action: nextAction, memo: nextMemo },
         };
         const prev = s.asset_prescriptions;
         s.asset_prescriptions = next;
+        updateSettingsCache({ asset_prescriptions: next });
         paint();
         apiWrite("/api/settings/asset_prescriptions", "PUT", { value: next }, { silent: true })
           .catch((e) => {
             s.asset_prescriptions = prev;
-            paint();
+            updateSettingsCache({ asset_prescriptions: prev });
+            if (onAssetsView()) paint();
             showAlert("처방 저장 실패: " + friendlyErrorMessage(e));
           });
       },
@@ -609,16 +681,16 @@ export async function renderAssets() {
         if (Object.values(body).some((x) => typeof x === "number" && !Number.isFinite(x))) {
           throw new Error("숫자 항목을 확인해주세요.");
         }
+        if (Object.keys(body).every((k) => body[k] === s[k])) return;
         const prev = {};
         for (const k of Object.keys(body)) prev[k] = s[k];
         Object.assign(s, body);
+        updateSettingsCache(body);
         paint();
-        apiWrite("/api/settings", "PUT", body, { silent: true }).then(() => {
-          invalidateSettings();
-          renderAssets();
-        }).catch((e) => {
+        apiWrite("/api/settings", "PUT", body, { silent: true }).catch((e) => {
           Object.assign(s, prev);
-          paint();
+          updateSettingsCache(prev);
+          if (onAssetsView()) paint();
           showAlert("가정값 저장 실패: " + friendlyErrorMessage(e));
         });
       },

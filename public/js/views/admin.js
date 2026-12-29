@@ -368,11 +368,21 @@ async function loadRegistry() {
   renderRegistry();
 }
 
-function openRegistryEditor(item) {
+async function openRegistryEditor(item) {
   const isNew = !item;
-  const v = (k) => esc(item?.[k] || "");
+  let fullItem = item;
+  if (!isNew && !("content" in item)) {
+    try {
+      const d = await api(`/api/registry/${item.id}`);
+      fullItem = d.item || item;
+    } catch (e) {
+      showAlert("스킬 상세 불러오기 실패: " + friendlyErrorMessage(e));
+      return;
+    }
+  }
+  const v = (k) => esc(fullItem?.[k] || "");
   openGenericModal({
-    title: isNew ? "스킬 추가" : `스킬 수정 · ${item.menu}`,
+    title: isNew ? "스킬 추가" : `스킬 수정 · ${fullItem.menu}`,
     saveLabel: isNew ? "등록 (반영 대기)" : "저장 (반영 대기)",
     bodyHtml: `
       <div class="field-row">
@@ -388,7 +398,7 @@ function openRegistryEditor(item) {
       </div>
       <label class="field"><span>스킬 파일 경로</span><input id="reg-path" type="text" value="${v("skill_path")}" placeholder="~/workspace/custom-skills/.../SKILL.md"></label>
       <label class="field"><span>스킬 내용 (SKILL.md)</span>
-        <textarea id="reg-content" class="md-editor" style="min-height:260px" spellcheck="false">${esc(item?.content || "")}</textarea></label>
+        <textarea id="reg-content" class="md-editor" style="min-height:260px" spellcheck="false">${esc(fullItem?.content || "")}</textarea></label>
       <p class="muted" style="font-size:13px">저장하면 반영 대기 상태가 됩니다. 실제 스킬 파일·크론 반영은 동기화 에이전트가 수행한 뒤 적용됨으로 표시합니다.</p>`,
     onSave: async () => {
       const body = {
@@ -403,17 +413,33 @@ function openRegistryEditor(item) {
         content: $("#reg-content").value || null,
       };
       if (!body.menu || !body.name) throw new Error("메뉴와 이름은 필수입니다.");
-      if (isNew) await apiWrite("/api/registry", "POST", body);
-      else await apiWrite(`/api/registry/${item.id}`, "PUT", body);
-      loadRegistry();
+      if (!isNew) {
+        const changed = Object.keys(body).some((k) => (fullItem[k] ?? null) !== (body[k] ?? null));
+        if (!changed) return;
+      }
+      if (isNew) {
+        const res = await apiWrite("/api/registry", "POST", body);
+        if (res?.item) {
+          registryItems.push(res.item);
+          registryItems.sort((a, b) => String(a.menu || "").localeCompare(String(b.menu || "")) || (a.id - b.id));
+        }
+      } else {
+        const res = await apiWrite(`/api/registry/${fullItem.id}`, "PUT", body);
+        if (res?.item) {
+          const idx = registryItems.findIndex((x) => x.id === fullItem.id);
+          if (idx >= 0) registryItems[idx] = res.item;
+        }
+      }
+      renderRegistry();
       loadHistory(false);
     },
     onDelete: isNew ? null : async () => {
-      await apiWrite(`/api/registry/${item.id}`, "DELETE");
-      loadRegistry();
+      await apiWrite(`/api/registry/${fullItem.id}`, "DELETE");
+      registryItems = registryItems.filter((x) => x.id !== fullItem.id);
+      renderRegistry();
       loadHistory(false);
     },
-    deleteLabel: item ? `${item.menu} · ${item.name}` : null,
+    deleteLabel: fullItem ? `${fullItem.menu} · ${fullItem.name}` : null,
   });
 }
 
@@ -1121,18 +1147,19 @@ export async function renderAdmin() {
   }
   bindPerfRowsFold();
   let perfMeasureChain = Promise.resolve();
-  function queuePerfMeasure() {
-    perfMeasureChain = perfMeasureChain.then(measurePerfOnce).catch(() => {});
+  let initialDocsStats = tab === "docs" ? d : null;
+  function queuePerfMeasure(reuseStats = null) {
+    perfMeasureChain = perfMeasureChain.then(() => measurePerfOnce(reuseStats)).catch(() => {});
     return perfMeasureChain;
   }
-  async function measurePerfOnce() {
+  async function measurePerfOnce(reuseStats = null) {
     const statusEl = () => $('[data-role="perf-measure-status"]', el);
     if (seq === adminRenderSeq && el.isConnected && statusEl()) {
       statusEl().textContent = "측정 중입니다.";
     }
     try {
       const measured = await measureApiPingMedian();
-      const fresh = await api("/api/admin/stats");
+      const fresh = reuseStats || await api("/api/admin/stats");
       const rec = await apiWrite("/api/admin/perf-samples", "POST", {
         ttfb_ms: navTtfb,
         api_ms: measured.ms,
@@ -1173,7 +1200,12 @@ export async function renderAdmin() {
   // 성능 탭은 예외로 클릭 진입할 때마다 자동 측정·적재한다.
   const loadedTabs = new Set();
   const loadAdminTab = (id) => {
-    if (id === "docs") { queuePerfMeasure(); return; }
+    if (id === "docs") {
+      const reused = initialDocsStats;
+      initialDocsStats = null;
+      queuePerfMeasure(reused);
+      return;
+    }
     if (loadedTabs.has(id)) return;
     loadedTabs.add(id);
     if (id === "data") bindStorage();

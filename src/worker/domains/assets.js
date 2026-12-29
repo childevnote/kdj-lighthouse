@@ -294,18 +294,34 @@ export async function handleAssets(request, db, segs, actor) {
       }
       const bad = validateAsset(b);
       if (bad) return json({ error: bad }, 400);
+      const nextName = String(b.name).trim();
+      const nextBalance = numOrNull(b.balance) ?? 0;
+      const nextMonthly = numOrNull(b.monthly) ?? 0;
+      const nextBaseDate = b.base_date || before.base_date || kstToday();
+      const nextMaturity = b.maturity || null;
+      const nextMemo = b.memo || null;
+      const nextSort = numOrNull(b.sort) ?? before.sort ?? 99;
+      const snapshotAffecting = before.kind !== b.kind
+        || Number(before.balance ?? 0) !== nextBalance
+        || Number(before.monthly ?? 0) !== nextMonthly
+        || (before.base_date || null) !== nextBaseDate
+        || (before.maturity || null) !== nextMaturity;
+      const anyChanged = snapshotAffecting
+        || (before.name || "") !== nextName
+        || (before.memo || null) !== nextMemo
+        || Number(before.sort ?? 99) !== nextSort;
+      if (!anyChanged) {
+        return json({ ok: true, item: before, version: before.version ?? 1, unchanged: true });
+      }
       const binds = [
-        String(b.name).trim(), b.kind, numOrNull(b.balance) ?? 0, numOrNull(b.monthly) ?? 0,
-        b.base_date || before.base_date || kstToday(), b.maturity || null,
-        b.memo || null, numOrNull(b.sort) ?? before.sort ?? 99, uidOf(db), id,
+        nextName, b.kind, nextBalance, nextMonthly,
+        nextBaseDate, nextMaturity, nextMemo, nextSort, uidOf(db), id,
       ];
       if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
-      const after = { ...before, name: String(b.name).trim(), kind: b.kind,
-        balance: numOrNull(b.balance) ?? 0, monthly: numOrNull(b.monthly) ?? 0,
-        base_date: b.base_date || before.base_date || kstToday(),
-        maturity: b.maturity || null, memo: b.memo || null,
-        sort: numOrNull(b.sort) ?? before.sort ?? 99,
-        version: (before.version ?? 1) + 1 };
+      const after = { ...before, name: nextName, kind: b.kind,
+        balance: nextBalance, monthly: nextMonthly,
+        base_date: nextBaseDate, maturity: nextMaturity, memo: nextMemo,
+        sort: nextSort, version: (before.version ?? 1) + 1 };
       const results = await atomicWrite(db, [{
         sql: `UPDATE assets SET name = ?, kind = ?, balance = ?, monthly = ?, base_date = ?,
            maturity = ?, memo = ?, sort = ?, version = version + 1, updated_at = datetime('now')
@@ -315,7 +331,7 @@ export async function handleAssets(request, db, segs, actor) {
       if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
         return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
       }
-      await recordAssetSnapshot(db);
+      if (snapshotAffecting) await recordAssetSnapshot(db);
       return json({ ok: true, item: after, version: after.version });
     }
   }

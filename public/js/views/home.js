@@ -1,6 +1,6 @@
 // 홈 대시보드 뷰
 import {
-  $, $$, esc, won, wonShort, pct, api, showView,
+  $, $$, esc, won, wonShort, pct, api, showView, iso,
   loadReports, reportSeries, loadExpensesMonth, loadSettings, DOW, todayIso, expenseNet,
   cardPerfRows, cardPerfTotal, downloadCardPerfMarkdown,
 } from "../core.js";
@@ -284,7 +284,11 @@ async function mountBudget(el) {
   if (!body) return;
   try {
     const curMonth = todayIso().slice(0, 7);
-    const [all, settings] = await Promise.all([loadExpensesMonth(curMonth), loadSettings()]);
+    const [monthData, settings] = await Promise.all([
+      loadExpensesMonth(curMonth, { includeSummary: true }),
+      loadSettings(),
+    ]);
+    const all = monthData?.expenses || [];
     if (!body.isConnected) return;
     const budgetSetting = Number(settings.month_budget);
     const monthBudget = Number.isFinite(budgetSetting) && budgetSetting > 0 ? budgetSetting : null;
@@ -415,23 +419,31 @@ export async function renderHome() {
     onSelect: (day, evs) => { dayEl.innerHTML = dayListHtml(day, evs); },
   });
   cal.render(); // 날짜 격자(고정 데이터)는 즉시, 일정 칩은 도착하는 대로 채운다
-  const calDone = cal.load().then(() => {
+  const calDone = cal.load().then(async () => {
     if (alive() && dayEl?.isConnected) {
       dayEl.innerHTML = dayListHtml(cal.state.selected, cal.eventsOn(cal.state.selected));
+    }
+    if (!alive()) return;
+    const upEl = $("#home-upcoming", el);
+    if (!upEl) return;
+    const today = todayIso();
+    const end14 = iso(new Date(Date.now() + 14 * 864e5));
+    const covered = cal.state.range && cal.state.range.from <= today && cal.state.range.to >= end14;
+    try {
+      const upcoming = await upcomingHtml(14, {
+        foldable: true,
+        sourceEvents: covered ? cal.state.events : null,
+      });
+      if (alive() && upEl.isConnected) upEl.innerHTML = upcoming;
+    } catch {
+      if (alive() && upEl.isConnected) {
+        upEl.innerHTML = `<div class="stat-sub">일정을 불러오지 못했습니다</div>`;
+      }
     }
   }).catch(() => {
     if (alive() && dayEl?.isConnected) {
       dayEl.innerHTML = `<div class="stat-sub">일정을 불러오지 못했습니다</div>`;
     }
   });
-  const upcomingDone = upcomingHtml(14, { foldable: true }).then((upcoming) => {
-    if (!alive()) return;
-    const upEl = $("#home-upcoming", el);
-    if (upEl) upEl.innerHTML = upcoming;
-  }).catch(() => {
-    if (!alive()) return;
-    const upEl = $("#home-upcoming", el);
-    if (upEl) upEl.innerHTML = `<div class="stat-sub">일정을 불러오지 못했습니다</div>`;
-  });
-  await Promise.all([weatherDone, reportsDone, calDone, upcomingDone]);
+  await Promise.all([weatherDone, reportsDone, calDone]);
 }

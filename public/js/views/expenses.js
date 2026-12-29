@@ -668,6 +668,7 @@ function openExpenseEditor(e, anchorRow = null) {
         if (expenseDate) expenseDate = body.paid_at.slice(0, 10);
       }
       expenseScrollAnchor = isNew ? null : scrollAnchor;
+      const onExpensesView = () => getCurrentView() === "expenses";
       if (isNew) {
         const temp = { id: -Date.now(), notion_url: null, source: "수동입력", version: 1, ...body };
         savedExpenseId = temp.id;
@@ -680,20 +681,20 @@ function openExpenseEditor(e, anchorRow = null) {
             savedExpenseId = r.id;
           }
           if (r?.version != null) temp.version = r.version;
-          invalidateExpenses();
-          renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회
+          invalidateExpenses(targetMonth);
+          if (onExpensesView()) renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회
         }).catch((err) => {
           const i = all.indexOf(temp);
           if (i >= 0) all.splice(i, 1);
-          renderExpenses();
+          if (onExpensesView()) renderExpenses();
           showAlert("지출 저장 실패: " + friendlyErrorMessage(err));
         });
       } else {
-        // 캐시가 교체된 뒤에는 e가 낡은 객체일 수 있어 현재 목록에서 다시 찾는다
+        // loadExpensesMonth(..., { includeSummary: false })는 행 배열을 반환한다
         const prevMonthData = prevMonth !== targetMonth
           ? await loadExpensesMonth(prevMonth, { includeSummary: false }).catch(() => null)
           : null;
-        const oldList = prevMonthData?.expenses || null;
+        const oldList = Array.isArray(prevMonthData) ? prevMonthData : prevMonthData?.expenses || null;
         const oldIdx = oldList ? oldList.findIndex((x) => x.id === e.id) : -1;
         const foundInTarget = all.find((x) => x.id === e.id);
         const target = foundInTarget || e;
@@ -707,9 +708,11 @@ function openExpenseEditor(e, anchorRow = null) {
         renderExpenses();
         apiWrite(`/api/expenses/${e.id}`, "PUT",
           { ...body, ...(e.version != null ? { expected_version: e.version } : {}) }, { silent: true }).then(async (r) => {
-          if (r?.version != null) target.version = r.version;
-          invalidateExpenses();
-          await renderExpensesAndSettleAnchor(scrollAnchor); // 서버 값으로 목록·통계 즉시 재조회
+          if (r?.item) Object.assign(target, r.item);
+          else if (r?.version != null) target.version = r.version;
+          invalidateExpenses(prevMonth !== targetMonth ? [prevMonth, targetMonth] : targetMonth);
+          if (!onExpensesView()) return;
+          await renderExpensesAndSettleAnchor(scrollAnchor); // 영향받은 월만 재조회
           const updatedRow = $(`[data-expense="${e.id}"]`, $("#view-expenses"));
           if (updatedRow) flashAndFocus(updatedRow, { scroll: false });
         }, async (err) => {
@@ -719,24 +722,25 @@ function openExpenseEditor(e, anchorRow = null) {
             if (ni >= 0) all.splice(ni, 1);
             if (oldIdx >= 0) oldList.splice(oldIdx, 0, target);
           }
-          await renderExpensesAndSettleAnchor(scrollAnchor);
+          if (onExpensesView()) await renderExpensesAndSettleAnchor(scrollAnchor);
           showAlert("지출 저장 실패: " + friendlyErrorMessage(err));
         });
       }
     },
     onDelete: isNew ? null : async () => {
-      const monthData = await loadExpensesMonth(expMonthOf(e) || expenseMonth, { includeSummary: true });
+      const delMonth = expMonthOf(e) || expenseMonth;
+      const monthData = await loadExpensesMonth(delMonth, { includeSummary: true });
       const all = monthData.expenses;
       const idx = all.findIndex((x) => x.id === e.id);
       const removed = idx >= 0 ? all.splice(idx, 1)[0] : e;
       expenseScrollAnchor = scrollAnchor;
       renderExpenses();
       apiWrite(`/api/expenses/${e.id}`, "DELETE", null, { silent: true }).then(async () => {
-        invalidateExpenses();
-        await renderExpensesAndSettleAnchor(scrollAnchor);
+        invalidateExpenses(delMonth);
+        if (getCurrentView() === "expenses") await renderExpensesAndSettleAnchor(scrollAnchor);
       }, async (err) => {
         if (idx >= 0) all.splice(idx, 0, removed);
-        await renderExpensesAndSettleAnchor(scrollAnchor);
+        if (getCurrentView() === "expenses") await renderExpensesAndSettleAnchor(scrollAnchor);
         showAlert("지출 삭제 실패: " + friendlyErrorMessage(err));
       });
     },

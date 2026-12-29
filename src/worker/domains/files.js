@@ -13,6 +13,7 @@ import {
 import { HttpError, json, parseJsonBody, parsePositiveInt, b64ToBytes } from "../lib/http.js";
 import {
   uidOf,
+  ensureOnceForUser,
   readWithSchemaFallback,
   execBatch,
   ensureIdempotency,
@@ -294,38 +295,34 @@ const TABLE_BYTES_EXPRS = {
   settings: "SUM(length(CAST(COALESCE(value, '') AS BLOB)) + length(CAST(COALESCE(key, '') AS BLOB)))",
 };
 
-async function dbSizeAfter(db) {
-  try {
-    const r = await db.prepare("SELECT 1 AS ok").all();
-    const n = r?.meta?.size_after;
-    return Number.isFinite(n) && n > 0 ? n : null;
-  } catch { return null; }
-}
-
-async function backfillFileRefsIfNeeded(db) {
-  const flag = await db.prepare(
-    "SELECT value FROM settings WHERE user_id = ? AND key = 'file_refs_backfilled'"
-  ).bind(uidOf(db)).first();
-  if (flag?.value === "1") return;
-  const [noteBodies, reportBodies] = await Promise.all([
-    db.prepare("SELECT id, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'")
-      .bind(uidOf(db)).all().then((r) => r.results),
-    db.prepare("SELECT id, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'")
-      .bind(uidOf(db)).all().then((r) => r.results),
-  ]);
-  const descs = [];
-  for (const n of noteBodies || []) {
-    descs.push(...fileRefSyncDescs(uidOf(db), "notes", n.id, n.body, { deleteOld: false }));
-  }
-  for (const r of reportBodies || []) {
-    descs.push(...fileRefSyncDescs(uidOf(db), "reports", r.id, r.body, { deleteOld: false }));
-  }
-  descs.push({
-    sql: `INSERT INTO settings (user_id, key, value) VALUES (?, 'file_refs_backfilled', '1')
-          ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`,
-    binds: [uidOf(db)],
+const fileRefsBackfilledByDb = new Map();
+function backfillFileRefsIfNeeded(db) {
+  return ensureOnceForUser(fileRefsBackfilledByDb, db, async (uid) => {
+    const flag = await db.prepare(
+      "SELECT value FROM settings WHERE user_id = ? AND key = 'file_refs_backfilled'"
+    ).bind(uid).first();
+    if (flag?.value === "1") return;
+    const [noteBodies, reportBodies] = await Promise.all([
+      db.prepare("SELECT id, body FROM notes WHERE user_id = ? AND body LIKE '%/api/files/%'")
+        .bind(uid).all().then((r) => r.results),
+      db.prepare("SELECT id, body FROM reports WHERE user_id = ? AND body LIKE '%/api/files/%'")
+        .bind(uid).all().then((r) => r.results),
+    ]);
+    const descs = [];
+    for (const n of noteBodies || []) {
+      descs.push(...fileRefSyncDescs(uid, "notes", n.id, n.body, { deleteOld: false }));
+    }
+    for (const r of reportBodies || []) {
+      descs.push(...fileRefSyncDescs(uid, "reports", r.id, r.body, { deleteOld: false }));
+    }
+    for (let i = 0; i < descs.length; i += 80) {
+      await execBatch(db, descs.slice(i, i + 80));
+    }
+    await db.prepare(
+      `INSERT INTO settings (user_id, key, value) VALUES (?, 'file_refs_backfilled', '1')
+       ON CONFLICT(user_id, key) DO UPDATE SET value = '1'`
+    ).bind(uid).run();
   });
-  await execBatch(db, descs);
 }
 
 export async function handleAdminStorage(db, env) {
@@ -335,18 +332,24 @@ export async function handleAdminStorage(db, env) {
     ensureFilesSchema(db), ensureFileRefs(db)]);
   await backfillFileRefsIfNeeded(db);
   const cutoff = historyCutoffIso();
+  const uid = uidOf(db);
+  let dbSize = null;
+  const captureSize = (r) => {
+    const n = r?.meta?.size_after;
+    if (Number.isFinite(n) && n > 0) dbSize = n;
+    return r;
+  };
   const one = async (sql, ...binds) => {
-    try { return await db.prepare(sql).bind(...binds).first(); }
+    try { return captureSize(await db.prepare(sql).bind(...binds).all())?.results?.[0] ?? null; }
     catch { return null; }
   };
   const all = async (sql, ...binds) => {
-    try { return (await db.prepare(sql).bind(...binds).all()).results; }
+    try { return captureSize(await db.prepare(sql).bind(...binds).all())?.results ?? null; }
     catch { return null; }
   };
 
-  const [dbSize, tableCountsRow, histStat, fileRows, refRows] =
+  const [tableCountsRow, histStat, fileAgg, largestRows, dbstat] =
     await Promise.all([
-      dbSizeAfter(db),
       fetchTableCounts(db),
       one(`SELECT COUNT(*) AS total, MIN(created_at) AS oldest,
                   COALESCE(SUM(${HISTORY_BYTES_EXPR}), 0) AS total_bytes,
@@ -354,28 +357,29 @@ export async function handleAdminStorage(db, env) {
                   COALESCE(SUM(CASE WHEN created_at < ? THEN ${HISTORY_BYTES_EXPR} ELSE 0 END), 0) AS prunable_bytes,
                   MIN(CASE WHEN created_at < ? THEN created_at END) AS prunable_oldest,
                   MAX(CASE WHEN created_at < ? THEN created_at END) AS prunable_newest
-           FROM history WHERE user_id = ?`, cutoff, cutoff, cutoff, cutoff, uidOf(db)),
-      // files 테이블을 1회만 스캔해 전체 집계와 상위 30개 목록을 함께 산출한다
+           FROM history WHERE user_id = ?`, cutoff, cutoff, cutoff, cutoff, uid),
+      one(`SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN f.r2_key IS NOT NULL AND f.r2_key <> '' THEN 1 ELSE 0 END), 0) AS r2_count,
+                  COALESCE(SUM(length(COALESCE(f.data, ''))), 0) AS total_stored_bytes,
+                  COALESCE(SUM(CASE WHEN NOT EXISTS (
+                    SELECT 1 FROM file_refs fr WHERE fr.user_id = f.user_id AND fr.file_id = f.id
+                  ) THEN 1 ELSE 0 END), 0) AS orphan_count,
+                  COALESCE(SUM(CASE WHEN NOT EXISTS (
+                    SELECT 1 FROM file_refs fr WHERE fr.user_id = f.user_id AND fr.file_id = f.id
+                  ) THEN length(COALESCE(f.data, '')) ELSE 0 END), 0) AS orphan_stored_bytes
+           FROM files f WHERE f.user_id = ?`, uid),
       all(`SELECT id, name, mime, size, r2_key, created_at,
                   length(COALESCE(data, '')) AS stored_bytes
-           FROM files WHERE user_id = ?`, uidOf(db)),
-      all(`SELECT fr.file_id, 'note' AS type, n.id, n.kind, n.title
-           FROM file_refs fr
-           JOIN notes n ON n.user_id = fr.user_id AND n.id = fr.entity_id
-           WHERE fr.user_id = ? AND fr.entity = 'notes'
-           UNION ALL
-           SELECT fr.file_id, 'report' AS type, r.id, r.kind, (r.date || ' ' || r.kind) AS title
-           FROM file_refs fr
-           JOIN reports r ON r.user_id = fr.user_id AND r.id = fr.entity_id
-           WHERE fr.user_id = ? AND fr.entity = 'reports'`, uidOf(db), uidOf(db)),
+           FROM files WHERE user_id = ?
+           ORDER BY COALESCE(NULLIF(length(COALESCE(data, '')), 0), size, 0) DESC, id DESC
+           LIMIT 30`, uid),
+      all(`SELECT name, SUM(pgsize) AS bytes FROM dbstat
+           WHERE name NOT LIKE 'sqlite_%' GROUP BY name ORDER BY bytes DESC`),
     ]);
 
   // 테이블별 용량: dbstat(페이지 실측) 우선, 불가하면 텍스트 바이트 합산 추정
   let tables = null;
   let tablesSource = "estimate";
-  const dbstat = await all(
-    `SELECT name, SUM(pgsize) AS bytes FROM dbstat
-     WHERE name NOT LIKE 'sqlite_%' GROUP BY name ORDER BY bytes DESC`);
   if (dbstat?.length) {
     tablesSource = "dbstat";
     tables = dbstat.map((t) => ({
@@ -400,22 +404,34 @@ export async function handleAdminStorage(db, env) {
   const usedBytes = dbSize ?? estBytes;
   const usedPct = (usedBytes / D1_STORAGE_LIMIT_BYTES) * 100;
 
-  // 파일 참조: file_refs 참조 테이블 조인 결과 사용 (본문 스캔 제거)
+  // 상위 30개 파일 ID에 대해서만 참조 문서 제목을 조회한다
+  const largest = largestRows || [];
   const refsByFile = new Map();
-  for (const row of refRows || []) {
-    if (!refsByFile.has(row.file_id)) refsByFile.set(row.file_id, []);
-    refsByFile.get(row.file_id).push({
-      type: row.type, id: row.id, kind: row.kind, title: row.title,
-    });
+  if (largest.length) {
+    const idsJson = JSON.stringify(largest.map((f) => f.id));
+    const refRows = await all(
+      `SELECT fr.file_id, 'note' AS type, n.id, n.kind, n.title
+       FROM file_refs fr
+       JOIN notes n ON n.user_id = fr.user_id AND n.id = fr.entity_id
+       WHERE fr.user_id = ? AND fr.entity = 'notes'
+         AND fr.file_id IN (SELECT value FROM json_each(?))
+       UNION ALL
+       SELECT fr.file_id, 'report' AS type, r.id, r.kind, (r.date || ' ' || r.kind) AS title
+       FROM file_refs fr
+       JOIN reports r ON r.user_id = fr.user_id AND r.id = fr.entity_id
+       WHERE fr.user_id = ? AND fr.entity = 'reports'
+         AND fr.file_id IN (SELECT value FROM json_each(?))`,
+      uid, idsJson, uid, idsJson,
+    );
+    for (const row of refRows || []) {
+      if (!refsByFile.has(row.file_id)) refsByFile.set(row.file_id, []);
+      refsByFile.get(row.file_id).push({
+        type: row.type, id: row.id, kind: row.kind, title: row.title,
+      });
+    }
   }
-  const allFiles = fileRows || [];
-  const orphanFiles = allFiles.filter((f) => !refsByFile.has(f.id));
-  const r2Count = allFiles.filter((f) => !!f.r2_key).length;
-  const largest = [...allFiles].sort((a, b) => {
-    const sa = (a.stored_bytes || 0) || (a.size || 0);
-    const sb = (b.stored_bytes || 0) || (b.size || 0);
-    return sb - sa || b.id - a.id;
-  }).slice(0, 30);
+  const totalFiles = fileAgg?.total ?? 0;
+  const r2Count = fileAgg?.r2_count ?? 0;
 
   return {
     limit_bytes: D1_STORAGE_LIMIT_BYTES,
@@ -442,12 +458,12 @@ export async function handleAdminStorage(db, env) {
       storage_backend: env?.FILES_BUCKET ? "r2" : "d1",
       r2_bound: !!env?.FILES_BUCKET,
       r2_count: r2Count,
-      d1_count: allFiles.length - r2Count,
-      total: allFiles.length,
-      total_stored_bytes: allFiles.reduce((s, f) => s + (f.stored_bytes || 0), 0),
-      orphan_count: orphanFiles.length,
-      orphan_stored_bytes: orphanFiles.reduce((s, f) => s + (f.stored_bytes || 0), 0),
-      largest: (largest || []).map((f) => ({
+      d1_count: totalFiles - r2Count,
+      total: totalFiles,
+      total_stored_bytes: fileAgg?.total_stored_bytes ?? 0,
+      orphan_count: fileAgg?.orphan_count ?? 0,
+      orphan_stored_bytes: fileAgg?.orphan_stored_bytes ?? 0,
+      largest: largest.map((f) => ({
         id: f.id, name: f.name, mime: f.mime, size: f.size,
         stored_bytes: f.stored_bytes, storage: f.r2_key ? "r2" : "d1",
         created_at: f.created_at,
@@ -492,25 +508,46 @@ export async function handleAdminMigrateR2(request, db, env) {
   await ensureFilesSchema(db);
   const body = await parseJsonBody(request).catch(() => ({}));
   const limit = Math.min(Math.max(parsePositiveInt(String(body?.limit ?? "")) || 20, 1), 50);
-  const rows = (await db.prepare(
-    `SELECT id, mime, data FROM files
+  const uid = uidOf(db);
+  // 전체 base64 blob을 한꺼번에 읽지 않도록 ID만 먼저 조회하고 소량 동시 처리한다
+  const ids = (await db.prepare(
+    `SELECT id FROM files
      WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL
      LIMIT ?`
-  ).bind(uidOf(db), limit).all()).results || [];
+  ).bind(uid, limit).all()).results || [];
   let migrated = 0;
-  for (const r of rows) {
-    const r2Key = `u${uidOf(db)}/f${r.id}-${crypto.randomUUID()}`;
-    await env.FILES_BUCKET.put(r2Key, b64ToBytes(r.data), {
-      httpMetadata: { contentType: (r.mime || "application/octet-stream").split(";")[0].trim() },
-    });
-    await db.prepare(
-      "UPDATE files SET r2_key = ?, data = NULL WHERE user_id = ? AND id = ?"
-    ).bind(r2Key, uidOf(db), r.id).run();
-    migrated++;
+  const CONCURRENCY = 2;
+  for (let i = 0; i < ids.length; i += CONCURRENCY) {
+    const chunk = ids.slice(i, i + CONCURRENCY);
+    const done = await Promise.all(chunk.map(async ({ id }) => {
+      const r = await db.prepare(
+        `SELECT id, mime, data FROM files
+         WHERE user_id = ? AND id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL`
+      ).bind(uid, id).first();
+      if (!r?.data) return false;
+      const r2Key = `u${uid}/f${r.id}-${crypto.randomUUID()}`;
+      await env.FILES_BUCKET.put(r2Key, b64ToBytes(r.data), {
+        httpMetadata: { contentType: (r.mime || "application/octet-stream").split(";")[0].trim() },
+      });
+      try {
+        const res = await db.prepare(
+          "UPDATE files SET r2_key = ?, data = NULL WHERE user_id = ? AND id = ? AND r2_key IS NULL"
+        ).bind(r2Key, uid, r.id).run();
+        if (!res?.meta?.changes) {
+          await env.FILES_BUCKET.delete(r2Key).catch(() => {});
+          return false;
+        }
+        return true;
+      } catch (e) {
+        await env.FILES_BUCKET.delete(r2Key).catch(() => {});
+        throw e;
+      }
+    }));
+    migrated += done.filter(Boolean).length;
   }
   const rem = await db.prepare(
     "SELECT COUNT(*) AS c FROM files WHERE user_id = ? AND data IS NOT NULL AND data <> '' AND r2_key IS NULL"
-  ).bind(uidOf(db)).first();
+  ).bind(uid).first();
   return json({ ok: true, migrated, remaining: rem?.c ?? 0 });
 }
 

@@ -21,6 +21,7 @@ import {
 } from "../lib/db.js";
 import {
   HISTORY_BYTES_EXPR,
+  ENTITY_COLUMNS,
   ensureHistory,
   historyInsertDesc,
   recordHistory,
@@ -31,7 +32,6 @@ import {
   atomicWrite,
   isUnrestorableSettingRow,
   inverseDescs,
-  currentStateOf,
   RESTORE_POINT_LIMIT,
 } from "../lib/history.js";
 import {
@@ -55,8 +55,6 @@ import {
 } from "../lib/telemetry.js";
 
 export async function handleAdminHistory(request, env, db, url, segs) {
-  // 관리 기록/복원은 로그인 세션 전용 (API 토큰 단독 접근 차단)
-  if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
   await Promise.all([ensureHistory(db), ensureNotePins(db), ensureFileRefs(db)]);
 
   if (request.method === "GET" && segs.length === 2) {
@@ -196,10 +194,12 @@ export async function handleAdminHistory(request, env, db, url, segs) {
     const batchId = "restore-" + Date.now().toString(36) + "-" +
       crypto.randomUUID().slice(0, 8);
     // 현재 상태는 역적용 전에 전부 읽어 복원 기록의 before로 남긴다.
-    // 같은 대상이 여러 번 바뀌었으면 역순 적용이므로 첫(최신) 현재 상태만 정확하면 된다.
+    // 중복 대상 제거 후 테이블/청크별 병렬 조회로 N+1 왕복을 제거한다.
+    const currentByKey = await fetchCurrentStates(db, restorableRows);
     const descs = [];
     for (const row of restorableRows) {
-      const current = await currentStateOf(db, row);
+      const key = `${row.entity}:${row.entity_id}`;
+      const current = currentByKey.get(key) ?? null;
       descs.push(...inverseDescs(row, current, batchId, uidOf(db)));
     }
     await execBatch(db, descs);
@@ -492,6 +492,50 @@ export async function handleClientError(request, db, actor) {
   return json({ ok: true });
 }
 
+async function fetchCurrentStates(db, rows) {
+  const uid = uidOf(db);
+  const settingKeys = new Set();
+  const idsByEntity = new Map();
+  for (const r of rows) {
+    if (r.entity === "settings") {
+      if (r.entity_id != null) settingKeys.add(String(r.entity_id));
+    } else if (ENTITY_COLUMNS[r.entity]) {
+      const id = Number(r.entity_id);
+      if (Number.isSafeInteger(id) && id > 0) {
+        if (!idsByEntity.has(r.entity)) idsByEntity.set(r.entity, new Set());
+        idsByEntity.get(r.entity).add(id);
+      }
+    }
+  }
+  const map = new Map();
+  const tasks = [];
+  if (settingKeys.size) {
+    const keys = [...settingKeys];
+    tasks.push(
+      db.prepare(
+        "SELECT key, value FROM settings WHERE user_id = ? AND key IN (SELECT value FROM json_each(?))"
+      ).bind(uid, JSON.stringify(keys)).all().then((res) => {
+        for (const row of res.results || []) map.set(`settings:${row.key}`, row);
+      })
+    );
+  }
+  for (const [entity, idSet] of idsByEntity.entries()) {
+    const ids = [...idSet];
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
+      tasks.push(
+        db.prepare(
+          `SELECT * FROM ${entity} WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))`
+        ).bind(uid, JSON.stringify(chunk)).all().then((res) => {
+          for (const row of res.results || []) map.set(`${entity}:${row.id}`, row);
+        })
+      );
+    }
+  }
+  await Promise.all(tasks);
+  return map;
+}
+
 export async function handleAdminPasskeys(request, db, segs) {
   if (segs.length === 2 && request.method === "GET") {
     const rows = (await db.prepare(
@@ -505,16 +549,28 @@ export async function handleAdminPasskeys(request, db, segs) {
   if (segs.length === 3 && request.method === "DELETE") {
     const pkId = parsePositiveInt(segs[2]);
     if (!pkId) return json({ error: "bad id" }, 400);
-    const cnt = await db.prepare("SELECT COUNT(*) AS c FROM passkeys WHERE user_id = ?")
-      .bind(uidOf(db)).first();
-    if ((cnt?.c || 0) <= 1) return json({ error: "마지막 패스키는 삭제할 수 없습니다." }, 400);
-    const del = await db.prepare("DELETE FROM passkeys WHERE user_id = ? AND id = ?")
-      .bind(uidOf(db), pkId).run();
-    if (!del.meta?.changes) return json({ error: "not found" }, 404);
-    await recordHistory(db, {
-      actor: "사용자", entity: "passkeys", entityId: pkId,
-      menu: "인증", title: "패스키 삭제", action: "삭제",
-    }).catch(() => {});
+    const uid = uidOf(db);
+    // 마지막 패스키 삭제 TOCTOU 잠김 방지: DELETE 조건절 안에서 개수를 원자적으로 검사하고 이력도 같은 batch로 묶는다
+    const results = await atomicWrite(db, [{
+      sql: `DELETE FROM passkeys
+            WHERE user_id = ? AND id = ?
+              AND (SELECT COUNT(*) FROM passkeys WHERE user_id = ?) > 1`,
+      binds: [uid, pkId, uid],
+    }], [
+      historyInsertDesc({
+        userId: uid,
+        actor: "사용자", entity: "passkeys", entityId: pkId,
+        menu: "인증", title: "패스키 삭제", action: "삭제",
+        guardChanges: true,
+      }),
+    ]);
+    if (!results[0]?.meta?.changes) {
+      const exists = await db.prepare(
+        "SELECT id FROM passkeys WHERE user_id = ? AND id = ?"
+      ).bind(uid, pkId).first();
+      if (!exists) return json({ error: "not found" }, 404);
+      return json({ error: "마지막 패스키는 삭제할 수 없습니다." }, 400);
+    }
     return json({ ok: true });
   }
   return null;

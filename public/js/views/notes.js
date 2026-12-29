@@ -4,7 +4,7 @@ import {
   $, $$, api, apiWrite, esc, num, todayIso, ROUTES,
   bindSearchInput, cleanSnippet, getCurrentView, navigateTo, showView, goToTabView,
   PAGE_SIZE, pagerHtml, bindPager, pageFromUrl, setPageUrl, clampPage, listCountHtml,
-  setLeaveGuard,
+  setLeaveGuard, loadSettings, updateSettingsCache,
   friendlyErrorMessage,
 } from "../core.js";
 import { skeletonNoteDoc, showAlert, showConfirm, openGenericModal, closeGenericModal } from "../ui.js";
@@ -35,14 +35,15 @@ let syncBlocksCache = null;
 async function loadSyncBlocks() {
   if (syncBlocksCache) return syncBlocksCache;
   try {
-    const d = await api("/api/settings");
-    syncBlocksCache = d.settings?.sync_blocks || {};
+    const settings = await loadSettings();
+    syncBlocksCache = settings?.sync_blocks || {};
   } catch { syncBlocksCache = {}; }
   return syncBlocksCache;
 }
 async function saveSyncBlock(id, content) {
   const all = { ...(await loadSyncBlocks()), [id]: content };
   syncBlocksCache = all;
+  updateSettingsCache({ sync_blocks: all });
   await apiWrite("/api/settings/sync_blocks", "PUT", { value: all }, { silent: true });
 }
 async function searchNotesForLink(query) {
@@ -544,8 +545,24 @@ function paintNoteList(kind, el, st) {
     e.stopPropagation();
     deleteNoteColumn(kind, st, b.dataset.headerDeleteCol);
   }));
-  const refreshListAfterColWrite = async () => {
-    await fetchNotePage(kind, st, () => el.isConnected && st.mode === "list");
+  const applyLocalColPatch = (noteId, columnId, res, fallbackVal = undefined) => {
+    const note = base.find((n) => n.id === noteId);
+    if (!note) return;
+    if (res?.version != null) note.version = res.version;
+    const m = noteMeta(note);
+    m.custom_columns = { ...(m.custom_columns || {}) };
+    const nextVal = res && "value" in res ? res.value : fallbackVal;
+    const isEmpty = nextVal == null || nextVal === "" || (Array.isArray(nextVal) && !nextVal.length);
+    if (isEmpty) delete m.custom_columns[columnId];
+    else m.custom_columns[columnId] = nextVal;
+    note.meta = m;
+  };
+  const needsColRefetch = (columnId) =>
+    st.sort === `col:${columnId}` || !!st.colFilters?.[columnId];
+  const refreshListAfterColWrite = async (columnId) => {
+    if (needsColRefetch(columnId)) {
+      await fetchNotePage(kind, st, () => el.isConnected && st.mode === "list");
+    }
     if (el.isConnected && st.mode === "list") paintNoteList(kind, el, st);
   };
   $$("[data-badge-remove]", box).forEach((b) => b.addEventListener("click", async (e) => {
@@ -556,9 +573,10 @@ function paintNoteList(kind, el, st) {
     const badgeValue = b.dataset.badgeValue;
     b.disabled = true;
     try {
-      await apiWrite(`/api/notes/${noteId}/column`, "PATCH",
+      const res = await apiWrite(`/api/notes/${noteId}/column`, "PATCH",
         { column_id: columnId, action: "remove", value: badgeValue }, { silent: true });
-      await refreshListAfterColWrite();
+      applyLocalColPatch(noteId, columnId, res);
+      await refreshListAfterColWrite(columnId);
     } catch (err) {
       b.disabled = false;
       showAlert("배지 삭제에 실패했습니다: " + friendlyErrorMessage(err));
@@ -579,9 +597,10 @@ function paintNoteList(kind, el, st) {
       suggestions: (st.columnFacets?.[columnId] || [])
         .map((f) => f.value).filter((v) => v && v !== "__none__"),
       onAdd: async (value) => {
-        await apiWrite(`/api/notes/${noteId}/column`, "PATCH",
+        const res = await apiWrite(`/api/notes/${noteId}/column`, "PATCH",
           { column_id: columnId, action: "add", value }, { silent: true });
-        await refreshListAfterColWrite();
+        applyLocalColPatch(noteId, columnId, res);
+        await refreshListAfterColWrite(columnId);
       },
     });
   }));
@@ -595,20 +614,17 @@ function paintNoteList(kind, el, st) {
       const columnId = input.dataset.columnId;
       input.disabled = true;
       try {
-        await apiWrite(`/api/notes/${noteId}/column`, "PATCH",
+        const res = await apiWrite(`/api/notes/${noteId}/column`, "PATCH",
           { column_id: columnId, value: input.value }, { silent: true });
-        const note = base.find((n) => n.id === noteId);
-        if (note) {
-          const m = noteMeta(note);
-          m.custom_columns = { ...(m.custom_columns || {}) };
-          const t = input.value.trim();
-          if (t) m.custom_columns[columnId] = /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t;
-          else delete m.custom_columns[columnId];
-          note.meta = m;
+        const t = input.value.trim();
+        const fallbackVal = t ? (/^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t) : null;
+        applyLocalColPatch(noteId, columnId, res, fallbackVal);
+        input.disabled = false;
+        if (needsColRefetch(columnId)) {
+          await refreshListAfterColWrite(columnId);
         }
-        // 필터 건수·정렬 위치를 서버 기준으로 맞춘다
-        await refreshListAfterColWrite();
       } catch (e) {
+        input.disabled = false;
         showAlert("컬럼 값 저장에 실패했습니다: " + friendlyErrorMessage(e));
         renderNotes(kind);
       }
@@ -946,6 +962,10 @@ async function renderNoteDetail(kind, el, st, token) {
   const cfg = NOTE_CONFIG[kind];
   const readOnly = kind === "admindoc"; // 관리 문서는 보기 전용 (수정·삭제 불가)
   let n = null;
+  const needMeta = !readOnly && (!st.columns || (kind === "worklog" && !st.tags));
+  const metaPromise = needMeta
+    ? api(`/api/notes?kind=${kind}&per_page=1&page=1${kind === "worklog" && !st.tags ? "" : "&include_facets=0"}`).catch(() => null)
+    : null;
   if (st.selectedId) {
     if (st.currentFresh && st.current?.id === st.selectedId) {
       n = st.current;
@@ -976,15 +996,14 @@ async function renderNoteDetail(kind, el, st, token) {
     : kind === "mail" ? todayIso() + "-MailOptimizing" : "";
   const defaultDate = ["mail", "admindoc"].includes(kind) ? todayIso() : "";
   let metaFields = "";
-  // 상세 URL 직접 진입 시에도 사용자 컬럼 정의·필터 추천값을 확보한다
-  if (!readOnly && (!st.columns || (kind === "worklog" && !st.tags))) {
-    try {
-      const d = await api(`/api/notes?kind=${kind}&per_page=1&page=1`);
+  if (metaPromise) {
+    const d = await metaPromise;
+    if (token !== st.renderSeq) return;
+    if (d) {
       if (d.tags) st.tags = d.tags;
       if (d.columns) st.columns = d.columns;
       if (d.column_facets) st.columnFacets = d.column_facets;
-    } catch { /* 조회 실패 시 현재 보유 정보만 표시 */ }
-    if (token !== st.renderSeq) return;
+    }
   }
   if (kind === "qt") {
     metaFields = `<label class="field"><span>본문 범위 (예: 살전 4–5장)</span>
@@ -1296,7 +1315,7 @@ async function renderNoteDetail(kind, el, st, token) {
         destroyActiveEditor();
         setLeaveGuard(null);
         st.detailRenderedId = null;
-        renderNoteDetail(el, kind);
+        renderNotes(kind);
       }
       return;
     }
@@ -1676,21 +1695,17 @@ export async function renderNotes(kind) {
 export async function openNoteById(id) {
   const n = await api(`/api/notes/${id}`);
   const kind = n.kind;
-  if (kind === "admindoc") {
-    const st = noteState(kind);
-    st.selectedId = id;
-    st.mode = "read";
-    st.enteredViaPush = true;
-    st.current = n;
-    st.currentFresh = true;
-    navigateTo("/admin?tab=docs");
-    await showView("admin");
-    return;
-  }
   const st = noteState(kind);
   st.selectedId = id;
   st.mode = "read";
   st.enteredViaPush = true;
+  st.current = n;
+  st.currentFresh = true;
+  if (kind === "admindoc") {
+    navigateTo("/admin?tab=docs");
+    await showView("admin");
+    return;
+  }
   if (getCurrentView() !== NOTE_CONFIG[kind].view) await showView(NOTE_CONFIG[kind].view);
   else await renderNotes(kind);
 }

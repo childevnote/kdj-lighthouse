@@ -41,15 +41,25 @@ function registryBody(b, { partial = false } = {}) {
   return out;
 }
 
+const REGISTRY_LIST_COLS = "id, user_id, menu, name, data_desc, add_method, skill, skill_path, schedule, cron_id, status, created_at, updated_at, applied_at, length(COALESCE(content, '')) AS content_len";
+
 export async function handleRegistry(request, env, db, segs, actor) {
   await ensureRegistry(db);
-  const session = await sessionValid(request, env);
   const now = new Date().toISOString();
 
   if (request.method === "GET" && segs.length === 1) {
+    const includeContent = new URL(request.url).searchParams.get("include_content") === "1";
+    const cols = includeContent ? "*" : REGISTRY_LIST_COLS;
     const rows = (await db.prepare(
-      "SELECT * FROM registry WHERE user_id = ? ORDER BY menu, id").bind(uidOf(db)).all()).results;
+      `SELECT ${cols} FROM registry WHERE user_id = ? ORDER BY menu, id`
+    ).bind(uidOf(db)).all()).results;
     return json({ registry: rows });
+  }
+  if (request.method === "GET" && segs.length === 2) {
+    const id = parsePositiveInt(segs[1]);
+    if (!id) return json({ error: "bad id" }, 400);
+    const row = await fetchRowById(db, "registry", id);
+    return row ? json({ item: row }) : json({ error: "not found" }, 404);
   }
   // 적용 완료 표시는 동기화 에이전트(API 토큰)도 가능
   if (request.method === "POST" && segs.length === 3 && segs[2] === "applied") {
@@ -57,6 +67,7 @@ export async function handleRegistry(request, env, db, segs, actor) {
     if (!id) return json({ error: "bad id" }, 400);
     const before = await fetchRowById(db, "registry", id);
     if (!before) return json({ error: "not found" }, 404);
+    if (before.status === "applied") return json({ ok: true, item: before, unchanged: true });
     const after = { ...before, status: "applied", applied_at: now, updated_at: now };
     await atomicWrite(db, [{
       sql: "UPDATE registry SET status = 'applied', applied_at = ?, updated_at = ? WHERE user_id = ? AND id = ?",
@@ -65,7 +76,7 @@ export async function handleRegistry(request, env, db, segs, actor) {
     return json({ ok: true, item: after });
   }
   // 나머지 쓰기는 로그인 세션 전용
-  if (!session) return json({ error: "unauthorized" }, 401);
+  if (!(await sessionValid(request, env))) return json({ error: "unauthorized" }, 401);
 
   if (request.method === "POST" && segs.length === 1) {
     const body = await parseJsonBody(request);
@@ -99,13 +110,18 @@ export async function handleRegistry(request, env, db, segs, actor) {
     const fields = registryBody(await parseJsonBody(request), { partial: true });
     const cols = REGISTRY_FIELDS.filter((f) => f in fields);
     if (!cols.length) return json({ error: "수정할 값이 없습니다." }, 400);
+    // 변경된 필드가 없으면 불필요한 pending 전환·이력 복제를 건너뛴다
+    const changedCols = cols.filter((c) => (before[c] ?? null) !== (fields[c] ?? null));
+    if (!changedCols.length) {
+      return json({ ok: true, item: before, unchanged: true });
+    }
     // 수정하면 반영 대기로 전환 (동기화 후 applied)
     const after = { ...before, ...fields, status: "pending", applied_at: null, updated_at: now };
     await atomicWrite(db, [{
-      sql: `UPDATE registry SET ${cols.map((c) => c + " = ?").join(", ")},
+      sql: `UPDATE registry SET ${changedCols.map((c) => c + " = ?").join(", ")},
          status = 'pending', applied_at = NULL, updated_at = ?
        WHERE user_id = ? AND id = ?`,
-      binds: [...cols.map((c) => fields[c]), now, uidOf(db), id],
+      binds: [...changedCols.map((c) => fields[c]), now, uidOf(db), id],
     }], [rowChangeDesc(actor, "registry", before, after, null, true)]);
     return json({ ok: true, item: after });
   }

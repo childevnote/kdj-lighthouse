@@ -3,12 +3,12 @@ import { json, parseJsonBody, parsePositiveInt, pageParams, numOrNull } from "..
 import { isValidDateStr, likePat, snippetSql } from "../lib/validate.js";
 import {
   uidOf,
-  execBatch,
   fetchRowById,
   ensureVersionColumns,
   versionConflict,
   versionGuardSql,
   ensureFileRefs,
+  extractFileIds,
   fileRefSyncDescs,
 } from "../lib/db.js";
 import { rowChangeDesc, atomicWrite } from "../lib/history.js";
@@ -331,21 +331,29 @@ export async function handleHoldings(request, env, db, segs, actor) {
     const isNew = !before;
     const after = { ...before, id: before?.id ?? null, user_id: uidOf(db), ...vals,
       version: (before?.version ?? 0) + 1 };
+    const change = rowChangeDesc(actor, "holdings", before, after, null, false, isNew);
+    if (!isNew && !change) {
+      return json({ ok: true, changes: 0, id: before.id, unchanged: true });
+    }
+    const updateCols = isNew
+      ? ["ticker", "market", "qty", "avg_price", "currency", "purchase_fx",
+         "target_weight", "current_price", "eval_krw", "return_rate"]
+      : ["ticker", "market", "qty", "avg_price", "currency", "purchase_fx",
+         "target_weight", "current_price", "eval_krw", "return_rate"].filter((c) => c in b);
+    const updateSet = [
+      ...updateCols.map((c) => `${c}=excluded.${c}`),
+      "version=holdings.version + 1",
+      "updated_at=datetime('now')",
+    ].join(", ");
     const results = await atomicWrite(db, [{
       sql: `INSERT INTO holdings (user_id, name, ticker, market, account, qty, avg_price,
          currency, purchase_fx, target_weight, current_price, eval_krw, return_rate)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, account, name) DO UPDATE SET
-         ticker=excluded.ticker, market=excluded.market, qty=excluded.qty,
-         avg_price=excluded.avg_price, currency=excluded.currency,
-         purchase_fx=excluded.purchase_fx, target_weight=excluded.target_weight,
-         current_price=excluded.current_price, eval_krw=excluded.eval_krw,
-         return_rate=excluded.return_rate,
-         version=holdings.version + 1, updated_at=datetime('now')`,
+       ON CONFLICT(user_id, account, name) DO UPDATE SET ${updateSet}`,
       binds: [uidOf(db), vals.name, vals.ticker, vals.market, vals.account,
         vals.qty, vals.avg_price, vals.currency, vals.purchase_fx, vals.target_weight,
         vals.current_price, vals.eval_krw, vals.return_rate],
-    }], [rowChangeDesc(actor, "holdings", before, after, null, false, isNew)]);
+    }], [change]);
     let rowId = before?.id ?? (Number(results[0]?.meta?.last_row_id) || null);
     if (!rowId) {
       const saved = await db.prepare("SELECT id FROM holdings WHERE user_id = ? AND account = ? AND name = ?")
@@ -437,13 +445,20 @@ export async function handleTransactions(request, db, url, segs, actor) {
     for (const f of TX_NUM_FIELDS) vals[f] = f in b ? numOrNull(b[f]) : (before?.[f] ?? null);
     const isNew = !before;
     const after = { ...before, id: before?.id ?? null, user_id: uidOf(db), ...vals };
+    const change = rowChangeDesc(actor, "transactions", before, after, null, false, isNew);
+    if (!isNew && !change) {
+      return json({ ok: true, id: before.id, unchanged: true });
+    }
+    const updateCols = isNew
+      ? cols.filter((c) => c !== "row_hash")
+      : cols.filter((c) => c !== "row_hash" && (c === "date" || c === "section" || c === "type" || c in b));
     const results = await atomicWrite(db, [{
       sql: `INSERT INTO transactions (user_id, ${cols.join(", ")})
        VALUES (?, ${cols.map(() => "?").join(", ")})
        ON CONFLICT(user_id, row_hash) DO UPDATE SET
-         ${cols.filter((c) => c !== "row_hash").map((c) => `${c} = excluded.${c}`).join(", ")}`,
+         ${updateCols.map((c) => `${c} = excluded.${c}`).join(", ")}`,
       binds: [uidOf(db), ...cols.map((c) => vals[c])],
-    }], [rowChangeDesc(actor, "transactions", before, after, null, false, isNew)]);
+    }], [change]);
     let rowId = before?.id ?? (Number(results[0]?.meta?.last_row_id) || null);
     if (!rowId) {
       const saved = await db.prepare("SELECT id FROM transactions WHERE user_id = ? AND row_hash = ?")
@@ -478,24 +493,37 @@ export async function handleTransactions(request, db, url, segs, actor) {
     where += " AND (name LIKE ? ESCAPE '\\' OR type LIKE ? ESCAPE '\\')";
     binds.push(likePat(tq), likePat(tq));
   }
+  const hasFilter = !!(from || to || type || tq);
 
-  const [rowsRes, countRes, typesRes, chartRes] = await Promise.all([
+  // chartRes의 SUM(c)가 전체 건수(total)와 정확히 같으므로 별도 COUNT(*) 스캔을 제거한다.
+  // 필터가 없으면 DISTINCT type 목록도 chartRes에서 바로 도출한다.
+  const queries = [
     db.prepare(`SELECT * FROM transactions WHERE ${where} ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`)
       .bind(...binds, pg.limit, pg.offset).all(),
-    db.prepare(`SELECT COUNT(*) AS c FROM transactions WHERE ${where}`).bind(...binds).first(),
-    db.prepare("SELECT DISTINCT type FROM transactions WHERE user_id = ? ORDER BY type").bind(uidOf(db)).all(),
     // 차트용 월×거래구분 집계 (필터 전체 적용, 표 limit과 무관).
     // 금액은 amount_krw 합계 — 달러 거래도 거래 시점 환율로 환산된 원화값이 들어 있음.
     db.prepare(`SELECT substr(date, 1, 7) AS ym, type, COUNT(*) AS c,
         SUM(ABS(COALESCE(amount_krw, 0))) AS amt
       FROM transactions WHERE ${where} GROUP BY ym, type ORDER BY ym`)
       .bind(...binds).all(),
-  ]);
+  ];
+  if (hasFilter) {
+    queries.push(
+      db.prepare("SELECT DISTINCT type FROM transactions WHERE user_id = ? ORDER BY type")
+        .bind(uidOf(db)).all()
+    );
+  }
+  const [rowsRes, chartRes, typesRes] = await Promise.all(queries);
+  const chartRows = chartRes.results || [];
+  const total = chartRows.reduce((s, r) => s + Number(r.c || 0), 0);
+  const types = hasFilter
+    ? (typesRes?.results || []).map((r) => r.type)
+    : [...new Set(chartRows.map((r) => r.type))].sort();
   return json({
     transactions: rowsRes.results,
-    types: typesRes.results.map((r) => r.type),
-    chart: chartRes.results,
-    total: countRes?.c ?? 0, page: pg.page, per_page: pg.per_page,
+    types,
+    chart: chartRows,
+    total, page: pg.page, per_page: pg.per_page,
   });
 }
 
@@ -552,14 +580,13 @@ export async function handleReports(request, env, db, url, segs, actor) {
         total = allDates.length;
         const pageDates = allDates.slice(pg.offset, pg.offset + limit);
         if (!pageDates.length) return json({ reports: [], total, page: pg.page, per_page: pg.per_page });
-        const ph = pageDates.map(() => "?").join(", ");
         const rows = (await db.prepare(
           `SELECT id, date, kind, total_eval_krw, principal_krw, return_rate, fx_rate, fx_pnl_krw,
                   length(COALESCE(body, '')) AS body_len,
                   ${snippetSql("body")} AS snippet
-           FROM reports WHERE user_id = ? AND date IN (${ph})
+           FROM reports WHERE user_id = ? AND date IN (SELECT value FROM json_each(?))
            ORDER BY date DESC, id DESC`
-        ).bind(rq, rq, uidOf(db), ...pageDates).all()).results;
+        ).bind(rq, rq, uidOf(db), JSON.stringify(pageDates)).all()).results;
         return json({ reports: mergeReportRows(rows), total, page: pg.page, per_page: pg.per_page });
       }
       const [countRes, rows] = await Promise.all([
@@ -627,9 +654,10 @@ export async function handleReports(request, env, db, url, segs, actor) {
         return json({ error: `${f} 값은 0 이상이어야 합니다.` }, 400);
       }
     }
+    const uid = uidOf(db);
     const before = await db.prepare(
       "SELECT * FROM reports WHERE user_id = ? AND date = ? AND kind = ?")
-      .bind(uidOf(db), b.date, b.kind).first();
+      .bind(uid, b.date, b.kind).first();
     const vals = {
       date: b.date, kind: b.kind,
       total_eval_krw: "total_eval_krw" in b ? numOrNull(b.total_eval_krw) : (before?.total_eval_krw ?? null),
@@ -640,26 +668,40 @@ export async function handleReports(request, env, db, url, segs, actor) {
       body: "body" in b ? (b.body ?? null) : (before?.body ?? null),
     };
     const isNew = !before;
-    const after = { ...before, id: before?.id ?? null, user_id: uidOf(db), ...vals };
-    await ensureFileRefs(db);
-    const results = await atomicWrite(db, [{
+    const after = { ...before, id: before?.id ?? null, user_id: uid, ...vals };
+    const change = rowChangeDesc(actor, "reports", before, after, null, false, isNew);
+    if (!isNew && !change) {
+      return json({ ok: true, id: before.id, unchanged: true });
+    }
+    const prevFids = isNew ? [] : extractFileIds(before.body).sort((x, y) => x - y);
+    const nextFids = extractFileIds(vals.body).sort((x, y) => x - y);
+    const refsChanged = prevFids.length !== nextFids.length
+      || prevFids.some((fid, idx) => fid !== nextFids[idx]);
+    if (refsChanged) await ensureFileRefs(db);
+    const allCols = ["total_eval_krw", "principal_krw", "return_rate", "fx_rate", "fx_pnl_krw", "body"];
+    const updateCols = isNew ? allCols : allCols.filter((c) => c in b);
+    const writeDescs = [{
       sql: `INSERT INTO reports (user_id, date, kind, total_eval_krw, principal_krw, return_rate, fx_rate, fx_pnl_krw, body)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, date, kind) DO UPDATE SET
-         total_eval_krw=excluded.total_eval_krw, principal_krw=excluded.principal_krw,
-         return_rate=excluded.return_rate, fx_rate=excluded.fx_rate,
-         fx_pnl_krw=excluded.fx_pnl_krw, body=excluded.body`,
-      binds: [uidOf(db), vals.date, vals.kind, vals.total_eval_krw,
+         ${updateCols.map((c) => `${c}=excluded.${c}`).join(", ")}`,
+      binds: [uid, vals.date, vals.kind, vals.total_eval_krw,
         vals.principal_krw, vals.return_rate, vals.fx_rate, vals.fx_pnl_krw, vals.body],
-    }], [rowChangeDesc(actor, "reports", before, after, null, false, isNew)]);
+    }];
+    if (refsChanged) {
+      writeDescs.push(
+        ...fileRefSyncDescs(uid, "reports", before?.id ?? null, vals.body, {
+          useLastInsertId: isNew,
+          deleteOld: !isNew,
+        })
+      );
+    }
+    const results = await atomicWrite(db, writeDescs, [change]);
     let rowId = before?.id ?? (Number(results[0]?.meta?.last_row_id) || null);
     if (!rowId) {
       const saved = await db.prepare("SELECT id FROM reports WHERE user_id = ? AND date = ? AND kind = ?")
-        .bind(uidOf(db), vals.date, vals.kind).first();
+        .bind(uid, vals.date, vals.kind).first();
       rowId = saved?.id ?? null;
-    }
-    if (rowId && (before?.body ?? null) !== (vals.body ?? null)) {
-      await execBatch(db, fileRefSyncDescs(uidOf(db), "reports", rowId, vals.body));
     }
     return json({ ok: true, id: rowId });
   }

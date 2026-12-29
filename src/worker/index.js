@@ -157,6 +157,7 @@ async function onRequest(context) {
             () => Promise.all([ensureVersionColumns(db), ensureAssets(db)]))
         : handleAssets(request, db, segs, actor));
     } else if (root === "workouts") {
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = await handleWorkouts(request, env, db, url, segs, actor);
     } else if (root === "registry") {
       res = await handleRegistry(request, env, db, segs, actor);
@@ -172,6 +173,7 @@ async function onRequest(context) {
     } else if (root === "ping" && request.method === "GET" && segs.length === 1) {
       res = json({ ok: true, server_time: new Date().toISOString() });
     } else if (root === "admin" && segs[1] === "history") {
+      if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
       res = await handleAdminHistory(request, env, db, url, segs);
     } else if (root === "admin" && segs[1] === "backup" && request.method === "GET" && segs.length === 2) {
       if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
@@ -186,7 +188,7 @@ async function onRequest(context) {
     } else if (root === "admin" && segs[1] === "stats" && request.method === "GET" && segs.length === 2) {
       // 관리 통계는 로그인 세션 전용 (API 토큰 단독 접근 차단)
       if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);
-      res = json(await adminStats(env, request, db));
+      res = json(await adminStats(env, request, db, sess));
     } else if (root === "admin" && segs[1] === "condition-reset" && request.method === "POST" && segs.length === 2) {
       // 컨디션 기준 시각 초기화는 로그인 세션 전용 (과거 에러 로그는 보존)
       if (!isSessionAuthed()) return json({ error: "unauthorized" }, 401);

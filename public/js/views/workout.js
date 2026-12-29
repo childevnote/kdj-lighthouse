@@ -44,6 +44,7 @@ let selectedDate = todayIso();
 let fatigueListOpen = false;
 let logs = [];
 let plan = { ...DEFAULT_WORKOUT_PLAN, extra: {}, sets: {}, replace: {} };
+let lastConfirmedPlan = plan;
 let targetMuscles = {}; // D1 종목 타깃 비율 (종목명/별칭 -> [[근육, %], ...])
 let targetIds = {}; // D1 종목 고정 ID (종목명/별칭 -> exercise_muscle_targets.id)
 let targetAliases = {}; let targetStatus = {}; let targetCount = 0;
@@ -176,6 +177,11 @@ function maybeRefreshSummary(el, monday, message) {
 const setSaveQueue = createLatestWinsQueue(async (item) => {
   await apiWrite("/api/workouts", "PUT", item.payload, { silent: true });
 });
+const sameSetPayload = (a, b) => !!a && !!b
+  && (a.weight ?? null) === (b.weight ?? null)
+  && (a.reps ?? null) === (b.reps ?? null)
+  && (a.to_failure ? 1 : 0) === (b.to_failure ? 1 : 0)
+  && (a.done ? 1 : 0) === (b.done ? 1 : 0);
 function enqueueSetSave(el, monday, rawPayload) {
   if (rawPayload.date !== todayIso()) return; // 다른 요일은 보기만
   const key = logKey(rawPayload.date, rawPayload.exercise_id, rawPayload.set_no);
@@ -194,6 +200,14 @@ function enqueueSetSave(el, monday, rawPayload) {
   }
   const payload = isWorkoutSetRecorded(rawPayload) ? rawPayload
     : { ...rawPayload, reps: null, done: 0, to_failure: 0 };
+  const activeRef = pendingSetPayloads.has(key)
+    ? pendingSetPayloads.get(key)
+    : confirmedSetPayloads.get(key);
+  if (sameSetPayload(payload, activeRef)
+      || (!isWorkoutSetRecorded(payload) && !hadRecord)) {
+    draftSetPayloads.delete(key);
+    return;
+  }
   draftSetPayloads.delete(key);
   pendingSetPayloads.set(key, payload);
   applySetPayloadToLogs(payload);
@@ -380,6 +394,7 @@ export async function renderWorkout({ force = false } = {}) {
       workoutPlanLoaded = true;
       if (planSaveSeq === saveSeqBefore && planSavePending === 0) {
         plan = normalizeWorkoutPlan(planData.plan);
+        lastConfirmedPlan = plan;
       }
     }
   }
@@ -397,9 +412,13 @@ function setBodyWeightStatus(el, text) {
   if (s) s.textContent = text;
 }
 
-async function savePlan(el, monday, next, message, { onCommit, redraw = true, onUpdate = null, onRollback = null, showBwStatus = false, skipHistory = false } = {}) {
+const planSaveQueue = createLatestWinsQueue(async (item) => {
+  const saved = await apiWrite("/api/workouts/plan", "PUT", item.payload, { silent: true });
+  item.saved = saved;
+});
+
+function savePlan(el, monday, next, message, { onCommit, redraw = true, onUpdate = null, onRollback = null, showBwStatus = false, skipHistory = false } = {}) {
   const seq = ++planSaveSeq;
-  const before = plan;
   plan = normalizeWorkoutPlan(next);
   planSavePending += 1;
   if (redraw) draw(el, monday);
@@ -409,30 +428,38 @@ async function savePlan(el, monday, next, message, { onCommit, redraw = true, on
     if (showBwStatus) setBodyWeightStatus(el, text);
   };
   report("저장 중입니다.");
-  try {
-    const saved = await apiWrite("/api/workouts/plan", "PUT",
-      { ...workoutPlanPayload(plan), ...(skipHistory ? { skip_history: true } : {}) },
-      { silent: true });
-    if (seq !== planSaveSeq) return true;
-    if (saved?.plan) plan = normalizeWorkoutPlan(saved.plan);
-    onCommit?.();
-    if (redraw) draw(el, monday);
-    else if (onUpdate) onUpdate();
-    report(message || "저장했습니다.");
-    return true;
-  } catch (e) {
-    if (seq !== planSaveSeq) return false;
-    plan = before;
-    if (redraw) draw(el, monday);
-    else {
-      if (onRollback) onRollback();
-      if (onUpdate) onUpdate();
-    }
-    report(friendlyErrorMessage(e, "저장하지 못했습니다. 다시 시도해 주세요."));
-    return false;
-  } finally {
-    planSavePending = Math.max(0, planSavePending - 1);
-  }
+  const payload = { ...workoutPlanPayload(plan), ...(skipHistory ? { skip_history: true } : {}) };
+  return new Promise((resolve) => {
+    planSaveQueue.enqueue("plan", {
+      payload,
+      saved: null,
+      onDone(error, { hasNewer, item }) {
+        planSavePending = Math.max(0, planSavePending - 1);
+        if (hasNewer || seq !== planSaveSeq) {
+          resolve(!error);
+          return;
+        }
+        if (!error) {
+          if (item?.saved?.plan) plan = normalizeWorkoutPlan(item.saved.plan);
+          lastConfirmedPlan = plan;
+          onCommit?.();
+          if (redraw) draw(el, monday);
+          else if (onUpdate) onUpdate();
+          report(message || "저장했습니다.");
+          resolve(true);
+          return;
+        }
+        plan = lastConfirmedPlan;
+        if (redraw) draw(el, monday);
+        else {
+          if (onRollback) onRollback();
+          if (onUpdate) onUpdate();
+        }
+        report(friendlyErrorMessage(error, "저장하지 못했습니다. 다시 시도해 주세요."));
+        resolve(false);
+      },
+    });
+  });
 }
 
 function fatigueHtml() {

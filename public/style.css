@@ -349,6 +349,8 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 40px; }
   padding: 12px 4px; border-radius: 8px; text-align: center; min-width: 0;
 }
 .weather-day.today { background: var(--muted); }
+.weather-day-missing { opacity: .45; }
+.weather-day-missing .weather-day-icon { width: 26px; height: 26px; }
 .weather-day-dow { font-size: 12.5px; font-weight: 700; }
 .weather-day-date { color: var(--faint); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .weather-day-icon { color: var(--muted-foreground); display: inline-flex; margin: 4px 0 2px; }

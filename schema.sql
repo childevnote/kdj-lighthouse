@@ -62,8 +62,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   row_hash TEXT NOT NULL,          -- 중복 입력 방지
   UNIQUE (user_id, row_hash)
 );
-CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date);
-CREATE INDEX IF NOT EXISTS idx_tx_user_type ON transactions(user_id, type);
+CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_user_type_date ON transactions(user_id, type, date DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS reports (
@@ -205,6 +204,7 @@ CREATE TABLE IF NOT EXISTS perf_samples (
   viewport_w INTEGER              -- 측정 화면 너비 (조건 구분용)
 );
 CREATE INDEX IF NOT EXISTS idx_perf_samples_user_day ON perf_samples(user_id, day, id);
+CREATE INDEX IF NOT EXISTS idx_perf_samples_user_id ON perf_samples(user_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS d1_usage (
   day TEXT PRIMARY KEY,               -- UTC YYYY-MM-DD (Cloudflare 한도 리셋 기준)

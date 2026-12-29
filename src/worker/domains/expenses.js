@@ -31,6 +31,7 @@ import {
 } from "../lib/db.js";
 import {
   recordHistory,
+  historyInsertDesc,
   rowChangeDesc,
   recordRowChange,
   atomicWrite,
@@ -228,11 +229,12 @@ export async function handlePhotoExpenses(db, items, format, skipped = 0, diag =
     }
     if (match) { matches[i] = match; consumed.add(match.id); }
   });
+  const uid = uidOf(db);
+  const batchDescs = [];
   for (let idx = 0; idx < items.length; idx++) {
     const item = items[idx];
     const match = matches[idx];
     if (match) {
-      consumed.add(match.id);
       duplicate++;
       const sets = [], binds = [], vals = {};
       const genericNew = GENERIC_EXPENSE_NAMES.test(item.name.trim());
@@ -271,40 +273,45 @@ export async function handlePhotoExpenses(db, items, format, skipped = 0, diag =
         // 단축어 수정도 version을 올려 옛 화면 저장이 충돌로 걸리게 한다.
         sets.push("version = version + 1", "updated_at = datetime('now')");
         const after = { ...match, ...vals, version: (match.version ?? 1) + 1 };
-        await atomicWrite(db, [{
+        batchDescs.push({
           sql: `UPDATE expenses SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`,
-          binds: [...binds, uidOf(db), match.id],
-        }], [rowChangeDesc("단축어", "expenses", match, after, null, true)]);
+          binds: [...binds, uid, match.id],
+        });
+        const hist = rowChangeDesc("단축어", "expenses", match, after, null, true);
+        if (hist) batchDescs.push(hist);
       }
       continue;
     }
-    const row = { id: null, user_id: uidOf(db), name: item.name, paid_at: item.paid_at,
+    const row = { id: null, user_id: uid, name: item.name, paid_at: item.paid_at,
       amount: item.amount, actual: item.taxi ? 0 : item.amount,
       card_discount: 0, prime: Number(item.prime) || 0,
       category: item.category, method: item.method,
       io: "지출", month: item.paid_at.slice(0, 7), notion_url: null,
       source: "사진입력", name_locked: 0, name_aliases: null, locked_fields: null,
       version: 1 };
-    const results = await atomicWrite(db, [{
+    // INSERT 직후에 해당 history(last_insert_rowid())를 배치해야 다건 INSERT 시 ID가 정확하다
+    batchDescs.push({
       sql: `INSERT INTO expenses (user_id, name, paid_at, amount, actual, card_discount, prime,
         category, method, io, month, notion_url, source)
        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, '지출', ?, NULL, '사진입력')`,
-      binds: [uidOf(db), item.name, item.paid_at, item.amount,
+      binds: [uid, item.name, item.paid_at, item.amount,
         item.taxi ? 0 : item.amount, Number(item.prime) || 0,
         item.category, item.method, item.paid_at.slice(0, 7)],
-    }], [rowChangeDesc("단축어", "expenses", null, row, null, false, true)]);
-    const rowId = Number(results[0]?.meta?.last_row_id);
-    consumed.add(rowId); // 같은 배치의 다음 동일 건이 방금 만든 행과 매칭되지 않게
+    });
+    const hist = rowChangeDesc("단축어", "expenses", null, row, null, false, true);
+    if (hist) batchDescs.push(hist);
     created++;
   }
-  await touchShortcutToken(db);
-  await recordHistory(db, {
+  batchDescs.push(historyInsertDesc({
+    userId: uid,
     actor: "단축어", entity: "shortcut-expense", entityId: null,
     menu: "지출", title: "단축어 사진 지출 기록", action: "생성",
     summary: `사진 지출 기록 ${created}건 · 중복 ${duplicate}건 (이름 교체 ${renamed}건 · 제외 ${skipped}건)` +
       photoDiagSummary(diag),
     before: null, after: null,
-  }).catch(() => {});
+  }));
+  await atomicWrite(db, batchDescs);
+  await touchShortcutToken(db);
   return json({ ok: true, format: format || null, parsed: items.length, created, duplicate, renamed, skipped, diag });
 }
 
@@ -473,83 +480,44 @@ async function applyBenefitItems(db, items) {
   let applied = 0, skipped = 0, unmatched = 0, dateFallback = 0;
   const unmatchedReasons = { no_row_same_day: 0, merchant_mismatch: 0 };
   const seen = new Set();
-  // 필드 재조정: 원장 합계와 기존 값 중 큰 쪽 (수동으로 올린 값은 내리지
-  // 않고, 수동으로 0으로 되돌린 값은 원장 합계로 복원한다). 지출 금액 캡.
-  // pendingDescs(원장 정리·추가)와 필드 재계산·history를 한 batch로 묶는다.
-  // 정리만 되고 재계산이 실패해 부풀려진 값이 영구 고정되는 일을 막는다.
-  // ledgerSum은 pendingDescs 적용 후의 원장 합계 (호출 쪽이 계산).
-  const reconcile = async (row, kind, force = false, pendingDescs = [], ledgerSum = null) => {
-    // 수동 수정으로 잠긴 혜택 필드는 재전송 복원·강제 재계산보다 잠금이 우선.
-    if (isFieldLocked(row, kind === "discount" ? "card_discount" : "prime")) {
-      if (pendingDescs.length) await atomicWrite(db, pendingDescs);
-      return false;
-    }
-    let sum = ledgerSum;
-    if (sum == null) {
-      const sumRow = await db.prepare(
-        "SELECT COALESCE(SUM(amount), 0) AS s FROM shortcut_benefit_lines WHERE user_id = ? AND expense_id = ? AND kind = ?"
-      ).bind(uidOf(db), row.id, kind).first();
-      sum = Number(sumRow?.s) || 0;
-    }
+  const uid = uidOf(db);
+  // 필드 재조정(인메모리 + writeDescs 적재): 원장 합계와 기존 값 중 큰 쪽. 지출 금액 캡.
+  const writeDescs = [];
+  const histDescs = [];
+  const applyReconcile = (row, kind, force, ledgerSum) => {
     const field = kind === "discount" ? "card_discount" : "prime";
+    if (isFieldLocked(row, field)) return false;
     const cap = Number(row.amount) > 0 ? Number(row.amount) : Infinity;
-    // force: 이중 기록을 정리한 경우라 부풀려진 기존 값을 원장 합계로 되돌린다.
     const next = Math.min(cap, force
-      ? sum
-      : Math.max(Number(row[field]) || 0, sum));
-    if (next === (Number(row[field]) || 0)) {
-      if (pendingDescs.length) await atomicWrite(db, pendingDescs);
-      return false;
-    }
-    // 혜택 반영도 version을 올려 옛 화면 저장이 충돌로 걸리게 한다.
+      ? ledgerSum
+      : Math.max(Number(row[field]) || 0, ledgerSum));
+    if (next === (Number(row[field]) || 0)) return false;
     const after = { ...row, [field]: next, version: (row.version ?? 1) + 1 };
-    await atomicWrite(db, [...pendingDescs, {
+    writeDescs.push({
       sql: `UPDATE expenses SET ${field} = ?, version = version + 1,
               updated_at = datetime('now') WHERE user_id = ? AND id = ?`,
-      binds: [next, uidOf(db), row.id],
-    }], [rowChangeDesc("단축어", "expenses", row, after, null, true)]);
+      binds: [next, uid, row.id],
+    });
+    const hist = rowChangeDesc("단축어", "expenses", row, after, null, true);
+    if (hist) histDescs.push(hist);
+    // 이후 같은 배치의 다음 항목이 최신 version·금액을 보도록 인메모리 스냅샷 갱신
+    row[field] = next;
+    row.version = after.version;
     return true;
   };
-  // 구성요소 동등 판정: 같은 행·같은 종류·같은 금액에서 구성요소가 같거나
-  // 한쪽이 미상(혜택 화면 폼·구 원장) 또는 일반명(캐시백/적립)이면 같은
-  // 돈으로 본다. 해시만으로는 날짜 ±1일·가맹점 표기 차이·폼 차이로 같은
-  // 구성요소가 다른 해시가 돼 이중 합산되므로, 행 기준 논리 중복을 막는다.
+  // 구성요소 동등 판정
   const normComponent = (c) => String(c || "").replace(/\s+/g, "");
   const componentEquivalent = (a, b) => {
     const x = normComponent(a), y = normComponent(b);
     if (!x || !y || x === y) return true;
-    // 일반명은 같은 계열(캐시백↔캐시백, 적립↔적립) 안에서만 동등으로 본다.
     if (x === "캐시백") return y.includes("캐시백");
     if (y === "캐시백") return x.includes("캐시백");
     if (x === "적립") return y.includes("적립");
     if (y === "적립") return x.includes("적립");
     return false;
   };
-  // 같은 행·종류·금액 그룹의 이중 원장 기록 정리 (가장 먼저 기록된 것만 유지).
-  // 정리 건수를 돌려주면 호출 쪽이 필드를 원장 합계로 강제 재계산한다.
-  // 삭제 문장만 만들어 돌려준다. 실제 실행은 재계산과 같은 batch에서 한다.
-  // 같은 행·종류의 원장 전체를 1회(커버링 인덱스)로 읽어 합계와 이중 기록 정리를 함께 계산한다.
-  const inspectLedger = async (row, kind, amount) => {
-    const allLines = (await db.prepare(
-      `SELECT line_hash, amount, component FROM shortcut_benefit_lines
-        WHERE user_id = ? AND expense_id = ? AND kind = ?
-        ORDER BY created_at, line_hash`
-    ).bind(uidOf(db), row.id, kind).all()).results;
-    let totalSum = 0;
-    const kept = [];
-    const descs = [];
-    for (const line of allLines) {
-      totalSum += Number(line.amount) || 0;
-      if (Number(line.amount) !== Number(amount)) continue;
-      if (kept.some((k) => componentEquivalent(k.component, line.component))) {
-        descs.push({
-          sql: "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?",
-          binds: [uidOf(db), line.line_hash],
-        });
-      } else kept.push(line);
-    }
-    return { totalSum, removed: descs.length, kept, descs };
-  };
+  const ledgerKey = (expId, kind) => `${expId}:${kind}`;
+  const ledgerByExpKind = new Map();
   // 배치 전체의 해시·지출 후보(±1일)를 선조회해 항목별 N+1 왕복을 제거한다.
   const prepared = [];
   let minDate = null, maxDate = null;
@@ -566,7 +534,6 @@ async function applyBenefitItems(db, items) {
   const dupByHash = new Map();
   const expById = new Map();
   const expByDay = new Map();
-  const dirtyExpIds = new Set();
   if (prepared.length) {
     const hashChunks = [];
     for (let i = 0; i < prepared.length; i += 80) {
@@ -576,46 +543,99 @@ async function applyBenefitItems(db, items) {
       Promise.all(hashChunks.map((chunk) => db.prepare(
         `SELECT line_hash, expense_id, kind FROM shortcut_benefit_lines
          WHERE user_id = ? AND line_hash IN (${chunk.map(() => "?").join(",")})`
-      ).bind(uidOf(db), ...chunk).all().then((r) => r.results))),
+      ).bind(uid, ...chunk).all().then((r) => r.results))),
       db.prepare(
         `SELECT * FROM expenses WHERE user_id = ?
            AND paid_at >= ? AND paid_at < ? ORDER BY id`
-      ).bind(uidOf(db), addDaysIsoStr(minDate, -1), addDaysIsoStr(maxDate, 2)).all().then((r) => r.results),
+      ).bind(uid, addDaysIsoStr(minDate, -1), addDaysIsoStr(maxDate, 2)).all().then((r) => r.results),
     ]);
     for (const chunkRows of hashResults) {
       for (const r of chunkRows) dupByHash.set(r.line_hash, r);
     }
     for (const r of windowExpenses) {
-      expById.set(r.id, r);
+      expById.set(r.id, { ...r });
       const day = String(r.paid_at || "").slice(0, 10);
       if (!expByDay.has(day)) expByDay.set(day, []);
-      expByDay.get(day).push(r);
+      expByDay.get(day).push(expById.get(r.id));
+    }
+    // dup 해시가 가리키지만 날짜 윈도우 밖에 있는 지출 행도 한 번에 청크 조회
+    const missingExpIds = [...new Set(
+      [...dupByHash.values()].map((d) => d.expense_id).filter((id) => id != null && !expById.has(id))
+    )];
+    if (missingExpIds.length) {
+      const extraRows = (await db.prepare(
+        "SELECT * FROM expenses WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))"
+      ).bind(uid, JSON.stringify(missingExpIds)).all()).results || [];
+      for (const r of extraRows) expById.set(r.id, { ...r });
+    }
+    // 후보 지출 행 전체의 원장 라인을 1회(청크 병렬) 선조회
+    const allExpIds = [...expById.keys()];
+    if (allExpIds.length) {
+      const ledgerChunks = [];
+      for (let i = 0; i < allExpIds.length; i += 200) {
+        ledgerChunks.push(allExpIds.slice(i, i + 200));
+      }
+      const ledgerResults = await Promise.all(ledgerChunks.map((chunk) => db.prepare(
+        `SELECT expense_id, kind, line_hash, amount, component, created_at
+         FROM shortcut_benefit_lines
+         WHERE user_id = ? AND expense_id IN (SELECT value FROM json_each(?))
+         ORDER BY created_at, line_hash`
+      ).bind(uid, JSON.stringify(chunk)).all().then((r) => r.results || [])));
+      for (const rows of ledgerResults) {
+        for (const l of rows) {
+          const k = ledgerKey(l.expense_id, l.kind);
+          if (!ledgerByExpKind.has(k)) ledgerByExpKind.set(k, []);
+          ledgerByExpKind.get(k).push({ ...l });
+        }
+      }
     }
   }
+  const inspectLedgerMem = (row, kind, amount) => {
+    const k = ledgerKey(row.id, kind);
+    const allLines = ledgerByExpKind.get(k) || [];
+    let totalSum = 0;
+    const kept = [];
+    const remainingLines = [];
+    let removed = 0;
+    for (const line of allLines) {
+      totalSum += Number(line.amount) || 0;
+      if (Number(line.amount) !== Number(amount)) {
+        remainingLines.push(line);
+        continue;
+      }
+      if (kept.some((x) => componentEquivalent(x.component, line.component))) {
+        writeDescs.push({
+          sql: "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?",
+          binds: [uid, line.line_hash],
+        });
+        removed++;
+      } else {
+        kept.push(line);
+        remainingLines.push(line);
+      }
+    }
+    ledgerByExpKind.set(k, remainingLines);
+    return { totalSum, removed, kept };
+  };
   const coreOf = (s) => normalizeMerchant(String(s || "").split(/[|·•・]/)[0]);
   for (const { item, hash } of prepared) {
     const dup = dupByHash.get(hash) || null;
     // 해시가 같으면 그 원장 라인의 행을 그대로 쓴다. 행이 지워졌으면
-    // 고아 원장 라인을 지우고 새로 매칭한다.
+    // 고아 원장 라인을 배치에서 지우고 새로 매칭한다.
     let hashRow = null;
     if (dup) {
-      hashRow = dirtyExpIds.has(dup.expense_id)
-        ? await fetchRowById(db, "expenses", dup.expense_id)
-        : (expById.get(dup.expense_id) ?? await fetchRowById(db, "expenses", dup.expense_id));
+      hashRow = expById.get(dup.expense_id) || null;
       if (!hashRow) {
-        await db.prepare(
-          "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?"
-        ).bind(uidOf(db), hash).run();
-      } else {
-        expById.set(hashRow.id, hashRow);
-        dirtyExpIds.delete(hashRow.id);
+        writeDescs.push({
+          sql: "DELETE FROM shortcut_benefit_lines WHERE user_id = ? AND line_hash = ?",
+          binds: [uid, hash],
+        });
       }
     }
     const target = normalizeMerchant(item.merchant);
     const targetCore = coreOf(item.merchant);
     const pickFrom = (rows, strict) => {
       const scored = rows.map((r) => {
-        // 현재 이름 + 수동 수정 전 별칭(A)을 함께 본다
         let score = 0;
         for (const nm of [r.name, ...parseNameAliases(r)]) {
           const rn = normalizeMerchant(nm);
@@ -646,57 +666,50 @@ async function applyBenefitItems(db, items) {
       if (row) dateFallback++;
     }
     if (!row) { unmatched++; unmatchedReasons[rows.length ? "merchant_mismatch" : "no_row_same_day"]++; continue; }
-    // 같은 배치 앞 항목이 이미 갱신한 행이면 최신 스냅샷을 읽어 version·합계를 맞춘다
-    if (dirtyExpIds.has(row.id)) {
-      row = await fetchRowById(db, "expenses", row.id) || row;
-      expById.set(row.id, row);
-      dirtyExpIds.delete(row.id);
-    }
     // 수동 수정으로 잠긴 혜택 필드는 원장 기록·정리·반영 모두 하지 않는다.
     if (isFieldLocked(row, item.kind === "discount" ? "card_discount" : "prime")) {
       skipped++; continue;
     }
-    // 행 기준 논리 중복: 날짜·표기·폼이 달라 해시가 달라도 같은 행·같은
-    // 종류·같은 금액·같은(또는 미상/일반명) 구성요소는 한 번만 합산한다.
-    // 기존 이중 기록이 있으면 여기서 정리하고 필드를 강제 재계산한다.
-    const { totalSum, removed, kept, descs: cleanupDescs } =
-      await inspectLedger(row, item.kind, item.amount);
-    // 정리(삭제) 적용 후 원장 합계
+    const { totalSum, removed, kept } = inspectLedgerMem(row, item.kind, item.amount);
     const ledgerSum = totalSum - removed * item.amount;
-    const existing = kept
-      .find((l) => componentEquivalent(l.component, item.component));
+    const existing = kept.find((l) => componentEquivalent(l.component, item.component));
     if (existing) {
-      const pending = [...cleanupDescs];
-      // 구성요소 미상이던 구 원장 라인은 이번 항목 구성요소로 채워 둔다.
       if (!normComponent(existing.component) && normComponent(item.component)) {
-        pending.push({
+        writeDescs.push({
           sql: "UPDATE shortcut_benefit_lines SET component = ? WHERE user_id = ? AND line_hash = ?",
-          binds: [item.component, uidOf(db), existing.line_hash],
+          binds: [item.component, uid, existing.line_hash],
         });
+        existing.component = item.component;
       }
-      // 중복이어도 재조정: 수동 0 복원, 이중 기록 정리 시 강제 재계산.
-      const changed = await reconcile(row, item.kind, removed > 0, pending, ledgerSum);
-      if (changed) { applied++; dirtyExpIds.add(row.id); }
+      const changed = applyReconcile(row, item.kind, removed > 0, ledgerSum);
+      if (changed) applied++;
       else skipped++;
       continue;
     }
-    await reconcile(row, item.kind, removed > 0, [...cleanupDescs, {
+    const createdAt = new Date().toISOString();
+    writeDescs.push({
       sql: `INSERT INTO shortcut_benefit_lines
          (user_id, line_hash, expense_id, kind, amount, component, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      binds: [uidOf(db), hash, row.id, item.kind, item.amount,
-        item.component || null, new Date().toISOString()],
-    }], ledgerSum + item.amount);
-    dirtyExpIds.add(row.id);
+      binds: [uid, hash, row.id, item.kind, item.amount, item.component || null, createdAt],
+    });
+    const k = ledgerKey(row.id, item.kind);
+    if (!ledgerByExpKind.has(k)) ledgerByExpKind.set(k, []);
+    ledgerByExpKind.get(k).push({
+      expense_id: row.id, kind: item.kind, line_hash: hash,
+      amount: item.amount, component: item.component || null, created_at: createdAt,
+    });
+    applyReconcile(row, item.kind, removed > 0, ledgerSum + item.amount);
     applied++;
   }
-  // 요약 기록은 개수만 남긴다 (행 단위 기록은 위 recordRowChange)
-  await recordHistory(db, {
+  histDescs.push(historyInsertDesc({
+    userId: uid,
     actor: "단축어", entity: "shortcut-benefit", entityId: null,
     menu: "지출", title: "단축어 혜택 반영", action: "수정",
     summary: `혜택 반영 ${applied}건 · 중복 스킵 ${skipped}건 · 미매칭 ${unmatched}건`,
     before: null, after: null,
-  }).catch(() => {});
+  }));
+  await atomicWrite(db, writeDescs, histDescs);
   return { applied, skipped, unmatched, unmatched_reasons: unmatchedReasons,
     date_fallback: dateFallback };
 }

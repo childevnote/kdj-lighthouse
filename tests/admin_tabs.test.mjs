@@ -98,7 +98,7 @@ check("지연 로딩: loadAdminTab 가드 + 탭별 바인딩",
 check("지연 로딩: 무조건 바인딩 제거 + 성능 탭은 진입마다 자동 측정",
   !admin.includes("  bindStorage();\n  bindRegistry();") &&
   !admin.includes("  bindHistory();\n  bindSecurity();") &&
-  admin.includes('if (id === "docs") { queuePerfMeasure(); return; }') &&
+  admin.includes('if (id === "docs") {') && admin.includes("queuePerfMeasure(") &&
   !admin.includes("weekly-doc") && !admin.includes("renderAdminDoc"));
 check("지연 로딩: 변경 탭 열기 전 다른 탭 액션이 history를 미리 불러오지 않음",
   admin.includes("let histLoaded = false;") &&

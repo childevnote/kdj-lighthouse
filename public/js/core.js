@@ -303,9 +303,18 @@ export function loadExpensesMonth(month, { includeSummary = false } = {}) {
   }
   return expensesMonthCache.get(key);
 }
-export function invalidateExpenses() {
+export function invalidateExpenses(months = null) {
   cache.expenses = null;
-  expensesMonthCache.clear();
+  if (!months) {
+    expensesMonthCache.clear();
+    return;
+  }
+  const list = Array.isArray(months) ? months : [months];
+  for (const m of list) {
+    if (!m) continue;
+    expensesMonthCache.delete(`${m}|summary`);
+    expensesMonthCache.delete(`${m}|rows`);
+  }
 }
 export function loadSettings() {
   return (cache.settings ??= api("/api/settings")

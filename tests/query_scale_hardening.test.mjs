@@ -762,4 +762,70 @@ function createMockR2() {
   check("구 스키마 자동 보정 후 재요청 정상 복구", res3.status === 200, `res3=${res3.status}`);
 }
 
+// =========================================================================
+// 9) CRUD 전수 최적화 회귀 검증 (100-바인드 초과, 패스키 원자 삭제, 레지스트리 경량화, 노트 include_facets=0)
+// =========================================================================
+{
+  const sqlite = createTestDb();
+  const env = createEnv(sqlite);
+  const c1 = makeCookie(1, 1);
+  const call = (method, path, body) => worker.fetch(new Request(HOST + path, {
+    method,
+    headers: {
+      cookie: c1,
+      ...(body != null ? { "content-type": "application/json" } : {}),
+    },
+    ...(body != null ? { body: JSON.stringify(body) } : {}),
+  }), env, { waitUntil() {} }).then(async (r) => ({ status: r.status, data: await r.json() }));
+
+  // 9-1) GET /api/reports?merged=1&q=... 105개 날짜도 D1 100-바인드 한도 내에서 성공
+  const insRep = sqlite.prepare(
+    "INSERT INTO reports (user_id, date, kind, total_eval_krw, body) VALUES (1, ?, 'TradingSecretary', 1000000, '반도체 키워드 리포트')"
+  );
+  for (let i = 0; i < 105; i++) {
+    const d = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+    insRep.run(d);
+  }
+  const repRes = await call("GET", "/api/reports?merged=1&per_page=100&q=" + encodeURIComponent("반도체"));
+  check("merged 리포트 검색 105일 100-바인드 초과 없이 200",
+    repRes.status === 200 && repRes.data.total === 105 && repRes.data.reports.length === 100,
+    JSON.stringify({ status: repRes.status, total: repRes.data?.total, len: repRes.data?.reports?.length }));
+
+  // 9-2) 레지스트리 목록은 content 생략, 단건 상세는 content 포함, 미변경 PUT은 unchanged
+  const regCreate = await call("POST", "/api/registry", {
+    menu: "주식", name: "테스트 스킬", content: "# SKILL\n본문내용",
+  });
+  const regId = regCreate.data?.item?.id;
+  const regList = await call("GET", "/api/registry");
+  const regOne = await call("GET", `/api/registry/${regId}`);
+  const regNoop = await call("PUT", `/api/registry/${regId}`, {
+    menu: "주식", name: "테스트 스킬", content: "# SKILL\n본문내용",
+  });
+  check("레지스트리 목록 content 생략 + 단건 상세 반환 + 미변경 PUT 스킵",
+    regList.status === 200
+    && !("content" in (regList.data.registry.find((x) => x.id === regId) || {}))
+    && regOne.status === 200 && regOne.data.item?.content === "# SKILL\n본문내용"
+    && regNoop.status === 200 && regNoop.data.unchanged === true,
+    JSON.stringify({ listRow: regList.data.registry?.[0], regOne: regOne.status, noop: regNoop.data }));
+
+  // 9-3) GET /api/notes?include_facets=0 은 불필요한 facet 생략
+  await call("POST", "/api/notes", { kind: "qt", title: "묵상1", date: "2026-12-28", body: "본문" });
+  const nf = await call("GET", "/api/notes?kind=qt&include_facets=0");
+  check("GET /api/notes?include_facets=0 facet 생략 + columns 유지",
+    nf.status === 200 && nf.data.notes.length === 1
+    && Array.isArray(nf.data.columns) && !("pinned_notes" in nf.data) && !("months" in nf.data),
+    JSON.stringify(Object.keys(nf.data || {})));
+
+  // 9-4) 패스키 마지막 1개 원자 삭제 차단 + 2개일 때 1개만 삭제 성공
+  sqlite.prepare("INSERT INTO passkeys (user_id, credential_id, public_key, counter) VALUES (1, 'cred-a', 'pk-a', 0)").run();
+  sqlite.prepare("INSERT INTO passkeys (user_id, credential_id, public_key, counter) VALUES (1, 'cred-b', 'pk-b', 0)").run();
+  const pks = sqlite.prepare("SELECT id FROM passkeys WHERE user_id = 1 ORDER BY id").all();
+  const d1 = await call("DELETE", `/api/admin/passkeys/${pks[0].id}`);
+  const d2 = await call("DELETE", `/api/admin/passkeys/${pks[1].id}`);
+  check("패스키 2개 중 1개 삭제 성공, 마지막 1개는 400 차단",
+    d1.status === 200 && d2.status === 400
+    && sqlite.prepare("SELECT COUNT(*) AS c FROM passkeys WHERE user_id = 1").get().c === 1,
+    JSON.stringify({ d1, d2 }));
+}
+
 finish();

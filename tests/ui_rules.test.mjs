@@ -392,7 +392,7 @@ const readText = (relPath) => {
   check("수정 저장 시 앵커 활성화",
     exp.includes("expenseScrollAnchor = isNew ? null : scrollAnchor;"));
   check("서버 재조회 후 앵커 정리",
-    exp.includes("await renderExpensesAndSettleAnchor(scrollAnchor); // 서버 값으로 목록·통계 즉시 재조회"));
+    exp.includes("await renderExpensesAndSettleAnchor(scrollAnchor);"));
   check("삭제도 같은 앵커 사용",
     exp.includes("expenseScrollAnchor = scrollAnchor;\n      renderExpenses();"));
   // 수동 탐색(검색·월·페이지)에서는 앵커가 화면을 끌어당기지 않는다.
@@ -653,8 +653,10 @@ const readText = (relPath) => {
     && css.includes(".stock-donuts > :first-child { grid-column: 1 / -1; }"));
   check("상세 목록 스크롤 상한", css.includes(".detail-list { max-height: 55dvh"));
 
-  // 저장 후 목록·통계 즉시 갱신: 낙관적 렌더 + 성공 후 캐시 무효화·재조회 렌더
-  check("추가 저장 후 재조회 렌더", exp.includes("invalidateExpenses();\n          renderExpenses(); // 서버 값으로 목록·통계 즉시 재조회"));
+  // 저장 후 목록·통계 즉시 갱신: 낙관적 렌더 + 성공 후 영향 월 캐시 무효화·재조회 렌더
+  check("추가 저장 후 재조회 렌더",
+    exp.includes("invalidateExpenses(targetMonth);")
+    && exp.includes("if (onExpensesView()) renderExpenses();"));
   check("수정 대상은 현재 목록에서 재탐색(낡은 객체 방지)",
     exp.includes("const foundInTarget = all.find((x) => x.id === e.id);")
     && exp.includes("const target = foundInTarget || e;"));
@@ -857,8 +859,9 @@ const readText = (relPath) => {
     assets.includes("Object.assign(a, prev)"));
   check("자산 계좌 삭제 낙관적 + 복원", assets.includes("data.assets.splice(idx, 1)") &&
     assets.includes("data.assets.splice(idx, 0, removed)"));
-  check("처방·가정값 낙관적", assets.includes("s.asset_prescriptions = next;\n        paint();") &&
-    assets.includes("Object.assign(s, body);\n        paint();"));
+  check("처방·가정값 낙관적",
+    assets.includes("s.asset_prescriptions = next;\n        updateSettingsCache({ asset_prescriptions: next });\n        paint();") &&
+    assets.includes("Object.assign(s, body);\n        updateSettingsCache(body);\n        paint();"));
   check("체크리스트 실패 롤백", assets.includes('showAlert("체크리스트 저장 실패: "'));
 }
 
@@ -911,7 +914,7 @@ const readText = (relPath) => {
     cal.includes("data-upcoming-fold") && cal.includes("homeUpcomingExpanded = !homeUpcomingExpanded"));
   check("홈 진입 시 접힌 상태로 초기화",
     cal.includes("if (foldable) homeUpcomingExpanded = false") &&
-    home.includes("upcomingHtml(14, { foldable: true })"));
+    /upcomingHtml\(\s*14,\s*\{\s*foldable:\s*true\b/.test(home));
   check("일정 화면 다가오는 일정은 접지 않음",
     cal.includes("cal.innerHTML = upcomingListHtml();"));
 }

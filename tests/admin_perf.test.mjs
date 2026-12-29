@@ -157,15 +157,15 @@ check("테이블 행수에 perf_samples 포함",
   d2.tables.some((t) => t.name === "perf_samples" && t.rows === 27));
 
 check("성능 탭 클릭 진입마다 자동 측정·적재 (현황은 저장값만)",
-  admin.includes('if (id === "docs") { queuePerfMeasure(); return; }') &&
-  admin.includes("function queuePerfMeasure()") &&
+  admin.includes('if (id === "docs") {') &&
+  admin.includes("function queuePerfMeasure(reuseStats = null)") &&
   admin.includes('"/api/admin/perf-samples"') &&
   !admin.includes("perfSampleSent") && !admin.includes("하루 최대 20건"));
 check("API 핑은 통계와 분리해 3회 순차 중앙값 + 신선한 통계 조회값 적재",
   admin.includes("async function measureApiPingMedian()")
   && admin.includes("for (let i = 0; i < 3; i++)")
   && admin.includes("api_def: API_PING_DEF")
-  && admin.includes("const fresh = await api(\"/api/admin/stats\")")
+  && admin.includes('const fresh = reuseStats || await api("/api/admin/stats")')
   && admin.includes("fresh.perf?.current?.db_ms")
   && admin.includes("fresh.perf?.current?.stats_ms")
   && admin.includes("ttfb_ms: navTtfb")
