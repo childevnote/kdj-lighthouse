@@ -205,6 +205,11 @@ html.dark .tag-lavender { background: #41355c; color: #c9bce8; }
 html.dark .cal-chip.tag-amber { background: #4a2f08; color: #fbbf24; }
 .tag-amber { background: #f7e3c2; color: #7a5210; }
 html.dark .tag-amber { background: #5e451f; color: #eec27f; }
+/* 할일: 교회(orange-deep 주황)와 구분되는 진한 자홍 */
+.cal-chip.tag-magenta { background: #f6d3ef; color: #7a0f63; }
+html.dark .cal-chip.tag-magenta { background: #47103c; color: #f0a6e0; }
+.tag-magenta { background: #f2d7ec; color: #70125c; }
+html.dark .tag-magenta { background: #53204a; color: #e8a9da; }
 .cal-chip.tag-steel { background: #dce8f2; color: #2f4a63; }
 html.dark .cal-chip.tag-steel { background: #1c2c3d; color: #93b8d8; }
 .tag-steel { background: #dbe5ee; color: #38536e; }
@@ -376,6 +381,9 @@ html.dark .tag-holiday { background: #5e2a24; color: #f0a8a0; }
   padding: var(--sp-4); margin-bottom: var(--sp-5); min-width: 0;
 }
 .note-work-cal-head { margin-bottom: var(--sp-3); }
+.note-work-cal-head-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
+.note-work-cal-head-row .card-title { margin: 0; }
+.note-work-cal .filter-chips { flex: none; margin-bottom: 0; }
 .note-work-cal .cal-cell { min-height: 84px; }
 .note-work-cal-skel { height: 560px; margin-top: var(--sp-3); }
 .note-work-cal-day { margin-top: var(--sp-4); min-width: 0; }

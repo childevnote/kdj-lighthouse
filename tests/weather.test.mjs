@@ -301,14 +301,26 @@ globalThis.fetch = realFetch;
     home.includes("일일 업무 일지") && ui.includes("worklog-shortcut-skel"));
   const notesSrc = readFileSync(new URL("../public/js/views/notes.js", import.meta.url), "utf8");
   const calSrc = readFileSync(new URL("../public/js/views/calendar.js", import.meta.url), "utf8");
-  check("업무일지(id 252) 상세에만 회사 일정 캘린더 (종류 칩 아래·편집기 위)",
+  check("업무일지(id 252) 상세에만 일정 캘린더 (종류 칩 아래·편집기 위)",
     notesSrc.includes("WORKLOG_CAL_NOTE_ID = 252") &&
     notesSrc.includes("n?.id === WORKLOG_CAL_NOTE_ID") &&
-    notesSrc.includes('filter: (e) => e.category === "회사"') &&
+    notesSrc.includes('e.category === "회사"') &&
     notesSrc.indexOf("nt-work-cal") < notesSrc.indexOf('data-role="nt-editor"') &&
     calSrc.includes("createCalendar(el, { onSelect, filter = null } = {})") &&
     calSrc.includes("state.events = events.filter(passes)") &&
     css.includes(".note-work-cal .cal-cell { min-height: 62px; }"));
+  check("업무일지 달력 필터 라디오 (기본 회사·전체 토글, 홈 캘린더 무영향)",
+    notesSrc.includes('name: "work-cal-filter"') &&
+    notesSrc.includes('{ id: "company", label: "회사" }') &&
+    notesSrc.includes('{ id: "all", label: "전체" }') &&
+    notesSrc.includes("workCal?.setFilter(workCalFilter())") &&
+    calSrc.includes("const setFilter = (fn) => {") &&
+    calSrc.includes("get filter() { return currentFilter; }"));
+  check("일정 유형 색: 할일 magenta로 교회 orange-deep와 구분",
+    calSrc.includes('"할일": "magenta"') &&
+    calSrc.includes('"교회": "orange-deep"') &&
+    css.includes(".cal-chip.tag-magenta") &&
+    css.includes("html.dark .tag-magenta"));
   check("CSS: 날씨 1:3 + 업무 바로가기 + 모바일 배치",
     css.includes("grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) 132px;") &&
     css.includes('grid-template-areas: "now shortcut" "week week";') &&

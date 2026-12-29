@@ -23,7 +23,7 @@ const CATEGORY_NOTION_COLOR = {
   "교회": "orange-deep", "일정": "green", "가족": "purple", "마라톤": "indigo",
   "생일": "mint", "구독": "orange", "여행": "violet", "카드값": "crimson",
   "러닝": "slate", "예약": "brown", "리마인드": "rose", "기록": "lavender",
-  "할일": "amber", "일일회고": "steel", "회의록": "graphite", "독서": "olive",
+  "할일": "magenta", "일일회고": "steel", "회의록": "graphite", "독서": "olive",
   "운동": "lime", "병원": "cyan", "경조사": "peach", "맛집": "coral",
   "채용마감": "gold", "취업": "teal", "마감": "scarlet", "만남": "sky",
   "대회": "flame", "기타": "gray", "기본": "default", "공휴일": "holiday",
@@ -484,8 +484,10 @@ export function initCalendarEvents() {
 const calendarInstances = new Set();
 
 export function createCalendar(el, { onSelect, filter = null } = {}) {
-  // filter: 일정 표시 조건 (예: 회사 유형만). 칩·선택일 목록·낙관적 삽입에 모두 적용
-  const passes = (e) => !filter || filter(e);
+  // filter: 일정 표시 조건 (예: 회사 유형만). 칩·선택일 목록·낙관적 삽입에 모두 적용.
+  // setFilter로 교체 가능 (업무 일지 달력 회사/전체 토글). 교체 시 다시 불러온다.
+  let currentFilter = filter;
+  const passes = (e) => !currentFilter || currentFilter(e);
   for (const inst of [...calendarInstances]) {
     if (!inst.el?.isConnected) calendarInstances.delete(inst);
   }
@@ -691,11 +693,16 @@ export function createCalendar(el, { onSelect, filter = null } = {}) {
   }
 
   const inst = {
-    el, state, eventsOn, filter,
+    el, state, eventsOn,
+    get filter() { return currentFilter; },
     rerender: () => { render(); onSelect?.(state.selected, eventsOn(state.selected)); },
   };
   calendarInstances.add(inst);
-  return { load, render, state, eventsOn };
+  const setFilter = (fn) => {
+    currentFilter = fn || null;
+    return load().then(() => onSelect?.(state.selected, eventsOn(state.selected)));
+  };
+  return { load, render, state, eventsOn, setFilter };
 }
 
 export function dayListHtml(dayIso, evs) {

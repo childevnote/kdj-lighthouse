@@ -335,7 +335,7 @@ const readText = (relPath) => {
   check("구독 기존 orange 유지", cal.includes('"구독": "orange"'));
   check("가족 purple 유지, 마라톤·기록은 구분 색상",
     cal.includes('"가족": "purple"') && cal.includes('"마라톤": "indigo"') && cal.includes('"기록": "lavender"'));
-  check("할일·약속 색상 구분", cal.includes('"약속": "yellow"') && cal.includes('"할일": "amber"'));
+  check("할일·약속·교회 색상 구분", cal.includes('"약속": "yellow"') && cal.includes('"할일": "magenta"') && cal.includes('"교회": "orange-deep"'));
   {
     const map = cal.match(/const CATEGORY_NOTION_COLOR = \{([\s\S]*?)\};/)[1];
     const pairs = [...map.matchAll(/"([^"]+)": "([a-z-]+)"/g)].map((m) => [m[1], m[2]]);

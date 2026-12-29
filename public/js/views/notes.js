@@ -1100,8 +1100,13 @@ async function renderNoteDetail(kind, el, st, token) {
       </div>` : ""}
       ${n?.id === WORKLOG_CAL_NOTE_ID ? `<div class="note-work-cal" data-role="nt-work-cal">
         <div class="note-work-cal-head">
-          <h3 class="card-title">회사 일정</h3>
-          <p class="card-desc">유형이 회사인 일정만 표시합니다</p>
+          <div class="note-work-cal-head-row">
+            <h3 class="card-title">일정</h3>
+            ${filterChips(
+              [{ id: "company", label: "회사" }, { id: "all", label: "전체" }],
+              "company", { name: "work-cal-filter", label: "일정 유형 필터" })}
+          </div>
+          <p class="card-desc" data-role="nt-work-cal-desc">유형이 회사인 일정만 표시합니다</p>
         </div>
         <div data-role="nt-work-cal-grid">
           <div class="skel skel-line" style="width:120px;height:18px"></div>
@@ -1119,12 +1124,28 @@ async function renderNoteDetail(kind, el, st, token) {
   if (n?.id === WORKLOG_CAL_NOTE_ID) {
     const gridEl = $('[data-role="nt-work-cal-grid"]', el);
     const dayEl = $('[data-role="nt-work-cal-day"]', el);
+    const descEl = $('[data-role="nt-work-cal-desc"]', el);
+    // 필터 라디오: 기본 회사만, 전체 선택 시 모든 유형. 모듈 로드 전 클릭도 반영한다.
+    let workCalMode = "company";
+    let workCal = null;
+    const workCalFilter = () => (workCalMode === "company" ? (e) => e.category === "회사" : null);
+    $$('input[name="work-cal-filter"]', el).forEach((r) => r.addEventListener("change", () => {
+      workCalMode = r.value;
+      $$('input[name="work-cal-filter"]', el).forEach((x) =>
+        x.closest(".filter-chip")?.classList.toggle("active", x.checked));
+      if (descEl?.isConnected) {
+        descEl.textContent = workCalMode === "company"
+          ? "유형이 회사인 일정만 표시합니다" : "모든 유형의 일정을 표시합니다";
+      }
+      workCal?.setFilter(workCalFilter());
+    }));
     import("./calendar.js").then(({ createCalendar, dayListHtml }) => {
       if (token !== st.renderSeq || !gridEl?.isConnected) return;
       const cal = createCalendar(gridEl, {
-        filter: (e) => e.category === "회사",
+        filter: workCalFilter(),
         onSelect: (day, evs) => { if (dayEl?.isConnected) dayEl.innerHTML = dayListHtml(day, evs); },
       });
+      workCal = cal;
       cal.render(); // 날짜 격자는 즉시, 회사 일정 칩은 도착하는 대로
       cal.load().then(() => {
         if (token === st.renderSeq && dayEl?.isConnected) {
