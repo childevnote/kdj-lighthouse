@@ -532,16 +532,35 @@ export async function handleNotes(request, db, url, segs, actor) {
       return json({ ok: true, changes: results[0]?.meta?.changes ?? null });
     }
     if (request.method === "PATCH") {
-      // 수동 고정 토글 전용. 표시 메타데이터라 version·updated_at은 올리지 않는다
-      // (편집 중 자동 저장 충돌·수정날짜 변경 방지). 변경 기록은 남긴다.
+      // 수동 고정 토글·제목만 변경 전용. 표시 메타데이터라 version·updated_at은
+      // 올리지 않는다 (편집 중 자동 저장 충돌·수정날짜 변경 방지). 변경 기록은 남긴다.
       const raw = await parseJsonBody(request);
-      const extra = Object.keys(raw || {}).filter((k) => !["pinned", "expected_version"].includes(k));
-      if (typeof raw?.pinned !== "boolean" || extra.length)
-        return json({ error: "고정 여부(pinned)만 true 또는 false로 보내 주세요." }, 400);
+      const extra = Object.keys(raw || {}).filter((k) => !["pinned", "title", "expected_version"].includes(k));
+      const hasPinned = typeof raw?.pinned === "boolean";
+      const hasTitle = typeof raw?.title === "string" && raw.title.trim().length > 0;
+      if ((!hasPinned && !hasTitle) || (hasPinned && hasTitle) || extra.length)
+        return json({ error: "고정 여부(pinned) 또는 제목(title)만 보내 주세요." }, 400);
       const before = await fetchRowById(db, "notes", id);
       if (!before) return json({ error: "not found" }, 404);
       const conflict = versionConflict(before, raw);
       if (conflict) return json({ error: conflict, code: "version_conflict", version: before.version ?? 1 }, 409);
+      if (hasTitle) {
+        if (before.kind === "admindoc") return json({ error: "관리 문서는 보기 전용이라 수정할 수 없습니다." }, 403);
+        const title = raw.title.trim();
+        if (before.title === title)
+          return json({ ok: true, title, version: before.version ?? 1, item: before });
+        const after = { ...before, title };
+        const binds = [title, uidOf(db), id];
+        if (versionGuardSql(raw)) binds.push(Number(raw.expected_version));
+        const results = await atomicWrite(db, [{
+          sql: `UPDATE notes SET title = ? WHERE user_id = ? AND id = ?${versionGuardSql(raw)}`,
+          binds,
+        }], [rowChangeDesc(actor, "notes", before, after, null, true)]);
+        if (versionGuardSql(raw) && !(results[0]?.meta?.changes > 0)) {
+          return json({ error: "다른 곳에서 먼저 수정되었습니다. 새로고침 후 다시 시도해 주세요.", code: "version_conflict" }, 409);
+        }
+        return json({ ok: true, title, version: before.version ?? 1, item: after });
+      }
       const pinnedAt = raw.pinned ? (before.pinned_at || new Date().toISOString()) : null;
       if ((before.pinned_at || null) === pinnedAt)
         return json({ ok: true, pinned: !!pinnedAt, pinned_at: pinnedAt,

@@ -991,9 +991,7 @@ async function renderNoteDetail(kind, el, st, token) {
     }
   }
   const m = n ? noteMeta(n) : {};
-  const defaultTitle = kind === "qt" ? todayIso() + "-DailyQT"
-    : kind === "briefing" ? todayIso() + "-DailyBriefing"
-    : kind === "mail" ? todayIso() + "-MailOptimizing" : "";
+  const defaultTitle = ["qt", "briefing", "mail"].includes(kind) ? todayIso() : "";
   const defaultDate = ["mail", "admindoc"].includes(kind) ? todayIso() : "";
   let metaFields = "";
   if (metaPromise) {

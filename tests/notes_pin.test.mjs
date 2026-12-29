@@ -151,4 +151,19 @@ check("스켈레톤 고정 개수 캐시",
   uiJs.includes("kdj-note-pinned-count:") && uiJs.includes("note-pinned-skel")
   && notesJs.includes("cachedPinnedCount"));
 
+
+// 제목만 PATCH: version·updated_at을 올리지 않는다 (날짜 제목 정규화용)
+r = await call("POST", "/api/notes", { kind: "briefing", title: "2026-12-29-DailyBriefing", body: "본문" });
+const titleId = r.data.id;
+const beforeTitle = (await call("GET", `/api/notes/${titleId}`)).data;
+r = await call("PATCH", `/api/notes/${titleId}`, { title: "2026-12-29" });
+check("제목 PATCH", r.status === 200 && r.data.title === "2026-12-29", JSON.stringify(r.data));
+const afterTitle = (await call("GET", `/api/notes/${titleId}`)).data;
+check("제목 PATCH는 version·수정날짜 유지",
+  afterTitle.title === "2026-12-29" && afterTitle.version === beforeTitle.version
+  && afterTitle.updated_at === beforeTitle.updated_at,
+  JSON.stringify({ b: beforeTitle, a: afterTitle }));
+r = await call("PATCH", `/api/notes/${titleId}`, { title: "x", body: "y" });
+check("제목 PATCH 외 필드 거부", r.status === 400, JSON.stringify(r.data));
+
 finish();
